@@ -1,0 +1,1297 @@
+"""Graph-model, analyse (volgorde + feedback) en compilatie naar het MCU-programma. Geen GUI-afhankelijkheden.
+
+Geheugenmodel van de MCU: een rij int32-cellen (Q16.16). Elke box heeft een eigen cel (0..out_cells-1); toestand en gedeelde constanten krijgen de hoogste vrije cellen.
+Een ingang is een celadres: een draad wijst naar de uitgangscel van de bron, een losse ingang naar een gedeelde
+constante-cel (waarde uit het argument of de standaardwaarde). Toestand van nodes (slide, counter, ...) zit in
+cellen aan de bovenkant van de ruimte (eerst out_cells..cells-1, daarna ook ongebruikte boxcellen). Een `Device` houdt bij welke cellen waarvoor in gebruik zijn, zodat een
+herhaalde compilatie alleen verschillen hoeft te sturen en de toestand van ongewijzigde nodes blijft bestaan.
+"""
+import copy
+import heapq
+import json
+import struct
+import zlib
+from dataclasses import dataclass, field
+
+import protocol as proto
+from protocol import SPEC, msg_mem_write, msg_prog_commit, msg_prog_write, msg_reset
+
+TYPES = {n["id"]: n for n in SPEC["nodes"]}
+LOOKUP = {}
+for _n in SPEC["nodes"]:
+    for _name in [_n["name"]] + _n["aliases"]:
+        LOOKUP[_name.lower()] = _n
+LIM = SPEC["limits"]
+IO = SPEC["io"]
+ONE = 1 << SPEC["fixed_shift"]
+CELL_ONE = 1 << SPEC["cell_frac_bits"]
+INT_MIN, INT_MAX = -(1 << 15), (1 << 15) - 1      # int16-cel
+
+
+class GraphError(Exception):
+    def __init__(self, msg, uid=None):
+        super().__init__(msg)
+        self.uid = uid
+
+
+def lookup(name: str):
+    return LOOKUP.get(name.lower())
+
+
+def to_raw(value):
+    """Gebruikerswaarde (bijv. 0.5) -> celwaarde van de verbonden MCU (Nano: verzadigende int16 Q8.8; Daisy: float32)."""
+    return proto.FMT.to_raw(value)
+
+
+def from_raw(raw) -> float:
+    return proto.FMT.from_raw(raw)
+
+
+def const_value(node, spec) -> float:
+    """Waarde van een const-box (het argument) of van een slider (de ingestelde stand binnen zijn grenzen)."""
+    args = node["args"]
+    if spec.get("widget") == "slider":
+        lo, hi = slider_limits(node, spec)
+        v = node.get("val")
+        return lo if v is None else max(min(lo, hi), min(max(lo, hi), v))
+    return args[0] if args else spec["args"][0]["default"]
+
+
+def slider_limits(node, spec):
+    args = node["args"]
+    return (args[0] if len(args) > 0 else spec["inputs"][0]["default"],
+            args[1] if len(args) > 1 else spec["inputs"][1]["default"])
+
+
+def holds_value(spec) -> bool:
+    """Boxen waarvan de waarde in hun eigen cel staat en door de PC geschreven wordt (const en slider)."""
+    return spec["kind"] == "const" or spec.get("widget") == "slider"
+
+
+POOL = proto.SPEC["daisy"]["limits"]["pool_floats"]
+NBUF = proto.SPEC["daisy"]["limits"]["buffers"]
+MAXCH = 16                                          # maximaal aantal kanalen van een multikanaals draad
+
+
+def mc_role(spec):
+    """None, 'chan' (een instructie per kanaal), 'combine' of 'split' (alleen draadwerk, geen instructies)."""
+    return (spec.get("mc") or {}).get("role")
+
+
+def split_args(args):
+    """Leidende tekstargumenten (buffernaam, modus) en de getallen erachter."""
+    k = 0
+    while k < len(args) and isinstance(args[k], str):
+        k += 1
+    return list(args[:k]), list(args[k:])
+
+
+def strs_error(spec, strs):
+    """Melding als de tekstargumenten van een box (buffer/read/write) niet kloppen, anders None."""
+    defs = spec["strs"]
+    if not defs:
+        return f"{spec['name']} heeft geen tekstargumenten" if strs else None
+    if len(strs) > len(defs):
+        return f"{spec['name']}: te veel woorden (verwacht {' '.join(d['name'] for d in defs)})"
+    if not strs:
+        return None if defs[0].get("optional") else f"{spec['name']}: geef een {defs[0]['name']}"
+    for v, d in zip(strs, defs):
+        if "choices" in d and v not in d["choices"]:
+            return f"{spec['name']}: {d['name']} moet {', '.join(d['choices'])} zijn"
+    return None
+
+
+def buf_mode(spec, strs) -> int:
+    d = spec["strs"][1]
+    return d["choices"].index(strs[1] if len(strs) > 1 else d["default"])
+
+
+def mc_channels(node, spec) -> list:
+    """Argumenten per kanaal van een 'chan'-box; zonder argumenten een kanaal met 0."""
+    strs, nums = split_args(node["args"])
+    if spec["mc"].get("param") == "buf":                 # het aantal kanalen is een argument
+        return [0] * int(nums[0] if nums else spec["nums"][0]["default"])
+    return nums or [0]
+
+
+def ports_of(sub, kind):
+    """De inlet- of outlet-boxen van een subpatch, van links naar rechts: de volgorde bepaalt het nummer van de in-/uitgang."""
+    uids = [u for u, n in sub.nodes.items() if TYPES[n["type"]]["name"] == kind]
+    return sorted(uids, key=lambda u: (sub.nodes[u]["pos"][0], u))
+
+
+def n_inputs_of(node, spec) -> int:
+    if spec.get("hidden_inputs"):
+        return 0
+    if spec["kind"] == "sub":
+        return len(ports_of(node["sub"], "inlet"))
+    if mc_role(spec) == "combine":
+        return int(node["args"][0]) if node["args"] else int(spec["args"][0]["default"])
+    return len(spec["inputs"])
+
+
+def n_outlets_of(node, spec) -> int:
+    if spec.get("viewer") or spec["name"] == "outlet":
+        return 0
+    if spec["kind"] == "sub":
+        return len(ports_of(node["sub"], "outlet"))
+    if mc_role(spec) == "split":
+        return len(node["args"]) + 1                 # een uitgang per groep plus een voor de rest
+    if spec["outs"]:
+        return len(spec["outs"])                     # midi.in: status, d1, d2, nieuw
+    return 1
+
+
+def n_outs(spec) -> int:
+    """Aantal uitgangscellen van een gewone node: 1, of meer bij een node met meerdere uitgangen (achter elkaar: dst, dst+1, ...)."""
+    return max(1, len(spec["outs"]))
+
+
+def mc_args_error(spec, args, partial=False):
+    """Melding als de argumenten van een multikanaals box niet kloppen, anders None."""
+    role = mc_role(spec)
+    if role is None:
+        return None
+    strs, args = split_args(args)
+    if spec["strs"] and (strs or not partial):
+        err = strs_error(spec, strs)
+        if err:
+            return err
+    if spec["mc"].get("param") == "buf":
+        if len(args) > len(spec["nums"]) or any(v != int(v) or not 1 <= v <= MAXCH for v in args):
+            return f"{spec['name']}: kies 1 t/m {MAXCH} kanalen"
+        return None
+    if any(v != int(v) for v in args):
+        if role != "chan" or spec["mc"]["param"] == "imm":
+            return f"{spec['name']}: alleen hele getallen"
+    if role == "combine":
+        if len(args) > 1 or (args and not 1 <= args[0] <= MAXCH):
+            return f"{spec['name']}: kies 1 t/m {MAXCH} ingangen"
+    elif role == "split":
+        if len(args) > MAXCH or any(v < 0 for v in args):
+            return f"{spec['name']}: maximaal {MAXCH} groepen van 0 of meer kanalen"
+    else:
+        if len(args) > MAXCH:
+            return f"{spec['name']}: maximaal {MAXCH} kanalen"
+        if spec["mc"]["param"] == "imm":
+            base = LOOKUP[spec["mc"]["base"]]
+            lim = IO[base["imm"]["io"]]
+            if any(not 0 <= v < lim for v in args):
+                return f"{spec['name']}: nummers 0 t/m {lim - 1}"
+    return None
+
+
+def arg_slots(spec) -> list:
+    """Indexen van de ingangen die een argument in de box kunnen krijgen, in volgorde."""
+    return [i for i, inp in enumerate(spec["inputs"]) if inp["arg"]]
+
+
+def max_args(spec) -> int:
+    role = mc_role(spec)
+    if role == "combine":
+        return 1
+    if role:
+        return MAXCH if spec["mc"].get("param") != "buf" else len(spec["strs"]) + len(spec["nums"])
+    if spec["kind"] == "const":
+        return len(spec["args"])
+    return len(arg_slots(spec)) + (1 if spec["imm"] else 0) + len(spec["strs"]) + len(spec["nums"])
+
+
+def arg_names(spec) -> list:
+    role = mc_role(spec)
+    if role == "combine":
+        return [spec["args"][0]["name"]]
+    if role and spec["mc"].get("param") != "buf":
+        return ["n1", "n2", "..."]
+    if spec["kind"] == "const":
+        return [a["name"] for a in spec["args"]]
+    names = [d["name"] for d in spec["strs"]]
+    if role:
+        return names + [d["name"] for d in spec["nums"]]
+    names += [spec["inputs"][i]["name"] for i in arg_slots(spec)]
+    if spec["imm"]:
+        names.append(spec["imm"]["name"])
+    return names + [d["name"] for d in spec["nums"]]
+
+
+def default_args(spec) -> list:
+    return []
+
+
+# ---------------------------------------------------------------------------------------------
+@dataclass
+class Analysis:
+    order: list                              # uid's van instructies in uitvoervolgorde (z-nodes laatst)
+    broken: set = field(default_factory=set)  # links (src, dst, slot) die automatisch een tick vertraging kregen
+
+
+def _tarjan(nodes, edges):
+    succ = {u: [] for u in nodes}
+    for s, d, _ in edges:
+        succ[s].append(d)
+    index, low, on, stack, out = {}, {}, set(), [], []
+    counter = [0]
+
+    def visit(v):
+        index[v] = low[v] = counter[0]
+        counter[0] += 1
+        stack.append(v)
+        on.add(v)
+        for w in succ[v]:
+            if w not in index:
+                visit(w)
+                low[v] = min(low[v], low[w])
+            elif w in on:
+                low[v] = min(low[v], index[w])
+        if low[v] == index[v]:
+            comp = []
+            while True:
+                w = stack.pop()
+                on.discard(w)
+                comp.append(w)
+                if w == v:
+                    break
+            out.append(comp)
+
+    for v in sorted(nodes):
+        if v not in index:
+            visit(v)
+    return out
+
+
+class Graph:
+    def __init__(self):
+        self.nodes = {}     # uid -> {"type": int, "args": [float, ...], "pos": (x, y)}
+        self.links = []     # (src_uid, dst_uid, slot), in volgorde van aanmaken
+        self.fixed_delays = set()   # draden die vast een tick vertraging hebben (bij het laden uit een Nano)
+        self.outlets = {}   # draad -> uitgangsnummer van de bron, alleen als dat niet 0 is (mc.split heeft er meer dan een)
+        self._next_uid = 1
+
+    # ---- bewerken ---------------------------------------------------------
+    def add_node(self, type_name: str, args=None, pos=(0, 0), uid=None) -> int:
+        spec = lookup(type_name)
+        if spec is None:
+            raise GraphError(f"onbekende node '{type_name}'")
+        if uid is None:
+            uid = self._next_uid
+        self._next_uid = max(self._next_uid, uid + 1)
+        self.nodes[uid] = {"type": spec["id"], "args": list(args or []), "pos": tuple(pos)}
+        if spec["kind"] == "sub":
+            self.nodes[uid]["sub"] = Graph()
+        return uid
+
+    def remove_node(self, uid: int):
+        self.nodes.pop(uid, None)
+        self.links = [l for l in self.links if uid not in (l[0], l[1])]
+        self.fixed_delays = {l for l in self.fixed_delays if uid not in (l[0], l[1])}
+        self._sync_outlets()
+
+    def set_args(self, uid: int, args):
+        self.nodes[uid]["args"] = list(args)
+
+    def _sync_outlets(self):
+        keep = set(self.links)
+        self.outlets = {l: o for l, o in self.outlets.items() if l in keep}
+
+    def outlet_of(self, link) -> int:
+        return self.outlets.get(tuple(link), 0)
+
+    def connect(self, src: int, dst: int, slot: int, outlet: int = 0):
+        if src not in self.nodes or dst not in self.nodes:
+            raise GraphError("onbekende node")
+        if slot >= n_inputs_of(self.nodes[dst], TYPES[self.nodes[dst]["type"]]):
+            raise GraphError("deze node heeft die ingang niet", dst)
+        if outlet >= max(1, n_outlets_of(self.nodes[src], TYPES[self.nodes[src]["type"]])):
+            raise GraphError("deze node heeft die uitgang niet", src)
+        self.fixed_delays = {l for l in self.fixed_delays if not (l[1] == dst and l[2] == slot)}
+        self.links = [l for l in self.links if not (l[1] == dst and l[2] == slot)]  # een draad per ingang
+        self.links.append((src, dst, slot))
+        self._sync_outlets()
+        if outlet:
+            self.outlets[(src, dst, slot)] = outlet
+
+    def disconnect(self, src: int, dst: int, slot: int):
+        self.links = [l for l in self.links if l != (src, dst, slot)]
+        self.fixed_delays.discard((src, dst, slot))
+        self._sync_outlets()
+
+    def prune_links(self) -> bool:
+        """Draden naar ingangen of van uitgangen die (na een andere argumentenlijst) niet meer bestaan vervallen."""
+        keep = [l for l in self.links
+                if l[2] < n_inputs_of(self.nodes[l[1]], TYPES[self.nodes[l[1]]["type"]])
+                and self.outlet_of(l) < n_outlets_of(self.nodes[l[0]], TYPES[self.nodes[l[0]]["type"]])]
+        changed = len(keep) != len(self.links)
+        self.links = keep
+        self.fixed_delays = {l for l in self.fixed_delays if l in set(keep)}
+        self._sync_outlets()
+        return changed
+
+    # ---- analyse ----------------------------------------------------------
+    def analyze(self) -> Analysis:
+        """Uitvoervolgorde en feedback. Alleen draden tussen gewone nodes bepalen de volgorde; een draad uit een
+        z-node leest per definitie de vorige tick. Lussen tussen gewone nodes worden automatisch doorbroken
+        op de laatst gemaakte draad van de lus (die draad leest dan ook de vorige tick)."""
+        ops = [u for u, n in self.nodes.items() if TYPES[n["type"]]["kind"] in ("op", "mc")]
+        zs = [u for u, n in self.nodes.items() if TYPES[n["type"]]["kind"] == "delay"]
+        opset = set(ops)
+        indexed = [(i, l) for i, l in enumerate(self.links) if l[0] in opset and l[1] in opset]
+        broken = {l for _, l in indexed if l in self.fixed_delays}
+        while True:
+            active = [(i, l) for i, l in indexed if l not in broken]
+            comps = _tarjan(ops, [l for _, l in active])
+            bad = [set(c) for c in comps if len(c) > 1 or any(l[0] == l[1] == c[0] for _, l in active)]
+            if not bad:
+                break
+            for comp in bad:
+                cand = [(i, l) for i, l in active if l[0] in comp and l[1] in comp]
+                broken.add(max(cand)[1])
+        active = [l for _, l in indexed if l not in broken]
+        order = self._kahn(ops, active)
+        # Een draad leest de vorige tick precies als zijn bron later in de volgorde staat dan de lezer (of dezelfde node is).
+        pos = {u: k for k, u in enumerate(order)}
+        broken = {l for _, l in indexed if pos[l[0]] >= pos[l[1]]}
+        # z-nodes: een z die uit een andere z leest moet eerst, anders ziet hij al de nieuwe waarde
+        zset = set(zs)
+        zedges = [(l[1], l[0], l[2]) for l in self.links if l[0] in zset and l[1] in zset]   # lezer vóór bron
+        try:
+            zorder = self._kahn(zs, zedges)
+        except GraphError:
+            stuck = min(zs)
+            raise GraphError("een lus van alleen z-nodes kan niet; zet er een andere node tussen", stuck)
+        return Analysis(order + zorder, broken)
+
+    @staticmethod
+    def _kahn(nodes, edges):
+        indeg = {u: 0 for u in nodes}
+        out = {u: [] for u in nodes}
+        for s, d, _ in edges:
+            indeg[d] += 1
+            out[s].append(d)
+        heap = [u for u, k in indeg.items() if k == 0]
+        heapq.heapify(heap)               # kleinste uid eerst: stabiele volgorde
+        order = []
+        while heap:
+            u = heapq.heappop(heap)
+            order.append(u)
+            for d in out[u]:
+                indeg[d] -= 1
+                if indeg[d] == 0:
+                    heapq.heappush(heap, d)
+        if len(order) != len(nodes):
+            raise GraphError("lus in de graph")
+        return order
+
+    def resolve_args(self, uid: int):
+        """Geeft (ingangswaarden-raw per slot, imm of None) voor ongekoppelde ingangen; controleert aantal en bereik."""
+        n = self.nodes[uid]
+        spec = TYPES[n["type"]]
+        args = n["args"]
+        if mc_role(spec):
+            err = mc_args_error(spec, args)
+            if err:
+                raise GraphError(err, uid)
+            return [to_raw(inp["default"]) for inp in spec["inputs"]], None
+        if len(args) > max_args(spec):
+            raise GraphError(f"'{spec['name']}' heeft maar {max_args(spec)} argument(en)", uid)
+        strs, args = split_args(args)
+        if spec["strs"]:
+            err = strs_error(spec, strs)
+            if err:
+                raise GraphError(err, uid)
+        raws = [to_raw(inp["default"]) for inp in spec["inputs"]]
+        k = 0
+        for i in arg_slots(spec):
+            if k < len(args):
+                raws[i] = to_raw(args[k])
+            k += 1
+        imm = None
+        if spec["imm"]:
+            v = args[k] if k < len(args) else spec["imm"]["default"]
+            lim = IO[spec["imm"]["io"]]
+            if v != int(v) or not 0 <= int(v) < lim:
+                raise GraphError(f"{spec['name']} {spec['imm']['name']}: kies 0..{lim - 1}", uid)
+            imm = int(v)
+            k += 1
+        for j, d in enumerate(spec["nums"]):
+            v = args[k + j] if k + j < len(args) else d["default"]
+            if spec["name"] == "buffer" and (v != int(v) or not 1 <= v <= POOL):
+                raise GraphError(f"buffer: grootte 1 t/m {POOL}", uid)
+        return raws, imm
+
+    # ---- opslaan / laden --------------------------------------------------
+    def to_dict(self) -> dict:
+        return {
+            "version": 2,
+            "nodes": [dict({"uid": u, "type": TYPES[n["type"]]["name"], "args": list(n["args"]), "pos": list(n["pos"])},
+                           **({"val": n["val"]} if n.get("val") is not None else {}),
+                           **{k: n[k] for k in ("w", "h") if n.get(k) is not None},
+                           **({"learn": dict(n["learn"])} if n.get("learn") else {}),
+                           **({"sub": n["sub"].to_dict()} if n.get("sub") is not None else {}))
+                      for u, n in sorted(self.nodes.items())],
+            "links": [list(l) for l in self.links],
+            "outlets": [list(l) + [o] for l, o in sorted(self.outlets.items())],
+            "fixed_delays": sorted(list(l) for l in self.fixed_delays),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Graph":
+        g = cls()
+        for n in data["nodes"]:
+            args = n.get("args")
+            if args is None:                       # patchbestand uit versie 1: een enkele waarde
+                args = [] if n.get("value") is None else [n["value"]]
+            uid = g.add_node(n["type"], args, n.get("pos", (0, 0)), uid=n["uid"])
+            if n.get("val") is not None:
+                g.nodes[uid]["val"] = float(n["val"])
+            for k in ("w", "h"):
+                if n.get(k) is not None:
+                    g.nodes[uid][k] = float(n[k])
+            if isinstance(n.get("learn"), dict):              # MIDI-learn: aan welk bericht de box gekoppeld is
+                g.nodes[uid]["learn"] = dict(n["learn"])
+            if n.get("sub") is not None:
+                g.nodes[uid]["sub"] = Graph.from_dict(n["sub"])
+        outs = {tuple(o[:3]): o[3] for o in data.get("outlets", [])}
+        for s, d, slot in data["links"]:
+            g.connect(s, d, slot, outs.get((s, d, slot), 0))
+        g.fixed_delays = {tuple(l) for l in data.get("fixed_delays", []) if tuple(l) in set(g.links)}
+        return g
+
+
+FLAT_BASE = 100000
+
+
+def flatten(root: "Graph"):
+    """Klapt subpatches (patcher/inlet/outlet) open tot een gewone graph. Een box in een subpatch krijgt het nummer
+    (patcher-nummer + 1) * 100000 + eigen nummer; boxes op het hoogste niveau houden hun nummer.
+    Geeft (platte graph, {nummer van een box in een subpatch: nummer van de patcher-box op het hoogste niveau})."""
+    if not any(TYPES[n["type"]]["kind"] == "sub" for n in root.nodes.values()):
+        return root, {}
+
+    class Ctx:
+        def __init__(self, g, base, parent, puid, top):
+            self.g, self.base, self.parent, self.puid, self.top, self.children = g, base, parent, puid, top, {}
+
+    def fid(ctx, u):
+        return u if ctx.base is None else (ctx.base + 1) * FLAT_BASE + u
+
+    flat, owner = Graph(), {}
+
+    def build(ctx):
+        for u, n in ctx.g.nodes.items():
+            kind = TYPES[n["type"]]["kind"]
+            if kind == "sub":
+                ctx.children[u] = Ctx(n["sub"], fid(ctx, u), ctx, u, ctx.top if ctx.top is not None else u)
+                build(ctx.children[u])
+            elif kind != "port":
+                flat.nodes[fid(ctx, u)] = {k: (list(v) if k == "args" else v) for k, v in n.items()}
+                if ctx.top is not None:
+                    owner[fid(ctx, u)] = ctx.top
+
+    def resolve(ctx, u, out, seen):
+        """De echte box (en uitgang) die uiteindelijk de waarde levert, door inlets en patcher-uitgangen heen."""
+        sp = TYPES[ctx.g.nodes[u]["type"]]
+        if sp["kind"] not in ("sub", "port"):
+            return (fid(ctx, u), out)
+        if (id(ctx), u, out) in seen:
+            return None
+        seen.add((id(ctx), u, out))
+        if sp["name"] == "inlet" and ctx.parent is not None:
+            k = ports_of(ctx.g, "inlet").index(u)
+            link = next((l for l in ctx.parent.g.links if l[1] == ctx.puid and l[2] == k), None)
+            return resolve(ctx.parent, link[0], ctx.parent.g.outlet_of(link), seen) if link else None
+        if sp["kind"] == "sub":
+            child, outs = ctx.children[u], ports_of(ctx.children[u].g, "outlet")
+            if out >= len(outs):
+                return None
+            link = next((l for l in child.g.links if l[1] == outs[out] and l[2] == 0), None)
+            return resolve(child, link[0], child.g.outlet_of(link), seen) if link else None
+        return None
+
+    def wire(ctx):
+        for link in ctx.g.links:
+            s, d, slot = link
+            if TYPES[ctx.g.nodes[d]["type"]]["kind"] in ("sub", "port"):
+                continue
+            src = resolve(ctx, s, ctx.g.outlet_of(link), set())
+            if src is None:
+                continue
+            fl = (src[0], fid(ctx, d), slot)
+            flat.links.append(fl)
+            if src[1]:
+                flat.outlets[fl] = src[1]
+            if link in ctx.g.fixed_delays and src[0] == fid(ctx, s):
+                flat.fixed_delays.add(fl)
+        for child in ctx.children.values():
+            wire(child)
+
+    top = Ctx(root, None, None, None, None)
+    build(top)
+    wire(top)
+    return flat, owner
+
+
+# ---------------------------------------------------------------------------------------------
+@dataclass
+class Compiled:
+    program: bytes
+    order: list              # uid's in uitvoervolgorde
+    out_cell: dict           # uid -> uitgangscel
+    watch_n: int             # aantal uitgangscellen dat de MCU rapporteert
+    delays: set              # automatisch vertraagde links
+    writes: list             # [(adres, raw)] te schrijven voor de nieuwe programmawissel
+    fresh: set               # cellen die voor het eerst in gebruik zijn
+    offsets: dict = field(default_factory=dict)   # byte-offset van een instructie -> uid (voor foutmeldingen)
+    views: dict = field(default_factory=dict)     # uid van een getalbox -> cel die hij toont
+    chan: dict = field(default_factory=dict)      # uid -> cellen van alle kanalen van de box (een cel voor gewone boxes)
+
+    owner: dict = field(default_factory=dict)     # box in een subpatch -> patcher-box op het hoogste niveau
+
+    def uid_of_cell(self) -> dict:
+        return {c: u for u, c in self.out_cell.items()}
+
+
+class _State:
+    def __init__(self, out_cells, cells):
+        self.out = {}            # uid -> (eerste uitgangscel, type)
+        self.chs = {}            # uid -> alle uitgangscellen (kanalen) van de box
+        self.blocks = {}         # uid -> (basis, n)  toestandscellen
+        self.consts = {}         # raw -> cel in de pool
+        self.free = set(range(cells))     # een cellenruimte: boxes nemen de laagste cel (< out_cells), toestand en constanten de hoogste
+        self.pend = set()
+        self.shadow = {}         # cel -> raw voor cellen die de PC zelf beheert (constanten)
+        self.bufs = {}           # buffernaam -> (begin, grootte) in het buffergeheugen van de MCU; blijft staan zolang de grootte gelijk is
+
+
+class Device:
+    """Beheert de celindeling en de bijbehorende berichten voor een MCU."""
+
+    def __init__(self):
+        self.out_cells = LIM["out_cells"]
+        self.cells = LIM["cells"]
+        self.prog_bytes = LIM["prog_bytes"]
+        self.meta_bytes = LIM["meta_bytes"]
+        self.supported = None            # None = alles; anders set van type-id's (uit PONG)
+        self._s = _State(self.out_cells, self.cells)
+        self._need_reset = True
+        self._sent = None
+
+    def configure(self, pong: dict):
+        """Pas limieten en ondersteunde nodetypes aan op wat de MCU in PONG meldt."""
+        proto.set_version(pong["version"])
+        self.out_cells, self.cells, self.prog_bytes = pong["out_cells"], pong["cells"], pong["prog_bytes"]
+        self.meta_bytes = pong.get("meta_bytes", LIM["meta_bytes"])
+        self.supported = set(pong["supported"])
+        self.reset()
+
+    def reset(self):
+        """Vergeet alles wat de MCU zou hebben (nieuwe sessie): het volgende frames() begint met RESET."""
+        self._s = _State(self.out_cells, self.cells)
+        self._need_reset = True
+        self._sent = None                # (programma, watch_n) dat de MCU nu heeft
+
+    # ---- compileren -------------------------------------------------------
+    def compile(self, graph: Graph, dry=False) -> Compiled:
+        s = copy.deepcopy(self._s)
+        flat, owner = flatten(graph)                  # subpatches opengeklapt: de MCU ziet alleen gewone boxes
+        try:
+            c = self._compile(flat, s)
+        except GraphError as e:
+            if e.uid in owner:                        # een fout in een box binnen een subpatch: meld hem op de patcher-box
+                e.inner_uid, e.uid = e.uid, owner[e.uid]
+            raise
+        c.owner = owner
+        if not dry:
+            self._s = s
+        return c
+
+    def _buffers(self, g, real, spec_of, s):
+        """Deelt het buffergeheugen van de MCU in: (naam -> id, naam -> (begin, grootte)). Een buffer houdt zijn plek en inhoud
+        zolang zijn grootte gelijk blijft."""
+        decl = {}
+        for u in real:
+            if spec_of[u]["name"] != "buffer":
+                continue
+            name = g.nodes[u]["args"][0]
+            if name in decl:
+                raise GraphError(f"buffer '{name}' is al gedeclareerd", u)
+            nums = split_args(g.nodes[u]["args"])[1]
+            decl[name] = (u, int(nums[0]) if nums else int(spec_of[u]["nums"][0]["default"]))
+        if len(decl) > NBUF:
+            raise GraphError(f"maximaal {NBUF} buffers")
+        layout, used = {}, []
+        for name, (u, size) in decl.items():
+            prev = s.bufs.get(name)
+            if prev and prev[1] == size:
+                layout[name] = prev
+                used.append((prev[0], prev[0] + size))
+        for name, (u, size) in sorted(decl.items()):
+            if name in layout:
+                continue
+            at = 0
+            for a, b in sorted(used):
+                if a - at >= size:
+                    break
+                at = max(at, b)
+            if at + size > POOL:
+                raise GraphError(f"buffers passen niet in het geheugen van de MCU ({POOL} samples)", u)
+            layout[name] = (at, size)
+            used.append((at, at + size))
+        s.bufs = layout
+        return {n: i for i, n in enumerate(sorted(decl))}, layout
+
+    @staticmethod
+    def _lowest(pool: set, n=1, below=None):
+        for base in sorted(pool):
+            if below is not None and base >= below:
+                return None
+            if all(base + k in pool for k in range(n)):
+                return base
+        return None
+
+    @staticmethod
+    def _highest(pool: set, n=1):
+        for base in sorted(pool, reverse=True):
+            if all(base + k in pool for k in range(n)):
+                return base
+        return None
+
+    def _compile(self, g: Graph, s: _State) -> Compiled:
+        nodes = g.nodes
+        spec_of = {u: TYPES[n["type"]] for u, n in nodes.items()}
+        for uid, n in nodes.items():
+            sp = spec_of[uid]
+            tid = LOOKUP[sp["mc"]["base"]]["id"] if sp["kind"] == "mc" else n["type"]
+            if self.supported is not None and sp["kind"] != "virtual" and tid not in self.supported:
+                raise GraphError(f"de MCU-firmware kent '{spec_of[uid]['name']}' niet", uid)
+            err = mc_args_error(spec_of[uid], n["args"])
+            if err:
+                raise GraphError(err, uid)
+        for src, dst, slot in g.links:
+            if spec_of[src].get("viewer"):
+                raise GraphError("een getalbox heeft geen uitgang", src)
+        virtual = {u for u, sp in spec_of.items() if sp["kind"] == "virtual"}
+        real = sorted(u for u in nodes if u not in virtual)
+        nch = {u: (len(mc_channels(nodes[u], spec_of[u])) if mc_role(spec_of[u]) == "chan" else n_outs(spec_of[u])) for u in real}
+        if sum(nch.values()) > self.out_cells:
+            raise GraphError(f"te veel nodes: {sum(nch.values())} (max {self.out_cells})")
+        resolved = {uid: g.resolve_args(uid) for uid in real}
+        bufid, bufs = self._buffers(g, real, spec_of, s)
+
+        def bufbytes(uid):
+            """Ruwe bytes achter een buffer/read/write-instructie: id (en begin+grootte, of modus)."""
+            n, sp = nodes[uid], spec_of[uid]
+            strs, nums = split_args(n["args"])
+            name = strs[0]
+            if sp["name"] == "buffer":
+                off, size = bufs[name]
+                return [bufid[name]] + list(off.to_bytes(3, "big")) + list(size.to_bytes(3, "big"))
+            if name not in bufid:
+                raise GraphError(f"buffer '{name}' bestaat niet: maak hem met 'buffer {name} grootte'", uid)
+            return [bufid[name], buf_mode(sp, strs)]
+        by_dst = {(d, slot): (src, g.outlet_of((src, d, slot))) for src, d, slot in g.links}
+
+        # volgorde en feedback op de echte boxes: een draad via mc.combine/mc.split telt als draad van de echte bron
+        def real_sources(u, seen):
+            if u not in virtual:
+                return {u}
+            if u in seen:
+                return set()
+            seen.add(u)
+            out = set()
+            for (d, _), (src, _o) in by_dst.items():
+                if d == u:
+                    out |= real_sources(src, seen)
+            return out
+        eg = Graph()
+        eg.nodes = {u: nodes[u] for u in real}
+        seen_links = set()
+        for src, dst, slot in g.links:
+            if dst in virtual:
+                continue
+            for rs in sorted(real_sources(src, set())):
+                if (rs, dst, slot) not in seen_links:
+                    seen_links.add((rs, dst, slot))
+                    eg.links.append((rs, dst, slot))
+        eg.fixed_delays = {l for l in g.fixed_delays if l in seen_links}
+        an = eg.analyze()
+
+        # cellen die vorige keer vrijkwamen zijn nu pas herbruikbaar
+        s.free |= s.pend
+        s.pend = set()
+
+        def release_node(uid):
+            cell, _ = s.out.pop(uid)
+            for c in s.chs.pop(uid, [cell]):
+                s.pend.add(c)
+                s.shadow.pop(c, None)
+            if uid in s.blocks:
+                base, n = s.blocks.pop(uid)
+                s.pend.update(range(base, base + n))
+
+        for uid in list(s.out):
+            if uid not in nodes or uid in virtual or s.out[uid][1] != nodes[uid]["type"] \
+                    or len(s.chs.get(uid, [0])) != nch[uid]:
+                release_node(uid)
+
+        fresh, writes = set(), {}
+        for uid in real:
+            spec = spec_of[uid]
+            if uid not in s.out:
+                cells = []
+                if spec["outs"]:                          # meerdere uitgangen: aaneengesloten cellen (de MCU schrijft dst, dst+1, ...)
+                    base = self._lowest(s.free, nch[uid], below=self.out_cells - nch[uid] + 1)
+                    if base is None:
+                        raise GraphError("geen vrije cellen voor een box", uid)
+                    cells = list(range(base, base + nch[uid]))
+                    for cell in cells:
+                        s.free.discard(cell)
+                        fresh.add(cell)
+                        writes[cell] = 0
+                for _ in range(0 if spec["outs"] else nch[uid]):
+                    cell = self._lowest(s.free, below=self.out_cells)
+                    if cell is None:
+                        raise GraphError("geen vrije cel voor een box", uid)
+                    s.free.discard(cell)
+                    cells.append(cell)
+                    fresh.add(cell)
+                    if spec["kind"] != "const":
+                        writes[cell] = 0
+                s.out[uid] = (cells[0], nodes[uid]["type"])
+                s.chs[uid] = cells
+                if spec["state"]:
+                    base = self._highest(s.free, spec["state"])
+                    if base is None:
+                        raise GraphError("geheugen voor toestand is vol", uid)
+                    for k in range(spec["state"]):
+                        s.free.discard(base + k)
+                        writes[base + k] = 0
+                        fresh.add(base + k)
+                    s.blocks[uid] = (base, spec["state"])
+
+        def cells_of(u):
+            return s.chs.get(u) or [s.out[u][0]]
+
+        # kanaallijsten: per box (uitgang) de cellen van zijn kanalen; ("c", raw) is een gedeelde constante
+        memo = {}
+
+        def chan(u, outlet=0, stack=()):
+            key = (u, outlet)
+            if key in memo:
+                return memo[key]
+            if u not in virtual:
+                r = list(cells_of(u))
+                if spec_of[u]["outs"]:                   # node met meerdere uitgangen: elke uitgang is een eigen cel
+                    r = r[outlet:outlet + 1]
+            elif key in stack:
+                r = []                                   # een lus die alleen uit draadwerk bestaat levert niets
+            elif mc_role(spec_of[u]) == "combine":
+                r = []
+                for slot in range(n_inputs_of(nodes[u], spec_of[u])):
+                    w = by_dst.get((u, slot))
+                    r += chan(w[0], w[1], stack + (key,)) if w else [("c", 0)]
+            else:                                        # split
+                w = by_dst.get((u, 0))
+                full = chan(w[0], w[1], stack + (key,)) if w else []
+                sizes = [int(a) for a in nodes[u]["args"]]
+                if outlet < len(sizes):
+                    start = sum(sizes[:outlet])
+                    r = full[start:start + sizes[outlet]]
+                else:
+                    r = full[sum(sizes):]
+            memo[key] = r
+            return r
+
+        def inlist(u, slot, n, default_raw):
+            """De n kanalen voor een ingang: te veel kanalen vallen af, te weinig: het laatste wordt herhaald."""
+            w = by_dst.get((u, slot))
+            full = chan(w[0], w[1]) if w else []
+            if not full:
+                return [("c", default_raw)] * n
+            return [full[k] if k < len(full) else full[-1] for k in range(n)]
+
+        # programma als lijst instructies met symbolische constanten
+        plan, offsets, pos = [], {}, 0
+        for uid in an.order:
+            n, spec = nodes[uid], spec_of[uid]
+            raws, imm = resolved[uid]
+            cells = cells_of(uid)
+            if mc_role(spec) == "chan":
+                base = LOOKUP[spec["mc"]["base"]]
+                param, args = spec["mc"]["param"], mc_channels(n, spec)
+                ins_all = inlist(uid, 0, len(cells), to_raw(spec["inputs"][0]["default"])) if spec["inputs"] else None
+                for k, cell in enumerate(cells):
+                    ins = []
+                    for i in range(len(base["inputs"])):
+                        ins.append(("c", to_raw(args[k])) if param == i else ins_all[k])
+                    ins_bytes = [base["id"], cell] + ins + ([int(args[k])] if param == "imm" else (bufbytes(uid) if param == "buf" else []))
+                    offsets[pos] = uid
+                    plan.append(ins_bytes)
+                    pos += len(ins_bytes)
+                continue
+            ins_bytes = [spec["id"], cells[0]]
+            if spec["state"]:
+                ins_bytes.append(s.blocks[uid][0])
+            for i, raw in enumerate(raws):
+                ins_bytes.append(inlist(uid, i, 1, raw)[0] if (uid, i) in by_dst else ("c", raw))
+            if spec["imm"]:
+                ins_bytes.append(imm)
+            if spec["immlen"]:
+                ins_bytes += bufbytes(uid)
+            offsets[pos] = uid
+            plan.append(ins_bytes)
+            pos += len(ins_bytes)
+        if pos > self.prog_bytes:
+            raise GraphError(f"programma te groot: {pos} bytes (max {self.prog_bytes})")
+
+        # constante-cellen voor losse ingangen (gedeeld per waarde)
+        needed = []
+        for ins in plan:
+            for b in ins:
+                if isinstance(b, tuple) and b[1] not in needed:
+                    needed.append(b[1])
+        for raw in list(s.consts):
+            if raw not in needed:
+                cell = s.consts.pop(raw)
+                s.pend.add(cell)
+                s.shadow.pop(cell, None)
+        for raw in needed:
+            if raw not in s.consts:
+                cell = self._highest(s.free)
+                if cell is None:
+                    raise GraphError("geheugen voor constanten is vol")
+                s.free.discard(cell)
+                s.consts[raw] = cell
+                fresh.add(cell)
+        for raw, cell in s.consts.items():
+            if s.shadow.get(cell) != raw:
+                writes[cell] = raw
+                s.shadow[cell] = raw
+
+        # const-nodes en sliders: waarde in de eigen uitgangscel
+        for uid in real:
+            n, spec = nodes[uid], spec_of[uid]
+            if holds_value(spec):
+                cell = s.out[uid][0]
+                if spec["kind"] == "const" and len(n["args"]) > len(spec["args"]):
+                    raise GraphError(f"'{spec['name']}' heeft maar {len(spec['args'])} argument(en)", uid)
+                raw = to_raw(const_value(n, spec))
+                if s.shadow.get(cell) != raw:
+                    writes[cell] = raw
+                    s.shadow[cell] = raw
+            else:
+                for c in cells_of(uid):
+                    s.shadow.pop(c, None)
+
+        prog = bytearray(b for ins in plan for b in (s.consts[x[1]] if isinstance(x, tuple) else x for x in ins))
+        out_cell = {u: s.out[u][0] for u in real}
+        views = {u: out_cell[u] for u in real if spec_of[u].get("viewer")}   # een getalbox kopieert zijn ingang naar zijn eigen cel
+        watch_n = max(views.values()) + 1 if views else 0
+        return Compiled(bytes(prog), an.order, out_cell, watch_n, set(an.broken), sorted(writes.items()), fresh, offsets, views,
+                        {u: list(cells_of(u)) for u in real})
+
+    # ---- overnemen van wat er al op de MCU staat ------------------------------------
+    def _parse_mc_table(self, meta):
+        """Leest de mc-tabel achter de posities in `meta`: ([(type, args, x, y)], [(type, cellen)], [(bron, uitgang, doel, ingang)])
+        of None als er niets of iets onbegrijpelijks staat."""
+        t = bytes(meta[2 * self.out_cells:patch_offset(len(meta)) or len(meta)])   # (daarna staat eventueel de patch zelf)
+        vb, ch, ed, i = [], [], [], 0
+        try:
+            while i < len(t) and t[i]:
+                kind = t[i]
+                if kind == 1:
+                    ty, n = t[i + 1], t[i + 2]
+                    vb.append((ty, list(t[i + 3:i + 3 + n]), t[i + 3 + n], t[i + 4 + n]))
+                    i += 5 + n
+                elif kind == 2:
+                    ty, k = t[i + 1], t[i + 2]
+                    cells = list(t[i + 3:i + 3 + k])
+                    if len(cells) != k:
+                        return None
+                    ch.append((ty, cells))
+                    i += 3 + k
+                elif kind == 3:
+                    ed.append((t[i + 1], t[i + 2], t[i + 3], t[i + 4]))
+                    i += 5
+                else:
+                    return None
+        except IndexError:
+            return None
+        return (vb, ch, ed) if (vb or ch or ed) else None
+
+    def adopt(self, plen: int, watch: int, prog: bytes, cells: list, meta: bytes = b"") -> Graph:
+        """Bouwt een Graph uit het programma en de cellen van de MCU en neemt diens celindeling over, zodat de
+        volgende compilatie alleen verschillen stuurt (zonder RESET). Posities komen uit `meta`
+        (per uitgangscel x/16 en y/16), anders worden de boxes automatisch gerangschikt. Een mc-tabel in `meta` brengt
+        de multikanaals boxes en hun draden terug; klopt die niet met het programma, dan worden het gewone boxes."""
+        try:
+            return self._adopt(plen, watch, prog, cells, meta, self._parse_mc_table(meta) if len(meta) > 2 * self.out_cells else None)
+        except (GraphError, KeyError, IndexError, ValueError, TypeError):
+            return self._adopt(plen, watch, prog, cells, meta, None)
+
+    def _adopt(self, plen, watch, prog, cells, meta, table):
+        prog = bytes(prog[:plen])
+        instrs, pc = [], 0
+        while pc < len(prog):
+            spec = TYPES.get(prog[pc])
+            if spec is None or spec["kind"] in ("const", "mc", "virtual"):
+                raise GraphError("onbekend nodetype in het programma op de MCU")
+            nin = len(spec["inputs"])
+            ib = 2 + (1 if spec["state"] else 0)
+            il = ib + nin + (1 if spec["imm"] else 0) + spec["immlen"]
+            if pc + il > len(prog):
+                raise GraphError("programma op de MCU is afgebroken")
+            instrs.append({"spec": spec, "dst": prog[pc + 1], "st": prog[pc + 2] if spec["state"] else None,
+                           "ins": list(prog[pc + ib:pc + ib + nin]), "imm": prog[pc + ib + nin] if spec["imm"] else None,
+                           "raw": list(prog[pc + ib + nin:pc + il]) if spec["immlen"] else None})
+            pc += il
+        # multikanaals boxes: de instructies van hun kanalen weer samenvoegen
+        vboxes, edges = [], []
+        if table:
+            vboxes, chans, edges = table
+            by_dst_i = {ins["dst"]: ins for ins in instrs}
+            for ty, ccells in chans:
+                mspec = TYPES[ty]
+                base = LOOKUP[mspec["mc"]["base"]]
+                members = [by_dst_i.get(c) for c in ccells]
+                if mspec["kind"] != "mc" or not ccells or any(m is None or m["spec"] is not base for m in members):
+                    raise GraphError("mc-tabel klopt niet met het programma")
+                first = min(instrs.index(m) for m in members)
+                merged = {"spec": mspec, "mc_cells": ccells, "members": members, "dst": ccells[0], "st": None, "ins": [], "imm": None}
+                ids = {id(m) for m in members}
+                instrs = [x for x in instrs if id(x) not in ids]
+                instrs.insert(first, merged)
+        g = Graph()
+        by_cell, index, first_cell = {}, {}, {}
+        for k, ins in enumerate(instrs):
+            ccells = ins.get("mc_cells", [ins["dst"]])
+            if "mc_cells" not in ins and ins["spec"]["outs"]:
+                ccells = list(range(ins["dst"], ins["dst"] + n_outs(ins["spec"])))
+            if any(c in by_cell for c in ccells):
+                raise GraphError("twee nodes op de MCU delen een uitgangscel")
+            uid = g.add_node(ins["spec"]["name"])
+            ins["uid"] = uid
+            for c in ccells:
+                by_cell[c] = uid
+            first_cell[uid] = ccells[0]
+            index[uid] = k
+        vref = {}
+        for vi, (ty, args, x, y) in enumerate(vboxes):
+            if TYPES[ty]["kind"] != "virtual":
+                raise GraphError("mc-tabel klopt niet met het programma")
+            uid = g.add_node(TYPES[ty]["name"], args, (x * 16.0, y * 16.0))
+            vref[128 + vi] = uid
+            index[uid] = -1
+        consts = {}                                   # pool-cel -> raw waarde
+        # Een cel onder out_cells kan een const-box zijn of (als de pool overliep) een gedeelde constante. De posities
+        # in `meta` zijn alleen voor boxes; ontbreken ze helemaal, dan gaan we uit van een const-box.
+        have_meta = len(meta) >= 2 * self.out_cells and any(meta[:2 * self.out_cells])
+
+        def is_box(c):
+            return c < self.out_cells and (not have_meta or bool(meta[2 * c] or meta[2 * c + 1]))
+
+        def box_at(c):
+            """Box met uitgangscel c; een uitgangscel zonder instructie is een const-box."""
+            if c >= self.cells:
+                raise GraphError("adres buiten het geheugen")
+            if c not in by_cell:
+                if not is_box(c):
+                    raise GraphError("verwijzing naar een onbekende box")
+                uid = g.add_node("const", [from_raw(cells[c])])
+                by_cell[c] = uid
+                first_cell[uid] = c
+                index[uid] = -1
+            return by_cell[c]
+
+        def ref_uid(r):
+            return vref[r] if r >= 128 else box_at(r)
+
+        edge_in = {(d, slot): (src, out) for src, out, d, slot in edges}
+        for ins in instrs:
+            spec = ins["spec"]
+            if "members" in ins:                      # multikanaals box: draden uit de tabel, argumenten uit de kanalen
+                mc = spec["mc"]
+                base = LOOKUP[mc["base"]]
+                members = ins["members"]
+                if mc["param"] == "imm":
+                    args = [float(m["imm"]) for m in members]
+                else:
+                    p = mc["param"]
+                    args = []
+                    for m in members:
+                        consts[m["ins"][p]] = cells[m["ins"][p]]
+                        args.append(from_raw(cells[m["ins"][p]]))
+                if spec["inputs"]:
+                    w = edge_in.get((ins["dst"], 0))
+                    if w is not None:
+                        g.connect(ref_uid(w[0]), ins["uid"], 0, w[1])
+                        for m in members:             # constante-cellen die via draadwerk (combine/split) in gebruik zijn
+                            c0 = m["ins"][0]
+                            if c0 not in by_cell and not is_box(c0):
+                                consts.setdefault(c0, cells[c0])
+                    else:
+                        for m in members:             # ongekoppeld: de ingang staat op de gedeelde constante
+                            consts[m["ins"][0]] = cells[m["ins"][0]]
+                g.nodes[ins["uid"]]["args"] = args
+                continue
+            vals, links = [], []
+            for slot, c in enumerate(ins["ins"]):
+                if c >= self.cells:
+                    raise GraphError("adres buiten het geheugen")
+                w = edge_in.get((ins["dst"], slot))
+                if w is not None:
+                    links.append((ref_uid(w[0]), ins["uid"], slot, w[1]))
+                    vals.append(None)
+                    if c not in by_cell and not is_box(c):
+                        consts.setdefault(c, cells[c])
+                elif c in by_cell or is_box(c):
+                    src = box_at(c)                   # bij een node met meerdere uitgangen bepaalt de cel de uitgang
+                    links.append((src, ins["uid"], slot, c - first_cell[src] if TYPES[g.nodes[src]["type"]]["outs"] else 0))
+                    vals.append(None)
+                else:
+                    consts[c] = cells[c]
+                    vals.append(cells[c])
+            for l in links:
+                g.connect(*l)
+            args = []
+            for slot in arg_slots(spec):
+                args.append(vals[slot])
+            if spec["imm"]:
+                args.append(ins["imm"])
+            defaults = [to_raw(spec["inputs"][i]["default"]) for i in arg_slots(spec)] + ([spec["imm"]["default"]] if spec["imm"] else [])
+            while args and (args[-1] is None or args[-1] == defaults[len(args) - 1]):
+                args.pop()
+            out = []
+            for k, a in enumerate(args):
+                if a is None:
+                    out.append(from_raw(defaults[k]) if k < len(arg_slots(spec)) else defaults[k])
+                else:
+                    out.append(from_raw(a) if k < len(arg_slots(spec)) else a)
+            if spec["immlen"]:                       # buffers: de namen zijn niet op de MCU bewaard, b<id> neemt hun plaats in
+                raw = ins["raw"]
+                out = [f"b{raw[0]}"]
+                if spec["name"] == "buffer":
+                    out.append(float(int.from_bytes(bytes(raw[4:7]), "big")))
+                elif raw[1]:
+                    out.append(spec["strs"][1]["choices"][raw[1]])
+            g.nodes[ins["uid"]]["args"] = out
+        for src, out, d, slot in edges:               # draden naar mc.combine / mc.split
+            if d >= 128:
+                g.connect(ref_uid(src), vref[d], slot, out)
+        for l in g.links:                             # achterwaartse draden tussen gewone nodes waren vertraagd
+            sk, dk = index[l[0]], index[l[1]]
+            if sk >= 0 and dk >= 0 and TYPES[g.nodes[l[0]]["type"]]["kind"] in ("op", "mc") \
+                    and TYPES[g.nodes[l[1]]["type"]]["kind"] in ("op", "mc") and sk >= dk:
+                g.fixed_delays.add(l)
+
+        # celindeling overnemen
+        s = _State(self.out_cells, self.cells)
+        for uid, n in g.nodes.items():
+            if uid in vref.values():
+                continue
+            c = first_cell[uid]
+            s.out[uid] = (c, n["type"])
+            s.free.discard(c)
+            ins_ = next((i for i in instrs if i["uid"] == uid), None)
+            if ins_ is not None and "mc_cells" in ins_:
+                s.chs[uid] = list(ins_["mc_cells"])
+                s.free -= set(ins_["mc_cells"])
+            elif ins_ is not None and ins_["spec"]["outs"]:
+                s.chs[uid] = list(range(c, c + n_outs(ins_["spec"])))
+                s.free -= set(s.chs[uid])
+            if holds_value(TYPES[n["type"]]):
+                s.shadow[c] = cells[c]
+                if TYPES[n["type"]].get("widget") == "slider":
+                    n["val"] = from_raw(cells[c])
+        for ins in instrs:
+            if ins["st"] is not None:
+                n = ins["spec"]["state"]
+                if ins["st"] + n > self.cells:
+                    raise GraphError("toestandscellen buiten het geheugen")
+                s.blocks[ins["uid"]] = (ins["st"], n)
+                s.free -= set(range(ins["st"], ins["st"] + n))
+        for c, raw in consts.items():
+            s.free.discard(c)
+            if raw in s.consts:
+                s.pend.add(c)
+            else:
+                s.consts[raw] = c
+                s.shadow[c] = raw
+        self._s = s
+        self._need_reset = False
+        self._sent = (prog, watch)
+
+        # posities
+        have = len(meta) >= 2 * self.out_cells
+        real = [u for u in g.nodes if u not in vref.values()]
+        for uid in real:
+            c = first_cell[uid]
+            if have and (meta[2 * c] or meta[2 * c + 1]):
+                g.nodes[uid]["pos"] = (meta[2 * c] * 16.0, meta[2 * c + 1] * 16.0)
+            else:
+                g.nodes[uid]["pos"] = None
+        if any(g.nodes[u]["pos"] is None for u in real):
+            self._layout(g, index)
+        return g
+
+    def recall(self, rec: dict, prog: bytes, cells: list) -> Graph:
+        """Na adopt(): de complete patch uit de meta-ruimte (unpack_patch) terugzetten, met subpatches, namen en boxformaten.
+        De celindeling van adopt() wordt overgezet op de nummers van de patch, zodat er niets opnieuw gestuurd hoeft te worden
+        en de toestand op de MCU blijft. Klopt de patch niet met het programma dat draait (bijv. gewijzigd en nog niet
+        bewaard), dan GraphError en blijft de indeling van adopt() staan."""
+        a = self._s
+        try:
+            g = Graph.from_dict(rec["patch"])
+            flat, _ = flatten(g)
+            cell2au = {c: u for u, (c, _t) in a.out.items()}
+            s = _State(self.out_cells, self.cells)
+            s.consts, s.shadow, s.free, s.pend = dict(a.consts), dict(a.shadow), set(a.free), set(a.pend)
+            s.bufs = {str(k): (int(v[0]), int(v[1])) for k, v in rec.get("bufs", {}).items()}
+            used = set()
+            for key, cl in rec["cells"].items():
+                f, cl = int(key), [int(x) for x in cl]
+                n = flat.nodes.get(f)
+                if n is None or not cl:
+                    raise GraphError("opgeslagen patch klopt niet met zichzelf")
+                au = cell2au.get(cl[0])
+                if au is not None:                          # deze box staat in het programma (of is een gebruikte constante)
+                    if a.out[au][1] != n["type"] or list(a.chs.get(au, [cl[0]])) != cl:
+                        raise GraphError("opgeslagen patch klopt niet met het programma op de MCU")
+                    if au in a.blocks:
+                        s.blocks[f] = a.blocks[au]
+                    used.add(au)
+                else:                                       # een const-box die nergens op aangesloten is (staat niet in het programma)
+                    if any(c not in s.free for c in cl) or not holds_value(TYPES[n["type"]]):
+                        raise GraphError("opgeslagen patch klopt niet met het programma op de MCU")
+                    s.free -= set(cl)
+                    s.shadow[cl[0]] = cells[cl[0]]
+                s.out[f], s.chs[f] = (cl[0], n["type"]), cl
+            if set(a.out) - used:
+                raise GraphError("op de MCU staan boxes die niet in de opgeslagen patch zitten")
+            for f, n in walk_fids(g):                       # sliders: de stand op de MCU telt
+                if TYPES[n["type"]].get("widget") == "slider" and f in s.out:
+                    n["val"] = from_raw(cells[s.out[f][0]])
+            self._s = s
+            c = self.compile(g, dry=True)
+            if c.program != bytes(prog):
+                raise GraphError("opgeslagen patch is ouder dan het programma op de MCU (niet bewaard na de laatste wijziging)")
+            return g
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError) as e:
+            self._s = a
+            raise GraphError(f"opgeslagen patch onleesbaar: {e}") from e
+        except GraphError:
+            self._s = a
+            raise
+
+    @staticmethod
+    def _layout(g, index):
+        depth = {}
+        for uid in sorted(g.nodes, key=lambda u: index[u]):
+            ds = [depth[l[0]] + 1 for l in g.links if l[1] == uid and l[0] in depth and index[l[0]] < index[uid]]
+            depth[uid] = max(ds, default=0)
+        rows = {}
+        for uid in sorted(g.nodes, key=lambda u: index[u]):
+            if g.nodes[uid]["pos"] is None:
+                col = rows.get(depth[uid], 0)
+                rows[depth[uid]] = col + 1
+                g.nodes[uid]["pos"] = (30.0 + 130 * col, 30.0 + 70 * depth[uid])
+
+    # ---- berichten --------------------------------------------------------
+    def frames(self, c: Compiled) -> list:
+        """Bytes om te versturen, in volgorde. Roep dit direct na compile() aan, en alleen als de verbinding er is."""
+        out = []
+        if self._need_reset:
+            out.append(msg_reset())
+            self._need_reset = False
+        run = []
+        for addr, raw in c.writes:
+            if run and (addr != run[-1][0] + 1 or len(run) >= proto.MEM_WRITE_MAX):
+                out.append(msg_mem_write(run[0][0], [r for _, r in run]))
+                run = []
+            run.append((addr, raw))
+        if run:
+            out.append(msg_mem_write(run[0][0], [r for _, r in run]))
+        if self._sent != (c.program, c.watch_n):          # alleen een programmawissel als er echt iets veranderd is
+            # De MCU heeft een enkele programmabuffer en staat stil tussen de eerste PROG_WRITE en de COMMIT:
+            # stuur dus alleen de stukken die veranderd zijn.
+            old = self._sent[0] if self._sent else b""
+            for off in range(0, len(c.program), proto.PROG_CHUNK):
+                new = c.program[off:off + proto.PROG_CHUNK]
+                if old[off:off + proto.PROG_CHUNK] != new:
+                    out.append(msg_prog_write(off, new))
+            out.append(msg_prog_commit(len(c.program), c.watch_n))
+            self._sent = (c.program, c.watch_n)
+        return out
+
+
+# ---- de complete patch in de meta-ruimte (Daisy) ------------------------------------------------------------
+# Meta: [posities 2 x out_cells][mc-tabel ... tot PATCH_OFF][NGP1][lengte u32][zlib(JSON)]. Alleen als de meta-ruimte groot
+# genoeg is (Daisy: 16 kB; de Nano heeft maar 255 bytes en krijgt alleen posities en de mc-tabel).
+PATCH_MAGIC = b"NGP1"
+PATCH_OFF = 1024
+
+
+def patch_offset(meta_bytes: int):
+    """Waar de patch in de meta-ruimte begint, of None als er geen ruimte voor is."""
+    return PATCH_OFF if meta_bytes >= PATCH_OFF + 256 else None
+
+
+def walk_fids(g: Graph, base=None):
+    """(nummer in de platte graph, node) voor alle boxes, ook die in subpatches (zelfde nummering als flatten)."""
+    for u, n in g.nodes.items():
+        f = u if base is None else (base + 1) * FLAT_BASE + u
+        yield f, n
+        if n.get("sub") is not None:
+            yield from walk_fids(n["sub"], f)
+
+
+def pack_patch(root: Graph, c: Compiled, bufs: dict, extra=None) -> bytes:
+    """De complete patch (subpatches, namen, formaten, MIDI-learn) plus de celindeling, gecomprimeerd, voor in de meta-ruimte."""
+    data = {"v": 1, "patch": root.to_dict(), "cells": {str(f): list(cl) for f, cl in sorted(c.chan.items())},
+            "bufs": {k: list(v) for k, v in sorted(bufs.items())}}
+    data.update(extra or {})
+    z = zlib.compress(json.dumps(data, separators=(",", ":")).encode("utf-8"), 9)
+    return PATCH_MAGIC + struct.pack("<I", len(z)) + z
+
+
+def unpack_patch(meta):
+    """Omgekeerde van pack_patch, uit de hele meta-ruimte; None als er geen (geldige) patch in staat."""
+    off = patch_offset(len(meta))
+    if off is None:
+        return None
+    t = bytes(meta[off:])
+    if t[:4] != PATCH_MAGIC or len(t) < 8:
+        return None
+    n = struct.unpack_from("<I", t, 4)[0]
+    if 8 + n > len(t):
+        return None
+    try:
+        data = json.loads(zlib.decompress(t[8:8 + n]).decode("utf-8"))
+    except (zlib.error, ValueError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) and data.get("v") == 1 and "patch" in data and "cells" in data else None
+
+
+def build_mc_table(g: Graph, c: Compiled, cap: int):
+    """Bytes voor de mc-tabel in de meta-ruimte van de MCU (zodat multikanaals boxes bij laden uit de Nano terugkomen),
+    b"" als er geen mc-boxen zijn, of None als het niet in `cap` bytes past."""
+    spec_of = {u: TYPES[n["type"]] for u, n in g.nodes.items()}
+    virtual = sorted(u for u, sp in spec_of.items() if sp["kind"] == "virtual")
+    chan = sorted(u for u, sp in spec_of.items() if mc_role(sp) == "chan" and sp["mc"].get("param") != "buf")
+    if not virtual and not chan:
+        return b""
+    vidx = {u: 128 + i for i, u in enumerate(virtual)}
+
+    def ref(u):
+        return vidx[u] if u in vidx else c.chan[u][0]
+    out = bytearray()
+    for u in virtual:
+        x, y = g.nodes[u]["pos"]
+        args = [max(0, min(255, int(a))) for a in g.nodes[u]["args"]]
+        out += bytes([1, spec_of[u]["id"], len(args)] + args + [max(1, min(255, round(x / 16))), max(1, min(255, round(y / 16)))])
+    for u in chan:
+        out += bytes([2, spec_of[u]["id"], len(c.chan[u])] + c.chan[u])
+    special = set(virtual) | set(chan)
+    for src, dst, slot in g.links:
+        if src in special or dst in special:
+            out += bytes([3, ref(src), g.outlet_of((src, dst, slot)), ref(dst), slot])
+    return bytes(out) if len(out) <= cap else None

@@ -1,0 +1,85 @@
+# NodeGraph voor de Daisy Seed
+
+De graph uit de node-editor draait hier als **float-graph per sample** (graph-snelheid = samplerate): `z` is een sample vertraging,
+`phasor`/`lfo` rekenen in Hz van het audiosignaal. Je krijgt **10 audio-ingangen en 10 audio-uitgangen** (`adc 0..9`, `dac 0..9`),
+**MIDI in/uit met learn**, en dezelfde editor als voor de Nano. `din/dout/ain/aout` (en `mc.din/...`) bestaan hier niet.
+
+De bibliotheek is los van libDaisy: een `.h`/`.cpp` plus een gegenereerde `ng_types.h`, geen heap, geen exceptions, C++11.
+
+## Toevoegen aan je eigen project
+1. Kopieer de map `NodeGraph/` naar je project (of laat hem staan en verwijs ernaar).
+2. Makefile (libDaisy-stijl):
+   ```make
+   CPP_SOURCES += NodeGraph/NodeGraph.cpp
+   C_INCLUDES  += -INodeGraph
+   ```
+   Arduino (DaisyDuino): zet de map in `Arduino/libraries/` en `#include <NodeGraph.h>`.
+3. In je code:
+   ```cpp
+   #include "NodeGraph.h"
+   ng::NodeGraph graph;
+
+   // eenmalig
+   graph.init(hw.AudioSampleRate());
+   graph.setWriter(MijnUsbWrite);        // bool(const uint8_t*, size_t, void*): true = in de verzendbuffer, false = bezig
+   graph.setSaver(MijnOpslaan);          // optioneel: bool(const uint8_t* blob, size_t, void*), bijv. QSPI-flash
+   graph.deserialize(blob, len);         // optioneel: de bewaarde graph terugladen, voor de audio start
+
+   // audio-callback (interrupt): 10 ingangen en 10 uitgangen, elk n samples; nullptr = stilte / overslaan
+   graph.process(in10, out10, n);
+
+   // hoofdlus
+   graph.feed(byte);                     // alles wat uit USB/UART van de editor komt
+   graph.midiIn(status, d1, d2);         // MIDI die jij ontvangt (of graph.midiIn(bytes, n) voor een ruwe UART-stroom)
+   uint8_t m[3]; while (graph.midiOut(m)) { /* stuur m (status, d1, d2) naar je MIDI-uitgang */ }
+   graph.poll(System::GetNow());         // waarden, dump, opslaan en statistieken naar de editor
+   ```
+   `daisy/examples/ng_basic/` is een volledig voorbeeld (USB-CDC met ringbuffer, UART-MIDI, QSPI-opslag, codec op kanaal 0/1).
+
+Threads: `process()` mag in de audio-interrupt, al het andere (`feed`, `poll`, `midiIn`, `midiOut`, `serialize`) in je hoofdlus. Een nieuw programma wordt in de ongebruikte
+buffer opgebouwd en tussen twee audioblokken omgezet; cellen schrijven (sliders, constanten) gebeurt direct. Een patch kost dus geen stilte en de toestand (fases, filters) blijft behouden.
+Meer dan 10 kanalen of een andere audio-indeling? Wijzig `io.adc`/`io.dac` in `shared/nodes.json` en draai `python3 tools/gen_header.py`.
+
+## MIDI
+Jij biedt MIDI aan en krijgt MIDI terug; de bibliotheek raakt geen hardware aan.
+
+| node | doet |
+|---|---|
+| `midi.cc ch cc` | laatste waarde van controller `cc` op kanaal `ch` (0..15), 0..1 |
+| `midi.pitch ch`, `midi.vel ch`, `midi.gate ch` | nootnummer (0..127) van de laatste noot, aanslag 0..1, 1 zolang een noot ingedrukt is (laatste-noot-prioriteit: loslaten van de bovenste noot geeft de vorige terug) |
+| `midi.bend ch` | pitch bend -1..1 |
+| `midi.ccout v ch cc` | stuurt een controller (v*127) zodra de waarde verandert |
+| `midi.noteout note gate ch vel` | gate stijgt: noot-aan; gate daalt of de noot verandert: noot-uit |
+| `midi.in` | ruwe MIDI-ingang met vier uitgangen: `status` (128..239), `d1`, `d2` en `nieuw` (1 in het sample waarin het bericht binnenkomt). Elk kanaalbericht krijgt een eigen sample, ook als er meer in een blok binnenkomen (ring van 63 berichten; wat er niet in past valt weg). Bijv. `midi.in` -> `== 176` op uitgang 1 voor CC's op kanaal 1 |
+| `mtof note` | nootnummer naar Hz |
+
+**Learn:** selecteer een midi-box in de editor, druk op **L** en beweeg een regelaar of speel een noot: de editor vult kanaal (en bij `midi.cc`/`midi.ccout` het cc-nummer) in en past de graph meteen aan.
+De box knippert zolang learn loopt (nog eens L of Esc stopt) en wordt daarna oranje met een label `<- CC 74, kanaal 3` ernaast.
+De bibliotheek vangt het eerstvolgende controller-/noot-/bend-bericht op uit wat jij met `midiIn` aanbiedt en meldt het als `LEARNED`. Voor `midi.nrpn`/`midi.nrpnout` wacht hij in plaats daarvan op een complete NRPN (CC 99/98, dan CC 6 of 38).
+`midiIn` neemt alleen kanaalberichten (0x80..0xEF) aan; het laatste bericht gaat met `ACTIVITY` mee naar de editor, die het bovenin toont.
+
+## Meer nodes, buffers en meters
+- **Signaal/besturing:** `noise` (ruis -1..1), `sah ctrl sig` (sample and hold: bij `ctrl` niet 0 volgt hij `sig`), `counter inc min max` (telt `inc` per sample, `max` exclusief, begint dan weer bij `min`),
+  `posdelta in min max` / `negdelta in min max` (verschil met de vorige waarde; een negatief (posdelta) of positief (negdelta) verschil telt om het bereik heen, handig voor fases).
+  Alleen `counter` bestaat ook op de Nano (zonder `sah`/`posdelta`/`negdelta`/`noise`).
+- **Systeemconstanten:** `samplerate`, `blocksize` (grootte van het laatste blok dat `process()` kreeg) en `ticks` (samples sinds het opstarten, telt door tot 16777215 en begint dan opnieuw vanwege de float-precisie).
+- **Omrekenen:** `s2ms`, `ms2s`, `ms2hz`, `hz2ms`, `s2hz`, `hz2s` (delen door 0 geeft 0).
+- **Buffers:** `buffer naam grootte` declareert een buffer (bijv. `buffer loop 48000`), `write naam [modus]` (inputs `index`, `waarde`; uitgang = grootte) en `read naam [modus]` (input `index`), `mc.read naam [modus] n` leest n indexen tegelijk.
+  Modus voor een index buiten de buffer: `clip` (vastzetten, standaard), `wrap` (omlopen), `fold` (heen en weer) of `zero` (niet schrijven / 0 lezen). De index wordt naar beneden afgerond.
+  Een buffer houdt zijn inhoud bij patchen zolang zijn naam en grootte gelijk blijven; een nieuwe of van grootte veranderde buffer begint leeg. Na een herstart zijn buffers leeg.
+  Het buffergeheugen is `NG_POOL_FLOATS` floats (4 MB) en staat standaard in een eigen array, dus in het interne RAM, waar het niet past: zet het in de SDRAM met
+  `C_DEFS += -DNG_POOL_SDRAM` in je Makefile (let op: libDaisy's Makefile leest `C_DEFS`, niet `CPP_DEFS`), of geef eigen geheugen met `graph.setBufferPool(mem, floats)`
+  (minstens `NG_POOL_FLOATS`, want de editor deelt het geheugen uit). Laad je de graph uit de Daisy terug in de editor, dan komen buffers met hun naam terug als de editor de patch in de Daisy bewaard had;
+  anders als `b0`, `b1`, ... en `mc.read` als losse `read`-boxes.
+- **Meters in de editor:** de bibliotheek meldt 20 keer per seconde de piek van alle 10 ingangen en uitgangen, het aantal MIDI-berichten in/uit en het laatst ontvangen MIDI-bericht; de editor toont dat bovenin, samen met samplerate, blokgrootte en cpu%.
+  Voor het cpu-percentage meet jij de duur van `process()` en zet je `graph.stats.max_load_us` (zie het voorbeeld); zonder meting toont de editor `cpu ?`.
+
+## Limieten (shared/nodes.json, sectie `daisy`)
+250 cellen waarvan 120 boxcellen, programma 1024 bytes, meta 16384 bytes (posities en mc-tabel tot byte 1024, daarna de complete patch van de editor), 16-bit offsets in het protocol.
+Opslagbeeld `ng::kBlobMax` (ca. 18,4 kB): maak de kopie die je aan `PersistentStorage::Init` geeft `static`, niet op de stack. Een beeld van een oudere versie (kleinere meta) wordt bij het opstarten geweigerd: de Daisy start dan een keer leeg.
+Alle waarden zijn float32; delen door 0 geeft 0, `%` is `fmodf`, bit-nodes werken op het gehele deel (naar beneden afgerond).
+
+## Wat getest is en wat niet
+Getest op de PC (`python3 test/test_daisy.py`, 265 controles): de bibliotheek zelf, tegen de echte Python-compiler en het v7-protocol, inclusief elke node tegen een float-referentie.
+**Niet getest:** compileren met libDaisy/arm-gcc, draaien op een Daisy, de USB-CDC- en QSPI-aanroepen in het voorbeeld (die volgen mijn kennis van de libDaisy-API en kunnen per versie afwijken),
+de werkelijke rekentijd per blok (meet `process()` zelf en zet `graph.stats.max_load_us`; de editor toont het) en de echte Dear PyGui-GUI met de Daisy.

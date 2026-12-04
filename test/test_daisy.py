@@ -1,0 +1,897 @@
+"""Systeemtest voor de Daisy-bibliotheek: echte C++-kern (op de PC) gestuurd met de echte Python-compiler en het v7-protocol.
+Draaien:  python3 test/test_daisy.py
+"""
+import math
+import random
+import struct
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sim7 import Harness7, ref_op7, ref_bufidx, f32, SR                         # noqa: E402
+import protocol as proto                                            # noqa: E402
+from compiler import Graph, GraphError, Device, TYPES, build_mc_table  # noqa: E402
+
+PASS = FAIL = 0
+
+
+def ok(name, cond, info=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+    else:
+        FAIL += 1
+        print(f"FAIL: {name} {info}")
+
+
+def connect(h):
+    """PING -> PONG -> Device geconfigureerd zoals de editor dat doet."""
+    h.events.clear()
+    h.send(proto.msg_ping())
+    pong = proto.decode_pong(h.of("PONG")[-1])
+    dev = Device()
+    dev.configure(pong)
+    return dev, pong
+
+
+def setup(g, h=None):
+    h = h or Harness7()
+    dev, pong = connect(h)
+    c = dev.compile(g)
+    h.send_all(dev.frames(c))
+    return h, dev, c
+
+
+def close(a, b, tol=1e-4):
+    return abs(a - b) <= tol + 2e-5 * abs(b)
+
+
+# ---- 1. protocol -------------------------------------------------------------------------------------
+def test_protocol():
+    h = Harness7()
+    dev, p = connect(h)
+    L = proto.SPEC["daisy"]["limits"]
+    ok("PONG: versie 7", p["version"] == 7, str(p["version"]))
+    ok("PONG: limieten", (p["cells"], p["out_cells"], p["prog_bytes"], p["meta_bytes"]) == (L["cells"], L["out_cells"], L["prog_bytes"], L["meta_bytes"]), str(p))
+    ok("PONG: samplerate", p["sample_rate"] == 48000 and p["flags"] & 1, str(p))
+    names = {TYPES[i]["name"] for i in p["supported"]}
+    ok("PONG: din/dout/ain/aout niet ondersteund", not names & {"din", "dout", "ain", "aout", "mc.din", "mc.ain", "mc.dout", "mc.aout"}, str(names & {"din", "ain"}))
+    ok("PONG: adc/dac/midi ondersteund", {"adc", "dac", "mc.adc", "mc.dac", "midi.cc", "midi.noteout", "mtof", "+", "const", "mc.combine"} <= names)
+    ok("Device: limieten uit PONG", (dev.cells, dev.out_cells, dev.prog_bytes, dev.meta_bytes) == (L["cells"], L["out_cells"], L["prog_bytes"], L["meta_bytes"]))
+    # celwaarden zijn float32
+    ok("to_raw is float32", proto.FMT.to_raw(0.1) == f32(0.1) and proto.FMT.to_raw(1234.5678) == f32(1234.5678))
+    h.send(proto.msg_mem_write(5, [0.25, -3.5, 1e6]))
+    ok("MEM_WRITE float", h.cells[5:8] == [0.25, -3.5, 1e6], str(h.cells[5:8]))
+    h.events.clear()
+    h.send(proto.msg_settings(1000, 20))
+    ok("SETTINGS zonder fout", not h.errors())
+    h.send(proto.msg_settings(1000, 0))
+    ok("SETTINGS div 0 -> BAD_VALUE", ("BAD_VALUE", 0) in h.errors(), str(h.errors()))
+    h.events.clear()
+    h.send(proto.msg_mem_write(249, [1.0]))
+    h.send(bytes([0]))   # lege frame
+    ok("MEM_WRITE laatste cel kan", not h.errors() or h.errors()[0][0] != "BAD_ADDR", str(h.errors()))
+    h.events.clear()
+    h.send(proto.encode_frame(proto.CMD["MEM_WRITE"], struct.pack("<BB1f", 250, 1, 1.0)))
+    ok("MEM_WRITE buiten geheugen", ("BAD_ADDR", 250) in h.errors(), str(h.errors()))
+    h.events.clear()
+    h.send(proto.encode_frame(99, b""))
+    ok("onbekend commando", ("BAD_CMD", 99) in h.errors(), str(h.errors()))
+    h.close()
+
+
+# ---- 2. elke node tegen de referentie (ingangen via adc, uitvoer via dac, 64 samples per blok) -----------------------
+def rand_val(r):
+    k = r.random()
+    if k < 0.15: return 0.0
+    if k < 0.3: return r.choice([1.0, -1.0, 2.0, 0.5, -0.5, 3.0])
+    return r.randint(-256, 256) / 16.0
+
+
+def test_nodes():
+    h = Harness7()
+    for spec in proto.SPEC["nodes"]:
+        if spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "daisy" not in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "ticks") or spec["strs"]:
+            continue
+        cname, nin = spec["cname"], len(spec["inputs"])
+        for seed in range(3):
+            r = random.Random(seed * 1000 + spec["id"])
+            g = Graph()
+            srcs = [g.add_node("adc", [k]) for k in range(nin)]
+            op = g.add_node(spec["name"])
+            for k, s in enumerate(srcs):
+                g.connect(s, op, k)
+            dac = g.add_node("dac", [0])
+            g.connect(op, dac, 0)
+            h.send(proto.msg_reset())
+            dev, _ = connect(h)
+            c = dev.compile(g)
+            h.send_all(dev.frames(c))
+            st = [0.0] * spec["state"]
+            bad = None
+            for block in range(4):
+                cols = [[] for _ in range(nin)]
+                for _ in range(64):
+                    vals = [rand_val(r) for _ in range(nin)]
+                    if cname in ("WRAP", "FOLD", "CLIP", "ACC") and r.random() < 0.8:
+                        vals[1], vals[2] = sorted(vals[1:3])
+                    if cname == "COUNTER":
+                        vals[0] = r.choice([0.0, 1.0, -1.0, 0.5, 3.0]); vals[1], vals[2] = float(r.randint(-3, 3)), float(r.randint(3, 9))
+                    if cname in ("POSDELTA", "NEGDELTA"):
+                        vals[1], vals[2] = float(r.randint(-3, 0)), float(r.randint(1, 4))
+                    if cname == "SAH":
+                        vals[0] = r.choice([0.0, 1.0, -1.0])
+                    if cname == "SLIDE":
+                        vals[1], vals[2] = r.choice([0, 0.5, 1, 2, 5, 10, 32]), r.choice([0, 0.5, 1, 2, 5, 10, 32])
+                    if cname in ("PHASOR", "LFO"):
+                        vals[0] = float(r.randint(-2000, 2000))
+                    if cname == "LATCH":
+                        vals[1] = r.choice([0.0, 1.0])
+                    if cname in ("BAND", "BOR", "BXOR", "BNOT", "SHL", "SHR"):
+                        vals = [float(r.randint(-40, 40)) for _ in range(nin)]
+                        if cname in ("SHL", "SHR"): vals[1] = float(r.randint(-2, 20))
+                    if cname == "MTOF":
+                        vals[0] = float(r.randint(0, 127))
+                    for k in range(nin):
+                        cols[k].append(f32(vals[k]))
+                for k in range(nin):
+                    h.adc(k, cols[k])
+                outs = h.run(64)[0]
+                for i in range(64):
+                    v = [cols[k][i] for k in range(nin)]
+                    exp, st = ref_op7(cname, v, st)
+                    if cname in ("PHASOR", "LFO") and cname == "PHASOR":
+                        d = abs(outs[i] - exp)
+                        good = min(d, 1 - d) < 2e-4
+                    else:
+                        good = close(outs[i], exp, 1e-3)
+                    if not good:
+                        bad = (block, i, v, outs[i], exp)
+                        break
+                if bad:
+                    break
+            ok(f"node {spec['name']} (seed {seed}) = referentie", bad is None, str(bad))
+    h.close()
+
+
+# ---- 2b. noise en systeemconstanten --------------------------------------------------------------------
+def test_sysnodes():
+    g = Graph()
+    n1, n2 = g.add_node("noise"), g.add_node("noise")
+    sr, bs, tk = g.add_node("samplerate"), g.add_node("blocksize"), g.add_node("ticks")
+    for k, src in enumerate((n1, n2, sr, bs, tk)):
+        g.connect(src, g.add_node("dac", [k]), 0)
+    h, dev, c = setup(g)
+    o1 = h.run(1000)
+    a, b = o1[0], o1[1]
+    ok("noise binnen -1..1", min(a) >= -1.0 and max(a) < 1.0, f"{min(a)} {max(a)}")
+    mean = sum(a) / len(a)
+    var = sum(x * x for x in a) / len(a)
+    ok("noise: gemiddelde ~0, variantie ~1/3", abs(mean) < 0.1 and abs(var - 1 / 3) < 0.06, f"{mean} {var}")
+    ok("noise: geen herhaling in 1000 samples", len(set(a)) > 990)
+    ok("twee noise-nodes verschillen", sum(1 for x, y in zip(a, b) if x == y) < 5)
+    ok("samplerate", all(v == 48000.0 for v in o1[2]))
+    ok("blocksize", all(v == 1000.0 for v in o1[3]), str(o1[3][:3]))
+    ok("ticks telt samples", o1[4][:3] == [0.0, 1.0, 2.0] and o1[4][-1] == 999.0, str(o1[4][-2:]))
+    o2 = h.run(64)
+    ok("ticks loopt door over blokken, blocksize volgt", o2[4][0] == 1000.0 and o2[3][0] == 64.0, str((o2[4][0], o2[3][0])))
+    h.close()
+
+
+def test_counter_sah():
+    g = Graph()
+    inc = g.add_node("adc", [0])
+    cn = g.add_node("counter", [0, 3])
+    g.connect(inc, cn, 0)
+    ctl, sig = g.add_node("adc", [1]), g.add_node("adc", [2])
+    sh = g.add_node("sah"); g.connect(ctl, sh, 0); g.connect(sig, sh, 1)
+    for k, src in enumerate((cn, sh)):
+        g.connect(src, g.add_node("dac", [k]), 0)
+    h, dev, c = setup(g)
+    h.adc(0, [1.0]); h.adc(1, [0, 0, 1, 0, 0, 0, 0, 1]); h.adc(2, [5, 6, 7, 8, 9, 10, 11, 12])
+    o = h.run(8)
+    ok("counter 0..3 (max exclusief), inc 1", o[0] == [0, 1, 2, 0, 1, 2, 0, 1], str(o[0]))
+    ok("sah: volgt sig zolang ctrl <> 0, houdt vast", o[1] == [0, 0, 7, 7, 7, 7, 7, 12], str(o[1]))
+    h.close()
+
+
+def test_buffers():
+    h = Harness7()
+    def prog(parts):
+        g = Graph()
+        g.add_node("buffer", ["b", 4])
+        parts(g)
+        return g
+    D = {}
+    def run_g(g, adcs, n):
+        dev = D["dev"]
+        h.send_all(dev.frames(dev.compile(g)))
+        for k, v in adcs.items(): h.adc(k, v)
+        return h.run(n)
+    for mode in ("clip", "wrap", "fold", "zero"):
+        idxs, vals = [-1, 4, 5, 2, 7, -6, 0, 1], [1, 2, 3, 4, 5, 6, 7, 8]
+        def wp(g):
+            a, b = g.add_node("adc", [0]), g.add_node("adc", [1])
+            w = g.add_node("write", ["b", mode]); g.connect(a, w, 0); g.connect(b, w, 1)
+            g.connect(w, g.add_node("dac", [0]), 0)
+        D["dev"], _ = connect(h)
+        o = run_g(prog(wp), {0: [float(i) for i in idxs], 1: [float(v) for v in vals]}, 8)
+        ok(f"write {mode}: uitgang = grootte", o[0] == [4.0] * 8)
+        mem = [0.0] * 4
+        for i, v in zip(idxs, vals):
+            j = ref_bufidx(i, 4, mode)
+            if j is not None: mem[j] = float(v)
+        def rp(g):
+            a = g.add_node("adc", [0])
+            r = g.add_node("read", ["b", "clip"]); g.connect(a, r, 0)
+            g.connect(r, g.add_node("dac", [0]), 0)
+        o = run_g(prog(rp), {0: [0.0, 1.0, 2.0, 3.0]}, 4)
+        ok(f"write {mode}: inhoud klopt", o[0] == mem, f"{o[0]} {mem}")
+        def rp2(g):
+            a = g.add_node("adc", [0])
+            r = g.add_node("read", ["b", mode]); g.connect(a, r, 0)
+            g.connect(r, g.add_node("dac", [0]), 0)
+        ridx = [-1, 4, 5, 7, -3, 2, 0.9, 3.5]
+        o = run_g(prog(rp2), {0: ridx}, 8)
+        exp = []
+        for i in ridx:
+            j = ref_bufidx(math.floor(i), 4, mode)
+            exp.append(0.0 if j is None else mem[j])
+        ok(f"read {mode}: buiten de buffer", o[0] == exp, f"{o[0]} {exp}")
+    h.close()
+    h = Harness7()
+    # mc.read: kanaal k leest index k
+    g = Graph()
+    g.add_node("buffer", ["b", 4])
+    for k in range(4):
+        pass
+    wi, wv = g.add_node("adc", [0]), g.add_node("adc", [1])
+    w = g.add_node("write", ["b"]); g.connect(wi, w, 0); g.connect(wv, w, 1)
+    cmb = g.add_node("mc.combine", [3])
+    for k in range(3):
+        g.connect(g.add_node("const", [float(2 - k)]), cmb, k)
+    mr = g.add_node("mc.read", ["b", "wrap", 3]); g.connect(cmb, mr, 0)
+    g.connect(mr, g.add_node("mc.dac", [1, 2, 3]), 0)
+    dev, _ = connect(h)
+    h.send_all(dev.frames(dev.compile(g)))
+    h.adc(0, [0.0, 1.0, 2.0, 3.0]); h.adc(1, [5.0, 6.0, 7.0, 8.0])
+    o = h.run(4)
+    ok("mc.read: drie kanalen uit de buffer (7 8 gelezen na de schrijf)", o[1][3] == 7.0 and o[2][3] == 6.0 and o[3][3] == 5.0, str((o[1], o[2], o[3])))
+    h.close()
+    h = Harness7()
+    # inhoud blijft staan bij herpatchen met gelijke grootte, verdwijnt bij andere grootte
+    g = Graph()
+    g.add_node("buffer", ["m", 8])
+    a, b = g.add_node("adc", [0]), g.add_node("adc", [1])
+    w = g.add_node("write", ["m"]); g.connect(a, w, 0); g.connect(b, w, 1)
+    g.connect(w, g.add_node("dac", [0]), 0)
+    rd = g.add_node("read", ["m"]); g.connect(a, rd, 0)
+    g.connect(rd, g.add_node("dac", [1]), 0)
+    h, dev, c = setup(g)
+    h.adc(0, [0, 1, 2, 3, 4, 5, 6, 7]); h.adc(1, [1, 2, 3, 4, 5, 6, 7, 8])
+    h.run(8)
+    h.adc(1, [0]); h.adc(0, [0, 1, 2, 3, 4, 5, 6, 7])
+    # w schrijft nu 0 - maak een tweede patch zonder write die alleen leest
+    g2 = Graph()
+    g2.add_node("buffer", ["m", 8])
+    a2 = g2.add_node("adc", [0]); rd2 = g2.add_node("read", ["m"]); g2.connect(a2, rd2, 0)
+    g2.connect(rd2, g2.add_node("dac", [1]), 0)
+    cc = dev.compile(g2)
+    h.send_all(dev.frames(cc))
+    o = h.run(8)
+    ok("buffer-inhoud blijft bij patchen (zelfde grootte)", o[1] == [1, 2, 3, 4, 5, 6, 7, 8], str(o[1]))
+    g3 = Graph()
+    g3.add_node("buffer", ["m", 9])
+    a3 = g3.add_node("adc", [0]); rd3 = g3.add_node("read", ["m"]); g3.connect(a3, rd3, 0)
+    g3.connect(rd3, g3.add_node("dac", [1]), 0)
+    cc = dev.compile(g3)
+    h.send_all(dev.frames(cc))
+    o = h.run(8)
+    ok("buffer met andere grootte begint leeg", o[1] == [0.0] * 8, str(o[1]))
+    h.close()
+
+
+def test_buffer_adopt():
+    g = Graph()
+    g.add_node("buffer", ["loop", 100])
+    a, b = g.add_node("adc", [0]), g.add_node("adc", [1])
+    w = g.add_node("write", ["loop", "fold"]); g.connect(a, w, 0); g.connect(b, w, 1)
+    r = g.add_node("read", ["loop"]); g.connect(a, r, 0)
+    mr = g.add_node("mc.read", ["loop", "wrap", 2]); g.connect(a, mr, 0)
+    g.connect(r, g.add_node("dac", [0]), 0)
+    g.connect(mr, g.add_node("mc.dac", [1, 2]), 0)
+    h, dev, c = setup(g)
+    send_meta(h, full_meta(g, c, dev))
+    h.run(8)
+    d = get_dump(h)
+    dev2, _ = connect(h)
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    by = {}
+    for n in g2.nodes.values(): by.setdefault(TYPES[n["type"]]["name"], []).append(n["args"])
+    ok("adopt: buffer b0 100, write b0 fold, read b0", by.get("buffer") == [["b0", 100.0]] and by.get("write") == [["b0", "fold"]] and len(by.get("read", [])) == 3, str(by))
+    c2 = dev2.compile(g2, dry=True)
+    ok("adopt + hercompileren: even lang programma (mc.read komt als losse reads terug)", len(c2.program) == len(c.program), (c.program.hex(), c2.program.hex()))
+    # fouten
+    for bad, frag in ((lambda g: g.add_node("read", ["nope"]), "bestaat niet"), (lambda g: (g.add_node("buffer", ["x", 5]), g.add_node("buffer", ["x", 6])), "al gedeclareerd"),
+                      (lambda g: g.add_node("buffer", ["big", 2000000]), "grootte")):
+        gb = Graph(); bad(gb)
+        try:
+            dev2.compile(gb, dry=True); msg = ""
+        except Exception as e:                                                                  # noqa: BLE001
+            msg = str(e)
+        ok(f"foutmelding: {frag}", frag in msg, msg)
+    h.close()
+
+
+def test_activity():
+    g = Graph()
+    g.connect(g.add_node("adc", [0]), g.add_node("dac", [3]), 0)
+    h, dev, c = setup(g)
+    h.adc(0, [0.5, -0.25])
+    h.run(64)
+    h.cmd("MIDI 144 60 100"); h.cmd("MIDI 144 61 100"); h.cmd("MIDI 176 1 5")
+    h.events.clear()
+    h.cmd("POLL 100000"); h.cmd("POLL 100100")
+    ev = h.of("ACTIVITY")
+    ok("ACTIVITY komt voorbij", len(ev) >= 1)
+    a = proto.decode_activity(ev[0])
+    ok("piek ingang 0 = 0.5, uitgang 3 = 0.5", a["in"][0] == 127 and a["out"][3] == 127 and a["in"][1] == 0 and a["out"][0] == 0, str(a))
+    ok("3 MIDI-berichten in, 0 uit", a["midi_in"] == 3 and a["midi_out"] == 0, str(a))
+    ok("ACTIVITY: laatste MIDI-bericht en volgnummer", a.get("last") == (176, 1, 5) and a.get("last_seq") == 3, str(a))
+    h.events.clear(); h.cmd("POLL 100300")
+    a2 = proto.decode_activity(h.of("ACTIVITY")[0])
+    ok("na het bericht beginnen de tellers opnieuw", a2["in"][0] == 0 and a2["midi_in"] == 0, str(a2))
+    st = proto.decode_stats(h.of("STATS")[-1]) if h.of("STATS") else None
+    h.cmd("POLL 102000")
+    st = proto.decode_stats(h.of("STATS")[-1])
+    ok("STATS bevat de blokgrootte", st["blocksize"] == 64, str(st))
+    h.close()
+
+
+def test_midi_in():
+    """midi.in: vier uitgangen (status, d1, d2, nieuw); elk bericht krijgt een eigen sample, ook als er meer in een blok zitten."""
+    g = Graph()
+    mi = g.add_node("midi.in")
+    for k in range(4):
+        g.connect(mi, g.add_node("dac", [k]), 0, k)
+    h, dev, c = setup(g)
+    out = h.run(4)
+    ok("midi.in zonder bericht: alles 0", all(out[k] == [0.0] * 4 for k in range(4)), str(out[:4]))
+    h.cmd("MIDI 176 74 127"); h.cmd("MIDI 145 60 100"); h.cmd("MIDI 224 0 64")
+    out = h.run(6)
+    ok("drie berichten in een blok: elk in een eigen sample", out[0][:4] == [176, 145, 224, 224] and out[1][:3] == [74, 60, 0] and out[2][:3] == [127, 100, 64], str(out[:3]))
+    ok("'nieuw' is 1 in alleen het sample van het bericht", out[3] == [1, 1, 1, 0, 0, 0], str(out[3]))
+    h.cmd("MIDIRAW 903c00")                                          # noot aan met aanslag 0: ruw blijft het 0x90
+    out = h.run(2)
+    ok("ruw: noot aan met aanslag 0 blijft status 0x90", out[0][0] == 144 and out[1][0] == 60 and out[2][0] == 0 and out[3] == [1, 0], str(out[:4]))
+    for i in range(70):
+        h.cmd(f"MIDI 176 1 {i}")
+    out = h.run(80)
+    ok("volle ring: 63 berichten komen aan, de rest valt weg", sum(out[3]) == 63 and out[2][62] == 62 and out[2][79] == 62, str((sum(out[3]), out[2][60:66])))
+    h.events.clear(); h.cmd("MIDI 178 7 99"); h.cmd("POLL 100000")
+    a = proto.decode_activity(h.of("ACTIVITY")[-1])
+    ok("ACTIVITY: laatste bericht voor de editor", a.get("last") == (178, 7, 99), str(a))
+    mid = next(n["id"] for n in proto.SPEC["nodes"] if n["name"] == "midi.in")
+    h.events.clear()
+    h.send(proto.msg_prog_write(0, bytes([mid, dev.out_cells - 2]))); h.send(proto.msg_prog_commit(2, 0))
+    ok("midi.in met dst + 4 buiten de boxcellen: BAD_ADDR", ("BAD_ADDR", 0) in h.errors(), str(h.errors()))
+    h.close()
+
+
+def test_patch_in_meta():
+    """De complete patch (subpatch met naam) gaat via META_WRITE naar de Daisy, overleeft SAVE + herstart en komt via DUMP terug."""
+    from compiler import pack_patch, unpack_patch, PATCH_OFF
+    g = Graph()
+    p_ = g.add_node("patcher", ["gain"], (10, 10)); sg = g.nodes[p_]["sub"]
+    i_ = sg.add_node("inlet", pos=(0, 0)); ml = sg.add_node("*", [0.5], (0, 40)); o_ = sg.add_node("outlet", pos=(0, 100))
+    sg.connect(i_, ml, 0); sg.connect(ml, o_, 0)
+    ad = g.add_node("adc", [0], (10, 0)); da = g.add_node("dac", [0], (10, 200))
+    g.connect(ad, p_, 0); g.connect(p_, da, 0)
+    h, dev, c = setup(g)
+    meta = bytearray(full_meta_flat(c, dev))
+    pk = pack_patch(g, c, dev._s.bufs)
+    meta[PATCH_OFF:PATCH_OFF + len(pk)] = pk
+    send_meta(h, bytes(meta))
+    h.events.clear(); h.send(proto.msg_save()); h.poll(3000)
+    ok("SAVE met 16 kB meta", h.of("SAVED") and h.flash > 16384, str(h.flash))
+    h.cmd("REBOOT")
+    d = get_dump(h)
+    ok("dump stuurt de meta maar tot de laatste gebruikte byte", sum(len(proto.decode_dump(pl)[1][1]) for pl in h.of("DUMP") if proto.decode_dump(pl)[0] == proto.DUMP_META) < 2 * PATCH_OFF)
+    rec = unpack_patch(bytes(d["meta"]))
+    ok("na herstart: patch terug uit de dump", rec is not None and rec["patch"] == g.to_dict())
+    dev2, _ = connect(h)
+    dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    g2 = dev2.recall(rec, bytes(d["prog"][:d["plen"]]), d["cells"])
+    ok("recall: subpatch 'gain' en zelfde programma", g2.nodes[p_]["args"] == ["gain"] and dev2.compile(g2, dry=True).program == c.program)
+    h.close()
+
+
+def full_meta_flat(c, dev):
+    meta = bytearray(dev.meta_bytes)
+    for u, cell in c.out_cell.items():
+        meta[2 * cell], meta[2 * cell + 1] = 1, 1
+    return bytes(meta)
+
+
+def test_subpatch():
+    from canvas import Canvas
+    def build():
+        cv = Canvas(); g = cv.graph
+        a = g.add_node("adc", [0], (10, 10)); b = g.add_node("adc", [1], (150, 10))
+        m = g.add_node("*", [], (10, 80)); k = g.add_node("clip", [-0.5, 0.5], (10, 140)); n = g.add_node("neg", [], (10, 200))
+        d0, d1 = g.add_node("dac", [0], (10, 260)), g.add_node("dac", [1], (120, 260))
+        g.connect(a, m, 0); g.connect(b, m, 1); g.connect(m, k, 0); g.connect(k, n, 0); g.connect(k, d1, 0); g.connect(n, d0, 0)
+        return cv, (m, k)
+    cv, grp = build()
+    h, dev, c = setup(cv.root)
+    xa = [f32(math.sin(i / 5)) for i in range(32)]; xb = [f32(1.0 + (i % 3)) for i in range(32)]
+    h.adc(0, xa); h.adc(1, xb)
+    ref = h.run(32)
+    cv2, grp2 = build()
+    cv2.sel = set(grp2)
+    ok("samennemen van * en clip", cv2.encapsulate())
+    P = next(iter(cv2.sel))
+    h2, dev2, c2 = setup(cv2.root, h)
+    h2.adc(0, xa); h2.adc(1, xb)
+    out = h2.run(32)
+    ok("subpatch: dezelfde audio als zonder subpatch", out[0] == ref[0] and out[1] == ref[1], str((out[0][:4], ref[0][:4])))
+    # slider in een subpatch en wisselen van structuur zonder audiogat
+    g = Graph()
+    p_ = g.add_node("patcher", ["demo"], (0, 0)); sg = g.nodes[p_]["sub"]
+    i_ = sg.add_node("inlet", pos=(0, 0)); sl = sg.add_node("slider", [0, 1], (0, 40)); ml = sg.add_node("*", [], (0, 160)); o_ = sg.add_node("outlet", pos=(0, 220))
+    sg.nodes[sl]["val"] = 0.25
+    sg.connect(i_, ml, 0); sg.connect(sl, ml, 1); sg.connect(ml, o_, 0)
+    ad = g.add_node("adc", [0], (0, 0)); da = g.add_node("dac", [0], (0, 300))
+    g.connect(ad, p_, 0); g.connect(p_, da, 0)
+    h3, dev3, c3 = setup(g, h2)
+    h3.adc(0, [1.0, 2.0, -4.0, 8.0])
+    out = h3.run(4)
+    ok("slider in subpatch werkt (stand 0.25)", out[0] == [0.25, 0.5, -1.0, 2.0], str(out[0]))
+    # fout in subpatch wordt gemeld op de patcher
+    sg.add_node("write", ["nope"], (50, 300))
+    try:
+        dev3.compile(g, dry=True); msg = ""
+    except Exception as e:                                                                   # noqa: BLE001
+        msg = (e.uid, getattr(e, "inner_uid", None), str(e))
+    ok("fout in subpatch: gemeld op de patcher-box", msg and msg[0] == p_ and msg[1] is not None, str(msg))
+    h3.close()
+
+
+# ---- 3. audio-IO -------------------------------------------------------------------------------------------
+def test_audio():
+    g = Graph()
+    a0, a3 = g.add_node("adc", [0]), g.add_node("adc", [3])
+    k = g.add_node("const", [0.5])
+    mul = g.add_node("*"); g.connect(a0, mul, 0); g.connect(k, mul, 1)
+    add = g.add_node("+"); g.connect(mul, add, 0); g.connect(a3, add, 1)
+    d0, d7 = g.add_node("dac", [0]), g.add_node("dac", [7])
+    g.connect(add, d0, 0); g.connect(a3, d7, 0)
+    h, dev, c = setup(g)
+    x0 = [f32(math.sin(i / 3)) for i in range(48)]
+    x3 = [f32(i / 50.0) for i in range(48)]
+    h.adc(0, x0); h.adc(3, x3)
+    out = h.run(48)
+    ok("dac 0 = 0.5*adc0 + adc3", all(close(out[0][i], 0.5 * x0[i] + x3[i], 1e-6) for i in range(48)))
+    ok("dac 7 = adc3", all(f32(out[7][i]) == x3[i] for i in range(48)))
+    ok("ongebruikte uitgangen zijn 0", all(all(v == 0 for v in out[ch]) for ch in (1, 2, 3, 4, 5, 6, 8, 9)))
+    # alle 10 in/uit
+    g = Graph()
+    for n in range(10):
+        a, d = g.add_node("adc", [n]), g.add_node("dac", [9 - n])
+        g.connect(a, d, 0)
+    h.send(proto.msg_reset())
+    dev, _ = connect(h)
+    c = dev.compile(g)
+    h.send_all(dev.frames(c))
+    for n in range(10):
+        h.adc(n, [float(n + 1)])
+    out = h.run(4)
+    ok("10 ingangen -> 10 uitgangen (omgedraaid)", all(out[9 - n] == [float(n + 1)] * 4 for n in range(10)), str(out))
+    # mc.adc / mc.dac met combine/split
+    g = Graph()
+    ma = g.add_node("mc.adc", [0, 1, 2])
+    gain = g.add_node("*", [2]); g.connect(ma, gain, 0)
+    md = g.add_node("mc.dac", [5, 6, 7]); g.connect(gain, md, 0)
+    h.send(proto.msg_reset())
+    dev, _ = connect(h)
+    c = dev.compile(g)
+    h.send_all(dev.frames(c))
+    for n in range(10): h.adc(n, [0.0])
+    h.adc(0, [1.0]); h.adc(1, [2.0]); h.adc(2, [3.0])
+    out = h.run(2)
+    ok("gewone node (* 2) na mc.adc ziet alleen kanaal 1", out[5][0] == 2.0, str(out[5]))
+    # gewone nodes zien alleen kanaal 1; het laatste kanaal wordt gekopieerd naar de lege kanalen van mc.dac
+    ok("mc.dac kopieert laatste kanaal bij te weinig kanalen", out[5] == out[6] == out[7], str((out[5], out[6], out[7])))
+    g = Graph()
+    ma = g.add_node("mc.adc", [0, 1, 2]); md = g.add_node("mc.dac", [5, 6, 7]); g.connect(ma, md, 0)
+    h.send(proto.msg_reset())
+    dev, _ = connect(h)
+    c = dev.compile(g)
+    h.send_all(dev.frames(c))
+    out = h.run(1)
+    ok("mc.adc -> mc.dac kanaal voor kanaal", (out[5][0], out[6][0], out[7][0]) == (1.0, 2.0, 3.0), str((out[5], out[6], out[7])))
+    # fouten: din op de Daisy
+    g = Graph(); g.add_node("din", [0])
+    try:
+        dev, _ = connect(h)
+        dev.compile(g)
+        ok("din wordt geweigerd", False)
+    except GraphError as e:
+        ok("din wordt geweigerd", "kent 'din' niet" in str(e), str(e))
+    h.close()
+
+
+# ---- 4. MIDI ----------------------------------------------------------------------------------------------
+def test_midi():
+    g = Graph()
+    cc = g.add_node("midi.cc", [1, 74]); pitch = g.add_node("midi.pitch", [1]); vel = g.add_node("midi.vel", [1])
+    gate = g.add_node("midi.gate", [1]); bend = g.add_node("midi.bend", [1])
+    nbs = {n: g.add_node("num") for n in ("cc", "pitch", "vel", "gate", "bend")}
+    for n, u in (("cc", cc), ("pitch", pitch), ("vel", vel), ("gate", gate), ("bend", bend)):
+        g.connect(u, nbs[n], 0)
+    h, dev, c = setup(g)
+
+    def val(u):
+        h.run(1)
+        return h.cells[c.out_cell[u]]
+    ok("begintoestand: alles 0", all(val(u) == 0 for u in (cc, pitch, vel, gate, bend)))
+    h.cmd("MIDI 177 74 127")                                    # CC 74 op kanaal 1 (status 0xB1)
+    ok("cc 127 -> 1", close(val(cc), 1.0))
+    h.cmd("MIDI 177 74 64")
+    ok("cc 64 -> 64/127", close(val(cc), 64 / 127))
+    h.cmd("MIDI 176 74 1")                                      # ander kanaal: geen effect
+    h.cmd("MIDI 177 75 1")                                      # ander cc: geen effect
+    ok("andere kanaal/cc beinvloedt niets", close(val(cc), 64 / 127))
+    h.cmd("MIDI 145 60 100")                                    # note on ch1 (0x91)
+    ok("noot-aan: pitch 60, vel 100/127, gate 1", val(pitch) == 60 and close(val(vel), 100 / 127) and val(gate) == 1)
+    h.cmd("MIDI 145 64 50")
+    ok("tweede noot: pitch 64, gate 1", val(pitch) == 64 and val(gate) == 1)
+    h.cmd("MIDI 129 64 0")                                      # note off
+    ok("loslaten laatste: terug naar 60, gate nog 1", val(pitch) == 60 and val(gate) == 1)
+    h.cmd("MIDI 145 60 0")                                      # note on met velocity 0 = off
+    ok("note-on vel 0 = note-off: gate 0, pitch blijft", val(gate) == 0 and val(pitch) == 60)
+    h.cmd("MIDI 225 0 64")                                      # pitch bend midden (0x2000)
+    ok("bend midden = 0", val(bend) == 0)
+    h.cmd("MIDI 225 127 127")
+    ok("bend max ~ +1", close(val(bend), 8191 / 8192))
+    h.cmd("MIDI 225 0 0")
+    ok("bend min = -1", val(bend) == -1.0)
+    # ruwe stroom met running status en realtime
+    h.cmd("MIDIRAW b14a10f84b20")                               # CC74=16, realtime, running status CC75=32 -> hier: cc 0x4a=74 eerst
+    ok("ruwe stroom: cc 74 = 16", close(val(cc), 16 / 127), str(val(cc)))
+    h.cmd("MIDIRAW 9143704300")                                # note on 0x43 vel 0x70, running status note 0x43 vel 0 = off
+    ok("running status: noot aan en weer uit", val(gate) == 0 and val(pitch) == 67, str((val(gate), val(pitch))))
+    h.cmd("MIDIRAW f07f01f7b14a08")      # sysex wordt overgeslagen
+    ok("sysex overgeslagen, daarna normaal", close(val(cc), 8 / 127), str(val(cc)))
+    h.close()
+
+    # uitgaande MIDI
+    g = Graph()
+    src = g.add_node("adc", [0]); gt = g.add_node("adc", [1]); nt = g.add_node("adc", [2])
+    co = g.add_node("midi.ccout", [3, 20]); g.connect(src, co, 0)
+    no = g.add_node("midi.noteout", [2, 0.5]); g.connect(nt, no, 0); g.connect(gt, no, 1)
+    h, dev, c = setup(g)
+    h.adc(0, [0.0]); h.adc(1, [0.0]); h.adc(2, [60.0])
+    h.run(2); h.cmd("MOUT")
+    ok("eerste ccout stuurt waarde 0", (0xB3, 20, 0) in h.midi_out, str(h.midi_out))
+    h.midi_out.clear()
+    h.run(5); h.cmd("MOUT")
+    ok("onveranderd: niets", h.midi_out == [], str(h.midi_out))
+    h.adc(0, [0.5]); h.run(1); h.cmd("MOUT")
+    ok("ccout 0.5 -> 64", h.midi_out == [(0xB3, 20, 64)], str(h.midi_out))
+    h.midi_out.clear()
+    h.adc(1, [1.0]); h.run(1); h.cmd("MOUT")
+    ok("gate omhoog: note-on kanaal 2, nootnummer 60, vel 0.5 -> 64", h.midi_out == [(0x92, 60, 64)], str(h.midi_out))
+    h.midi_out.clear()
+    h.adc(2, [62.0]); h.run(1); h.cmd("MOUT")
+    ok("andere noot bij hoge gate: note-off 60 dan note-on 62", h.midi_out == [(0x82, 60, 0), (0x92, 62, 64)], str(h.midi_out))
+    h.midi_out.clear()
+    h.adc(1, [0.0]); h.run(1); h.cmd("MOUT")
+    ok("gate omlaag: note-off 62", h.midi_out == [(0x82, 62, 0)], str(h.midi_out))
+    h.midi_out.clear()
+    for _ in range(80): h.run(1)
+    h.adc(0, [0.0, 1.0, 0.0, 1.0] * 16)
+    h.run(64)
+    h.cmd("MOUT")
+    ok("wisselend ccout: berichten komen aan (ring loopt niet vast)", len(h.midi_out) >= 40, str(len(h.midi_out)))
+    h.close()
+
+
+def test_midi_nrpn():
+    """midi.nrpn (14 en 7 bit, RPN zet NRPN uit, ander kanaal/parameter) en midi.nrpnout (groep van 4/3 CC's, alleen bij verandering)."""
+    g = Graph()
+    hi = g.add_node("midi.nrpn", [1, 300]); lo = g.add_node("midi.nrpn", [1, 300, 7]); other = g.add_node("midi.nrpn", [1, 301])
+    nbs = {u: g.add_node("num") for u in (hi, lo, other)}
+    for u, nb in nbs.items():
+        g.connect(u, nb, 0)
+    h, dev, c = setup(g)
+
+    def val(u):
+        h.run(1)
+        return h.cells[c.out_cell[u]]
+
+    def nrpn(ch, num, msb, lsb=None):
+        st = 0xB0 | ch
+        h.cmd(f"MIDI {st} 99 {num >> 7}"); h.cmd(f"MIDI {st} 98 {num & 127}"); h.cmd(f"MIDI {st} 6 {msb}")
+        if lsb is not None:
+            h.cmd(f"MIDI {st} 38 {lsb}")
+    ok("nrpn begintoestand 0", val(hi) == 0 and val(lo) == 0)
+    nrpn(1, 300, 127, 127)
+    ok("nrpn 300 = 16383 -> 1 (14 bit) en 1 (7 bit)", close(val(hi), 1.0) and close(val(lo), 1.0), str((val(hi), val(lo))))
+    nrpn(1, 300, 64, 1)
+    ok("nrpn 64/1 -> 8193/16383, 7 bit 64/127", close(val(hi), 8193 / 16383) and close(val(lo), 64 / 127), str((val(hi), val(lo))))
+    h.cmd("MIDI 177 6 32")                                          # alleen MSB (data entry zonder nieuwe parameter): LSB wordt 0
+    ok("CC 6 alleen: zelfde parameter, LSB gewist", close(val(hi), (32 << 7) / 16383), str(val(hi)))
+    h.cmd("MIDI 177 38 5")
+    ok("CC 38 daarna: LSB 5", close(val(hi), ((32 << 7) | 5) / 16383), str(val(hi)))
+    ok("andere parameter onaangeroerd", val(other) == 0)
+    nrpn(0, 300, 1, 1)
+    ok("ander kanaal: geen effect", close(val(hi), ((32 << 7) | 5) / 16383))
+    h.cmd("MIDI 177 101 0"); h.cmd("MIDI 177 100 0"); h.cmd("MIDI 177 6 100")   # RPN 0 (bend range): niet voor NRPN
+    ok("na RPN-keuze telt CC 6 niet voor NRPN", close(val(hi), ((32 << 7) | 5) / 16383), str(val(hi)))
+    h.cmd("MIDIRAW b1630262" + "2d" + "067f2600")                   # ruwe stroom met running status: NRPN 2*128+45=301 = 127<<7
+    ok("ruwe stroom met running status: nrpn 301", close(val(other), (127 << 7) / 16383), str(val(other)))
+    h.close()
+
+    g = Graph()
+    src = g.add_node("adc", [0])
+    o14 = g.add_node("midi.nrpnout", [2, 300]); g.connect(src, o14, 0)
+    o7 = g.add_node("midi.nrpnout", [3, 129, 7]); g.connect(src, o7, 0)
+    h, dev, c = setup(g)
+    h.adc(0, [0.0]); h.run(2); h.cmd("MOUT")
+    ok("eerste nrpnout stuurt de groep met waarde 0",
+       h.midi_out == [(0xB2, 99, 2), (0xB2, 98, 44), (0xB2, 6, 0), (0xB2, 38, 0), (0xB3, 99, 1), (0xB3, 98, 1), (0xB3, 6, 0)], str(h.midi_out))
+    h.midi_out.clear()
+    h.run(5); h.cmd("MOUT")
+    ok("nrpnout onveranderd: niets", h.midi_out == [], str(h.midi_out))
+    h.adc(0, [0.5]); h.run(1); h.cmd("MOUT")
+    ok("nrpnout 0.5 -> 8192 (64/0), 7 bit 64",
+       h.midi_out == [(0xB2, 99, 2), (0xB2, 98, 44), (0xB2, 6, 64), (0xB2, 38, 0), (0xB3, 99, 1), (0xB3, 98, 1), (0xB3, 6, 64)], str(h.midi_out))
+    h.midi_out.clear()
+    h.adc(0, [0.0, 1.0] * 32); h.run(64); h.cmd("MOUT")
+    mo, i, whole = h.midi_out, 0, True
+    while i < len(mo):                                              # elke groep: 99, 98, 6 (en 38 op kanaal 2) op een kanaal
+        want = [99, 98, 6, 38] if mo[i][0] == 0xB2 else [99, 98, 6]
+        grp = mo[i:i + len(want)]
+        whole = whole and [m[1] for m in grp] == want and all(m[0] == mo[i][0] for m in grp)
+        i += len(want)
+    ok("wisselend: alleen hele groepen (ring vol -> wachten)", len(mo) >= 7 and whole, str(mo[:12]))
+    h.close()
+
+
+def test_learn():
+    h = Harness7()
+    dev, _ = connect(h)
+    h.events.clear()
+    h.send(proto.msg_learn(True))
+    h.cmd("LEARNING")
+    ok("learn staat aan", h.learning is True)
+    h.cmd("MIDI 0x90 0 0".replace("0x90", "144"))
+    h.cmd("MIDI 144 61 100")                                    # note on kanaal 0
+    h.cmd("POLL 5")
+    ev = h.of("LEARNED")
+    ok("noot-aan komt terug als LEARNED (noot, kanaal 0, 61)", ev and proto.decode_learned(ev[-1]) == (1, 0, 61), str(ev))
+    h.cmd("LEARNING")
+    ok("learn staat daarna uit", h.learning is False)
+    h.events.clear()
+    h.cmd("MIDI 178 7 99"); h.cmd("POLL 6")
+    ok("zonder learn geen LEARNED", not h.of("LEARNED"))
+    h.send(proto.msg_learn(True))
+    h.cmd("MIDI 131 5 5")                                       # program-achtig/onbekend soort negeren (0x83 = note off)
+    h.cmd("MIDI 178 7 99"); h.cmd("POLL 7")
+    ev = h.of("LEARNED")
+    ok("controller: soort 0, kanaal 2, cc 7", ev and proto.decode_learned(ev[-1]) == (0, 2, 7), str(ev))
+    h.send(proto.msg_learn(True)); h.cmd("MIDI 227 0 90"); h.cmd("POLL 8")
+    ok("pitch bend: soort 2, kanaal 3", proto.decode_learned(h.of("LEARNED")[-1]) == (2, 3, 0), str(h.of("LEARNED")))
+    h.send(proto.msg_learn(True)); h.send(proto.msg_learn(False)); h.cmd("MIDI 178 7 99"); h.cmd("POLL 9")
+    ok("learn annuleren", len(h.of("LEARNED")) == 2, str(len(h.of("LEARNED"))))
+    # NRPN-learn: losse CC's, noten en de parameterkeuze zelf tellen niet; pas CC 6 na CC 99/98 komt terug
+    h.send(proto.msg_learn(True, nrpn=True))
+    h.cmd("MIDI 180 7 99"); h.cmd("MIDI 148 60 100"); h.cmd("MIDI 180 99 7"); h.cmd("MIDI 180 98 104"); h.cmd("POLL 10")
+    ok("NRPN-learn: nog niets na CC 7, noot en CC 99/98", len(h.of("LEARNED")) == 2, str(len(h.of("LEARNED"))))
+    h.cmd("MIDI 180 6 64"); h.cmd("POLL 11")
+    ev = h.of("LEARNED")
+    ok("NRPN-learn: soort 3, kanaal 4, nummer 7*128+104 = 1000", len(ev) == 3 and proto.decode_learned(ev[-1]) == (3, 4, 1000),
+       str([proto.decode_learned(e) for e in ev]))
+    h.send(proto.msg_learn(True)); h.cmd("MIDI 180 6 64"); h.cmd("POLL 12")
+    ok("gewone learn na NRPN-learn: CC 6 is weer een CC", proto.decode_learned(h.of("LEARNED")[-1]) == (0, 4, 6))
+    h.close()
+
+
+# ---- 5. programma wisselen, behoud van toestand, fouten ------------------------------------------------------------
+def test_patching():
+    g = Graph()
+    ph = g.add_node("phasor", [100]); dac = g.add_node("dac", [0]); g.connect(ph, dac, 0)
+    h, dev, c = setup(g)
+    out1 = h.run(100)[0]
+    ok("phasor 100 Hz: loopt op", out1[-1] > out1[0] and close(out1[99] - out1[0], 99 * 100 / SR, 1e-5), str(out1[:3]))
+    ok("geen commit-fouten", not h.errors(), str(h.errors()))
+    ok("COMMITTED met lengte", struct.unpack("<H", h.of("COMMITTED")[-1][:2])[0] == len(c.program), str(h.of("COMMITTED")))
+    # patch: extra node toevoegen; de phasor houdt zijn toestand
+    k = g.add_node("const", [2.0]); mul = g.add_node("*"); g.connect(ph, mul, 0); g.connect(k, mul, 1)
+    d2 = g.add_node("dac", [1]); g.connect(mul, d2, 0)
+    c2 = dev.compile(g)
+    fr = dev.frames(c2)
+    ok("zonder RESET gepatcht", proto.CMD["RESET"] not in [proto.FrameParser().feed(f)[0][0] for f in fr])
+    h.send_all(fr)
+    o = h.run(10)
+    ok("na patch: phasor loopt door, uitgang 1 = 2x uitgang 0", close(o[0][0], out1[99] + 100 / SR, 1e-5) and all(close(o[1][i], 2 * o[0][i], 1e-5) for i in range(10)), str((o[0][:2], out1[99])))
+    # programma met een ongeldige opcode: fout, oude programma blijft draaien
+    h.events.clear()
+    h.send(proto.msg_prog_write(0, bytes([200, 0, 0])))
+    h.send(proto.msg_prog_commit(3, 0))
+    ok("ongeldige opcode: BAD_OP", ("BAD_OP", 0) in h.errors(), str(h.errors()))
+    o = h.run(4)
+    ok("oude programma draait door", o[1][0] != 0 and close(o[1][1], 2 * o[0][1], 1e-5), str(o[0][:2]))
+    h.events.clear()
+    # adc 10 bestaat niet
+    h.send(proto.msg_prog_write(0, bytes([proto.SPEC["nodes"][[n["name"] for n in proto.SPEC["nodes"]].index("adc")]["id"], 0, 10])))
+    h.send(proto.msg_prog_commit(3, 0))
+    ok("adc 10: BAD_IMM", ("BAD_IMM", 0) in h.errors(), str(h.errors()))
+    h.events.clear()
+    h.send(proto.msg_prog_commit(3000, 0))
+    ok("te groot: TOO_BIG", any(e[0] == "TOO_BIG" for e in h.errors()), str(h.errors()))
+    h.close()
+
+
+def test_big_program():
+    """Veel meer dan 255 bytes aan programma (16-bit offsets) en bijna alle boxcellen."""
+    g = Graph()
+    a = g.add_node("adc", [0], (16, 16))
+    prev = a
+    chain = []
+    for i in range(100):
+        n = g.add_node("+", [1.0], (32, 100 + 16 * i)); g.connect(prev, n, 0)
+        chain.append(n); prev = n
+    d = g.add_node("dac", [0]); g.connect(prev, d, 0)
+    h, dev, c = setup(g)
+    ok("programma groter dan 255 bytes", len(c.program) > 255, str(len(c.program)))
+    h.adc(0, [0.5])
+    o = h.run(3)[0]
+    ok("100 optellingen gaven 100.5", all(close(v, 100.5, 1e-3) for v in o), str(o))
+    ok("PROG_WRITE in meerdere stukken en plen klopt", h.plen == len(c.program), str((h.plen, len(c.program))))
+    # te veel nodes
+    g2 = Graph()
+    for i in range(dev.out_cells + 1):
+        g2.add_node("const", [i])
+    try:
+        dev.compile(g2, dry=True)
+        ok("te veel nodes geweigerd", False)
+    except GraphError as e:
+        ok("te veel nodes geweigerd", "te veel nodes" in str(e), str(e))
+    h.close()
+
+
+# ---- 6. bewaren, dump, adopt -----------------------------------------------------------------------------------
+def get_dump(h):
+    h.events.clear()
+    h.send(proto.msg_dump())
+    for t in range(40):
+        h.poll(1000 + t)
+        if any(proto.decode_dump(pl)[0] == proto.DUMP_END for c, pl in h.events if c == proto.EVT["DUMP"]):
+            break
+    # de dump stuurt de meta alleen tot de laatste gebruikte byte: de rest is 0
+    d = {"plen": 0, "watch": 0, "prog": bytearray(proto.FMT.off and 2048), "cells": [0.0] * 250, "meta": bytearray(proto.SPEC["daisy"]["limits"]["meta_bytes"])}
+    for c, pl in h.events:
+        if c != proto.EVT["DUMP"]:
+            continue
+        kind, data = proto.decode_dump(pl)
+        if kind == proto.DUMP_HEAD: d["plen"], d["watch"] = data
+        elif kind == proto.DUMP_PROG: d["prog"][data[0]:data[0] + len(data[1])] = data[1]
+        elif kind == proto.DUMP_CELLS: d["cells"][data[0]:data[0] + len(data[1])] = data[1]
+        elif kind == proto.DUMP_META: d["meta"][data[0]:data[0] + len(data[1])] = data[1]
+    return d
+
+
+def full_meta(g, c, dev):
+    meta = bytearray(dev.meta_bytes)
+    for u, cell in c.out_cell.items():
+        x, y = g.nodes[u]["pos"]
+        meta[2 * cell], meta[2 * cell + 1] = max(1, int(x) // 16), max(1, int(y) // 16)
+    t = build_mc_table(g, c, dev.meta_bytes - 2 * dev.out_cells)
+    meta[2 * dev.out_cells:2 * dev.out_cells + len(t)] = t
+    return bytes(meta)
+
+
+def send_meta(h, meta):
+    for off in range(0, len(meta), proto.META_CHUNK):
+        h.send(proto.msg_meta_write(off, meta[off:off + proto.META_CHUNK]))
+
+
+def sample_graph():
+    g = Graph()
+    cs = [g.add_node("const", [v], (16 * (2 + i), 16)) for i, v in enumerate([4, 3, 5, 7, 1, 2])]
+    cb = g.add_node("mc.combine", [6], (32, 64))
+    for i, k in enumerate(cs):
+        g.connect(k, cb, i)
+    sp = g.add_node("mc.split", [4, 1], (32, 96)); g.connect(cb, sp, 0)
+    eq = g.add_node("mc.==", [4, 3, 6, 7], (32, 128)); g.connect(sp, eq, 0, 0)
+    dc = g.add_node("mc.dac", [0, 1, 2, 3], (32, 160)); g.connect(eq, dc, 0)
+    sl = g.add_node("slider", [0, 10], (200, 16)); g.nodes[sl]["val"] = 3.25
+    ph = g.add_node("phasor", [3.5], (200, 64))
+    mc = g.add_node("midi.cc", [2, 7], (200, 100))
+    nb = g.add_node("num", [], (200, 140)); g.connect(ph, nb, 0)
+    d9 = g.add_node("dac", [9], (200, 180)); g.connect(mc, d9, 0)
+    return g
+
+
+def test_save_dump():
+    g = sample_graph()
+    h, dev, c = setup(g)
+    send_meta(h, full_meta(g, c, dev))
+    h.run(64)
+    d = get_dump(h)
+    ok("dump: programmalengte en cellen kloppen", d["plen"] == len(c.program) and bytes(d["prog"][:d["plen"]]) == c.program)
+    ok("dump: sliderwaarde 3.25 in zijn cel", d["cells"][c.out_cell[[u for u, n in g.nodes.items() if n["type"] == [t for t in TYPES if TYPES[t]["name"] == "slider"][0]][0]]] == 3.25)
+    dev2, _ = connect(h)
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    names = sorted(TYPES[n["type"]]["name"] for n in g2.nodes.values())
+    ok("adopt: mc.dac/mc.==/mc.split/mc.combine/midi.cc komen terug", all(x in names for x in ("mc.dac", "mc.==", "mc.split", "mc.combine", "midi.cc", "phasor", "slider", "num")) and "dac" not in names[:0], str(names))
+    byname = {TYPES[n["type"]]["name"]: n for n in g2.nodes.values()}
+    ok("adopt: argumenten (midi.cc 2 7, phasor 3.5, mc.dac 0 1 2 3)", byname["midi.cc"]["args"] == [2, 7] and byname["phasor"]["args"] == [3.5] and byname["mc.dac"]["args"] == [0, 1, 2, 3], str({k: v["args"] for k, v in byname.items()}))
+    ok("adopt: slider terug met stand", byname["slider"].get("val") == 3.25, str(byname["slider"]))
+    c2 = dev2.compile(g2, dry=True)
+    ok("opnieuw compileren: zelfde programma, niets te schrijven", c2.program == c.program and c2.writes == [], (c.program.hex(), c2.program.hex(), c2.writes))
+    # opslaan en herstarten
+    h.events.clear()
+    h.send(proto.msg_save()); h.poll(2000)
+    ok("SAVE -> SAVED + blob", h.of("SAVED") and h.flash > 100, str((h.of("SAVED"), h.flash)))
+    before = h.run(8)
+    h.cmd("REBOOT")
+    ok("REBOOT: blob teruggeladen", h.booted is True)
+    after = h.run(8)
+    ok("na herstart dezelfde uitvoer voor stateless delen (dac 0..3 en 9)", all(after[ch] == before[ch] for ch in (0, 1, 2, 3, 9)))
+    d2 = get_dump(h)
+    ok("na herstart: programma en meta behouden", bytes(d2["prog"][:d2["plen"]]) == c.program and bytes(d2["meta"]) == bytes(d["meta"]))
+    h.cmd("CORRUPT"); h.cmd("REBOOT")
+    ok("beschadigd beeld wordt geweigerd", h.booted is False)
+    h.cmd("REBOOT")
+    ok("lege start na weigering (geen programma)", h.plen == 0)
+    h.close()
+
+
+def test_cells_report():
+    g = Graph()
+    ks = [g.add_node("const", [i + 0.5]) for i in range(5)]
+    nb = [g.add_node("num") for _ in range(5)]
+    for k, n in zip(ks, nb):
+        g.connect(k, n, 0)
+    h, dev, c = setup(g)
+    h.send(proto.msg_settings(1000, 10))
+    h.events.clear()
+    h.cmd("POLL 1")
+    h.cmd("POLL 5")
+    n0 = len(h.of("CELLS"))
+    for t in range(1, 60):
+        h.cmd(f"POLL {t * 10}")
+    ev = h.of("CELLS")
+    ok("CELLS wordt periodiek verstuurd (div 10 ms)", len(ev) >= 40, str(len(ev)))
+    first, vals = proto.decode_cells(ev[0])
+    ok("CELLS-inhoud float", len(vals) >= 1 and first == 0, str((first, vals)))
+    h.cmd("POLL 100000")
+    ok("STATS komt voorbij", len(h.of("STATS")) >= 1 and proto.decode_stats(h.of("STATS")[-1])["version"] == 7)
+    # volle verzendbuffer: niets kwijt, daarna weer verder
+    h.events.clear()
+    h.cmd("SER 0"); h.send(proto.msg_dump()); h.cmd("POLL 200000"); h.cmd("POLL 200010")
+    ok("busy: geen berichten", not h.of("DUMP"))
+    h.cmd("SER 1")
+    for t in range(40):
+        h.cmd(f"POLL {200100 + t}")
+    ok("na busy: dump komt volledig", any(proto.decode_dump(pl)[0] == proto.DUMP_END for pl in h.of("DUMP")))
+    h.close()
+
+
+def main():
+    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta):
+        try:
+            t()
+        except Exception as e:                                       # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            ok(f"{t.__name__} zonder uitzondering", False, repr(e))
+    print(f"{PASS} geslaagd, {FAIL} mislukt")
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

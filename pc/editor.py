@@ -1,0 +1,1520 @@
+"""Pure Data-stijl node-editor in Dear PyGui (eigen canvas op een drawlist).
+
+Starten:  pip install dearpygui pyserial   en dan   python editor.py
+
+Bediening
+  N                 nieuwe box op de muispositie (of midden op de geselecteerde draad: dan komt hij erin); typ de naam,
+                    een keuzelijst klapt uit (pijltjes of klik, Enter/Tab neemt over), Enter bevestigt, Esc annuleert
+  dubbelklik        tekst van een box bewerken ("clip 0 0.5": naam gevolgd door argumenten voor de ingangen)
+  slepen            box verplaatsen; vanaf de uitgang (onderrand) naar een ingang (bovenrand) = draad
+  klik op een draad selecteren; Delete verwijdert de selectie (boxes en/of draad)
+  slepen op leeg    selectiekader (Shift voegt toe)
+  Shift+loslaten    na het slepen van een box (of groep) over een draad: de box wordt in die draad geplaatst
+  Alt+slepen        kopie van de box (of van de hele selectie, met de draden ertussen) wegslepen
+  Ctrl+C / Ctrl+V   selectie kopieren en plakken op de muispositie (zonder muis: iets verschoven)
+  scrollwiel        zoomen (rond de muis); de schuifbalken groeien mee met de boxes
+  een getal typen   maakt een constante (bijv. "0.5"); "slider 0 10" is een verticale schuif, "num" een getalbox
+  tekstveld         muis (cursor, selectie), Ctrl+A = alles selecteren; de box houdt zijn grootte
+Tick-snelheid en vernieuwsnelheid van de getalboxen staan in de werkbalk (ze gaan als SETTINGS naar de MCU).
+Bij het verbinden vraagt de editor, als er zowel in de Nano als hier een graph staat, welke je wilt houden. De graph
+wordt (na 10 s rust) in de EEPROM van de Nano bewaard en start weer bij een herstart, ook als de editor dicht is.
+Draden mogen terug naar eerdere boxes of naar de box zelf (feedback). Zo'n draad leest de waarde van de vorige tick
+en is oranje gestippeld; met een z-box maak je de vertraging zelf zichtbaar. Elke wijziging gaat na 50 ms naar de MCU
+als verschil met wat daar al staat; de toestand van ongewijzigde boxes (slide, counter, ...) blijft behouden.
+"""
+import json
+import math
+import os
+import queue
+import time
+
+import dearpygui.dearpygui as dpg
+
+import canvas as canvas_mod
+import dropfiles
+from canvas import (CHAR_W, IO_H, IO_W, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions)
+from compiler import Device, Graph, GraphError, TYPES, arg_names, build_mc_table, flatten, pack_patch, patch_offset, unpack_patch
+from link import SerialLink, list_port_names, list_port_labels
+import protocol as proto
+from protocol import SPEC
+
+CANVAS_MARGIN = 300                   # lege ruimte rechts/onder de laatste box (wereldcoordinaten)
+ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.3, 3.0, 1.1
+DEFAULT_TICK_HZ, DEFAULT_UPDATE_HZ = int(SPEC["tick_hz"]), 10
+RESET_WAIT = 2.0                      # een Nano reset bij het openen van de poort
+DOUBLE_CLICK_S = 0.4
+ERR_SHOW_S = 3.0
+TIP_DELAY = 0.7                       # seconden stilhouden boven een box voor de uitleg
+LOAD_WARN = 85                        # % belasting waarbij de statusregel rood wordt
+ERROR_WORDS = ("niet gestuurd", "fout", "mislukt", "verbroken", "geen antwoord", "antwoordde niet", "kies eerst")
+HELP_KEYS = [
+    ("N", "nieuwe box op de muispositie (draad geselecteerd: midden op die draad)"),
+    ("dubbelklik / Enter", "tekst van een box bewerken; typ de naam en argumenten, bijv. clip 0 1 of 0.8"),
+    ("slepen uit een uitgang", "draad maken; ook van een ingang naar een uitgang kan"),
+    ("slepen op leeg canvas", "selectiebox: kiest boxes en de draden die erdoor lopen (Shift: erbij)"),
+    ("Shift + box slepen", "de box laat de draad meteen los (draad loopt door); loslaten boven een draad plaatst hem erin"),
+    ("Alt + slepen", "kopieren"),
+    ("Ctrl+C / Ctrl+V", "kopieren en plakken; de selectie staat als JSON op het klembord en is te plakken in een andere editor"),
+    ("Ctrl+E", "de selectie samennemen in een subpatch (patcher) met in- en uitgangen; dubbelklik opent hem, Backspace of de knop gaat terug"),
+    ("rand van een box slepen", "box breder maken (schuif en getalbox ook hoger); de ingangen verdelen zich over de breedte"),
+    ("draadeinde slepen", "klik een draad en sleep zijn uiteinde naar een andere ingang/uitgang (Alt + sleep vanaf een aangesloten ingang kan ook)"),
+    ("Ctrl+Z / Ctrl+Y", "ongedaan maken / opnieuw (ook Ctrl+Shift+Z)"),
+    ("Ctrl+A", "alles selecteren"),
+    ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
+    ("Delete", "selectie of geselecteerde draden verwijderen"),
+    ("L", "MIDI-learn voor de geselecteerde midi-box (Daisy): de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
+    ("F", "alles in beeld"),
+    ("scrollwiel", "zoomen"),
+    ("F1", "dit hulpvenster"),
+]
+
+PING_TRIES = 6
+SAVE_DELAY = 10.0                     # seconden rust voordat de graph in de EEPROM wordt gezet
+DUMP_TIMEOUT = 4.0
+SUGG_ROW_H = 18
+
+# Kleuren in de stijl van Cycling '74 Max: lichtgrijs patcher-vlak, lichte boxen met een donkere rand, donkere
+# draden en in- en uitgangen, blauw voor selectie.
+WHITE, BLACK = (255, 255, 255, 255), (0, 0, 0, 255)
+BG = (229, 229, 229, 255)             # patcher-achtergrond
+BOX_FILL = (248, 248, 248, 255)
+BOX_SEL_FILL = (222, 232, 252, 255)
+BOX_LINE = (96, 96, 96, 255)
+TEXT = (25, 25, 25, 255)
+WIRE = (58, 58, 58, 255)              # draden en in-/uitgangen
+SEL = (46, 108, 232, 255)             # selectie: Max-blauw
+RED = (214, 48, 49, 255)
+GRAY = (120, 120, 120, 255)           # bijschriften op het canvas
+ORANGE = (222, 125, 0, 255)           # draad met een tick vertraging (feedback)
+GUIDE = (255, 64, 160, 130)         # doorzichtige uitlijnlijn bij het slepen
+RUBBER = (46, 108, 232, 40)
+GREEN = (36, 168, 82, 255)
+TIP_FILL = (255, 253, 225, 255)
+# in- en uitgangen van de MCU: audio groen, MIDI lila, via MIDI-learn gekoppelde boxes oranje (rand en label in dezelfde tint)
+IO_FILL = {"audio": (214, 238, 220, 255), "midi": (234, 224, 250, 255), "learned": (255, 228, 190, 255)}
+IO_LINE = {"audio": (52, 140, 80, 255), "midi": (124, 84, 196, 255), "learned": (214, 120, 20, 255)}
+LEARN_A, LEARN_B = (255, 214, 120, 255), (255, 250, 230, 255)   # knipperen tijdens MIDI-learn
+# werkbalk (donker venster van Dear PyGui)
+TOOL_GRAY = (175, 205, 230, 255)
+OK_GREEN, WARN_AMBER, ERR_RED = (90, 230, 130, 255), (255, 200, 80, 255), (255, 110, 110, 255)
+VIEWPORT_TITLE = "Node-graph livecoding"
+IOBAR_W, IOBAR_H = 640, 30            # IO-balk bovenin: peilmeters, MIDI-lampjes, samplerate/cpu en het laatste MIDI-bericht
+BAR_DARK, BAR_OFF = (60, 64, 72, 255), (90, 96, 106, 255)
+MIDI_KINDS = {0x80: "noot uit", 0x90: "noot aan", 0xA0: "aftertouch", 0xB0: "CC", 0xC0: "program", 0xD0: "kanaaldruk", 0xE0: "pitch bend"}
+
+
+def format_midi(st, d1, d2):
+    """Een MIDI-bericht leesbaar: 'CC 74 = 127, kanaal 1  [B0 4A 7F]' (kanalen 1..16 zoals op apparaten)."""
+    kind = st & 0xF0
+    if kind == 0x90 and d2 == 0:
+        kind = 0x80
+    if kind in (0x80, 0x90):
+        what = f"{MIDI_KINDS[kind]} {d1}" + (f" aanslag {d2}" if kind == 0x90 else "")
+    elif kind == 0xA0:
+        what = f"aftertouch noot {d1} = {d2}"
+    elif kind == 0xB0:
+        what = f"CC {d1} = {d2}"
+    elif kind in (0xC0, 0xD0):
+        what = f"{MIDI_KINDS[kind]} {d1}"
+    elif kind == 0xE0:
+        what = f"pitch bend {((d2 << 7) | d1) - 8192:+d}"
+    else:
+        what = "?"
+    return f"{what}, kanaal {(st & 15) + 1}  [{st:02X} {d1:02X} {d2:02X}]"
+
+
+def _key(*names):
+    """Eerste bestaande toetsconstante; versies van Dear PyGui verschillen hierin."""
+    for n in names:
+        v = getattr(dpg, n, None)
+        if isinstance(v, int):
+            return v
+    return None
+
+
+KEY_N, KEY_C, KEY_V = _key("mvKey_N"), _key("mvKey_C"), _key("mvKey_V")
+KEY_UP, KEY_DOWN, KEY_TAB = _key("mvKey_Up"), _key("mvKey_Down"), _key("mvKey_Tab")
+KEY_DELETE = _key("mvKey_Delete")
+KEY_L = _key("mvKey_L")
+KEY_E, KEY_BACKSPACE = _key("mvKey_E"), _key("mvKey_Back")
+KEY_Z, KEY_Y, KEY_A, KEY_F, KEY_F1 = (_key("mvKey_Z"), _key("mvKey_Y"), _key("mvKey_A"), _key("mvKey_F"), _key("mvKey_F1"))
+KEY_LEFT, KEY_RIGHT = _key("mvKey_Left"), _key("mvKey_Right")
+ALIGN_TITLE = "Uitlijnen / verdelen..."
+ALIGN_LABELS = {"Links uitlijnen": "links", "Rechts uitlijnen": "rechts", "Boven uitlijnen": "boven", "Onder uitlijnen": "onder",
+                "Midden horizontaal": "midden horizontaal", "Midden verticaal": "midden verticaal",
+                "Horizontaal verdelen": "verdeel horizontaal", "Verticaal verdelen": "verdeel verticaal"}
+KEY_ESCAPE = _key("mvKey_Escape")
+
+
+def _mods(*names):
+    return [k for k in (_key(n) for n in names) if k is not None]
+
+
+KEYS_CTRL = _mods("mvKey_LControl", "mvKey_RControl", "mvKey_Control", "mvKey_ModCtrl")
+KEYS_SHIFT = _mods("mvKey_LShift", "mvKey_RShift", "mvKey_Shift", "mvKey_ModShift")
+KEYS_ALT = _mods("mvKey_LAlt", "mvKey_RAlt", "mvKey_Alt", "mvKey_ModAlt")
+MOUSE_LEFT = getattr(dpg, "mvMouseButton_Left", 0)
+
+
+def _any_down(keys):
+    return any(dpg.is_key_down(k) for k in keys)
+
+
+class Editor:
+    def __init__(self):
+        self.cv = Canvas()
+        self.link = None
+        self.device = Device()
+        self.compiled = None
+        self.cell_uid = {}              # uitgangscel -> uid van het laatst gecompileerde programma
+        self.pong = None
+        self.ping_tries = 0
+        self._last_resync = 0.0
+        self.sync_state = None          # None | 'ask' (popup open) | 'dump' (graph wordt uit de Nano gelezen)
+        self.dump = None
+        self.dump_deadline = 0.0
+        self.autosave = True
+        self.save_at = None
+        self.save_inflight = False
+        self._meta_sent = None
+        self._meta_check = 0.0
+        self.sugg, self.sugg_sel, self._sugg_text, self._sugg_rect = [], -1, None, None
+        self._last_path = ()
+        self.act = None                 # laatste ACTIVITY (Daisy): {'in','out','t'}; MIDI-flitsen en cpu staan hieronder
+        self.midi_t = {"in": 0.0, "out": 0.0}
+        self.last_midi, self._last_seq = None, None   # laatst ontvangen MIDI-bericht: ((status, d1, d2), tijd)
+        self.learn = None               # MIDI-learn loopt: {'path': subpatch-pad, 'uid': box, 't': begintijd}
+        self._pk_key, self._pk = None, b""            # cache van de ingepakte patch (meta-ruimte)
+        self._patch_warned = False
+        self._recalled_file = None      # bestandsnaam uit een patch die uit de Daisy is teruggehaald
+        self.cpu = None                 # cpu-belasting in procenten, of None als de MCU hem niet meet
+        self.blocksize = 0
+        self.cellvals = {}              # cel -> laatste (ruwe int16-)waarde van de MCU (alleen cellen met een getalbox)
+        self.zoom = 1.0
+        self.wheel = 0.0
+        self.pending_scroll = None
+        self.tick_hz, self.update_hz = DEFAULT_TICK_HZ, DEFAULT_UPDATE_HZ
+        self._settings_sent = None
+        self._edit_tag_alive = False
+        self.err_until = {}             # uid -> tijdstip tot wanneer de box rood is
+        self.dirty = False
+        self.push_at = 0.0
+        self.note = ""
+        self._prev_down = False
+        self._t_click, self._p_click = 0.0, (0, 0)
+        self._shown_edit = None
+        self._edit_rect = None
+        self._edit_w, self._edit_zoom, self._edit_w0 = 140, 1.0, 140
+        self._port_map = {}
+        self.cur_path, self._saved_snapshot, self._load_pending = None, None, False
+        self.auto_connect_at = None
+        self._mc_warned = False
+        self._canvas_size = (2000, 1200)
+        self._focus_in = 0
+        self.note_err = False
+        self._mouse, self._tip_key, self._tip_since, self._tip = (0, 0, False), None, 0.0, None
+        self.help_open = False
+        self._edit_theme = None
+
+    # ---- UI opbouw ---------------------------------------------------------------
+    def build(self):
+        dpg.create_context()
+        self.build_help()
+        with dpg.window(tag="sync_modal", modal=True, show=False, no_close=True, label="Verbonden met de Nano",
+                        pos=[220, 180], width=480, autosize=False):
+            self.sync_text = dpg.add_text("", wrap=450)
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Laad de graph uit de Nano", callback=self.choose_load)
+                dpg.add_button(label="Upload mijn patch naar de Nano", callback=self.choose_upload)
+        with dpg.window(tag="load_modal", modal=True, show=False, no_close=True, label="Patch niet opgeslagen",
+                        pos=[220, 180], width=480, autosize=False):
+            self.load_text = dpg.add_text("", wrap=450)
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Opslaan en laden", callback=lambda *_: self.load_answer("save"))
+                dpg.add_button(label="Laden zonder opslaan", callback=lambda *_: self.load_answer("discard"))
+                dpg.add_button(label="Annuleren", callback=lambda *_: self.load_answer("cancel"))
+        # Opslaan als: bestandskiezer (verborgen tot de knop)
+        with dpg.file_dialog(directory_selector=False, show=False, modal=True, tag="saveas_dlg", width=640, height=420,
+                             default_filename="patch", callback=self.on_save_as, cancel_callback=lambda *_: None):
+            dpg.add_file_extension(".json", color=(150, 255, 150, 255))
+        with dpg.window(tag="main"):
+            with dpg.group(horizontal=True):
+                self.port_combo = dpg.add_combo(list_port_names(), width=190, callback=self.on_port_combo)
+                dpg.add_button(label="Ververs", callback=lambda *_: self.auto_select_port())
+                self.connect_btn = dpg.add_button(label="Verbind", callback=self.toggle_connect)
+                # IO-balk: peilmeters van de audio-in-/uitgangen, MIDI-lampjes, samplerate/blok/cpu en het laatste MIDI-bericht
+                # een drawlist kan zelf geen tooltip krijgen: zet hem in een group en hang de tooltip daaraan
+                with dpg.group(tag="iobar_grp"):
+                    dpg.add_drawlist(IOBAR_W, IOBAR_H, tag="iobar")
+                with dpg.tooltip("iobar_grp"):
+                    dpg.add_text("audio in 0..9 en uit 0..9 (piek, rood = vol), MIDI in/uit,\n"
+                                 "samplerate, blokgrootte, cpu en het laatst ontvangen MIDI-bericht (kanaal 1..16)")
+                self.learn_text = dpg.add_text("", color=WARN_AMBER)
+                self.status = dpg.add_text("o niet verbonden", color=ERR_RED)
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Nieuwe box (N)", callback=lambda *_: self.new_box_at(None))
+                self.file_name = dpg.add_input_text(default_value="patch.json", width=140)
+                dpg.add_button(label="Opslaan", callback=self.save)
+                dpg.add_button(label="Opslaan als...", callback=self.save_as)
+                dpg.add_button(label="Laden", callback=self.request_load)
+                dpg.add_button(label="Opnieuw sturen", callback=lambda *_: self.mark_dirty(0.0))
+                self.tick_input = dpg.add_input_int(label="tick Hz", default_value=self.tick_hz, width=90, step=0,
+                                                    min_value=SPEC["limits"]["tick_hz_min"], max_value=SPEC["limits"]["tick_hz_max"],
+                                                    min_clamped=True, max_clamped=True, callback=self.on_settings)
+                self.update_input = dpg.add_input_int(label="waarden/s", default_value=self.update_hz, width=70, step=0,
+                                                      min_value=1, max_value=100, min_clamped=True, max_clamped=True,
+                                                      callback=self.on_settings)
+                dpg.add_checkbox(label="Auto-opslaan in EEPROM", default_value=True,
+                                 callback=lambda s, v: self.set_autosave(bool(v)))
+                dpg.add_button(label="Bewaar nu", callback=lambda *_: self.save_now())
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Ongedaan (Ctrl+Z)", callback=lambda *_: self.do_undo())
+                dpg.add_button(label="Opnieuw (Ctrl+Y)", callback=lambda *_: self.do_redo())
+                self.align_combo = dpg.add_combo(list(ALIGN_LABELS), default_value=ALIGN_TITLE, width=190, callback=self.on_align)
+                dpg.add_button(label="Alles in beeld (F)", callback=lambda *_: self.fit_view())
+                dpg.add_button(label="Samennemen (Ctrl+E)", callback=lambda *_: self.do_encapsulate())
+                self.back_btn = dpg.add_button(label="< Terug (Backspace)", callback=lambda *_: self.do_leave())
+                dpg.add_button(label="Hulp (F1)", callback=lambda *_: self.toggle_help())
+                self.crumb = dpg.add_text("")
+            self.msg_item = dpg.add_text("")
+            with dpg.child_window(tag="area", border=False, no_scroll_with_mouse=True, horizontal_scrollbar=True,
+                                  width=-1, height=-1):
+                dpg.add_drawlist(2000, 1200, tag="canvas")
+        with dpg.handler_registry():
+            dpg.add_mouse_wheel_handler(callback=lambda s, d: setattr(self, "wheel", self.wheel + (d if isinstance(d, (int, float)) else 0)))
+
+    # ---- invoer (elk frame gepolld) -------------------------------------------------
+    def handle_input(self):
+        cv = self.cv
+        typing = dpg.is_item_active(self.file_name)          # niet reageren op toetsen in het bestandsveld
+        hovered = bool(dpg.is_item_hovered("area") or dpg.is_item_hovered("canvas"))
+        mx, my = dpg.get_drawing_mouse_pos()
+        mx, my = mx / self.zoom, my / self.zoom                # wereldcoordinaten
+        self._mouse = (mx, my, hovered)
+        self.apply_zoom(hovered, (mx, my))
+
+        if self.sync_state == "ask" or self._load_pending:
+            return                                           # de popup is modaal
+        if cv.edit is None and self.learn and KEY_ESCAPE is not None and dpg.is_key_pressed(KEY_ESCAPE):
+            self.stop_learn("MIDI-learn gestopt")
+        if cv.edit is not None:
+            if KEY_ESCAPE is not None and dpg.is_key_pressed(KEY_ESCAPE):
+                cv.cancel_edit()
+            elif self.sugg:
+                if KEY_DOWN is not None and dpg.is_key_pressed(KEY_DOWN):
+                    self.sugg_sel = min(len(self.sugg) - 1, self.sugg_sel + 1)
+                if KEY_UP is not None and dpg.is_key_pressed(KEY_UP):
+                    self.sugg_sel = max(-1, self.sugg_sel - 1)
+                if KEY_TAB is not None and dpg.is_key_pressed(KEY_TAB):
+                    self.accept_suggestion(max(0, self.sugg_sel))
+        elif not typing:
+            ctrl, shift = _any_down(KEYS_CTRL), _any_down(KEYS_SHIFT)
+            if ctrl:
+                if KEY_C is not None and dpg.is_key_pressed(KEY_C):
+                    self.do_copy()
+                if KEY_V is not None and dpg.is_key_pressed(KEY_V):
+                    self.do_paste((mx, my) if hovered else None)
+                if KEY_Z is not None and dpg.is_key_pressed(KEY_Z):
+                    self.do_redo() if shift else self.do_undo()
+                if KEY_Y is not None and dpg.is_key_pressed(KEY_Y):
+                    self.do_redo()
+                if KEY_E is not None and dpg.is_key_pressed(KEY_E):
+                    self.do_encapsulate()
+                if KEY_A is not None and dpg.is_key_pressed(KEY_A):
+                    cv.select_all()
+            elif KEY_N is not None and dpg.is_key_pressed(KEY_N) and not _any_down(KEYS_ALT):
+                self.new_box_at((mx, my) if hovered else None)
+            elif KEY_L is not None and dpg.is_key_pressed(KEY_L):
+                self.start_learn()
+            elif KEY_F is not None and dpg.is_key_pressed(KEY_F):
+                self.fit_view()
+            step = 10 if shift else 1
+            for key, dx, dy in ((KEY_LEFT, -step, 0), (KEY_RIGHT, step, 0), (KEY_UP, 0, -step), (KEY_DOWN, 0, step)):
+                if key is not None and not ctrl and cv.sel and dpg.is_key_pressed(key):
+                    cv.nudge(dx, dy)
+            if KEY_F1 is not None and dpg.is_key_pressed(KEY_F1):
+                self.toggle_help()
+            if KEY_DELETE is not None and dpg.is_key_pressed(KEY_DELETE):
+                cv.delete_selection()
+            if KEY_BACKSPACE is not None and dpg.is_key_pressed(KEY_BACKSPACE) and not cv.sel and not cv.sel_links:
+                self.do_leave()
+
+        down = bool(dpg.is_mouse_button_down(MOUSE_LEFT))
+        pressed, released = down and not self._prev_down, self._prev_down and not down
+        self._prev_down = down
+        if pressed and hovered:
+            if cv.edit is not None:
+                r = self._edit_rect
+                pad = 6 / self.zoom
+                if dpg.is_item_hovered("edit_input") or (r and r[0] - pad <= mx <= r[0] + r[2] + pad and r[1] - pad <= my <= r[1] + r[3] + pad):
+                    return                                   # klik in het tekstveld zelf: cursor/selectie met de muis
+                sr = self._sugg_rect
+                if self.sugg and sr and sr[0] <= mx <= sr[0] + sr[2] and sr[1] <= my <= sr[1] + sr[3]:
+                    self.accept_suggestion(int((my - sr[1]) * self.zoom // SUGG_ROW_H))
+                    return                                   # klik in de keuzelijst
+                cv.finish_edit(dpg.get_value("edit_input"))  # klik elders: tekst toepassen of laten vallen
+            now = time.time()
+            double = (now - self._t_click < DOUBLE_CLICK_S and abs(mx - self._p_click[0]) < 6
+                      and abs(my - self._p_click[1]) < 6)
+            self._t_click, self._p_click = (0.0, (0, 0)) if double else (now, (mx, my))
+            cv.mouse_down(mx, my, shift=_any_down(KEYS_SHIFT), double=double, alt=_any_down(KEYS_ALT))
+        elif down and cv.drag:
+            cv.mouse_move(mx, my, shift=_any_down(KEYS_SHIFT))
+        if released:
+            cv.mouse_up(mx, my, shift=_any_down(KEYS_SHIFT))
+
+    # ---- zoomen en schuifbalken ----------------------------------------------------------
+    def _area_size(self):
+        try:
+            w, h = dpg.get_item_rect_size("area")
+            return float(w), float(h)
+        except Exception:
+            return 1000.0, 600.0
+
+    def apply_zoom(self, hovered, world):
+        """Scrollwiel: zoom rond de muis (het punt onder de muis blijft staan)."""
+        w, self.wheel = self.wheel, 0.0
+        if not w or not hovered:
+            return
+        old = self.zoom
+        self.zoom = max(ZOOM_MIN, min(ZOOM_MAX, old * ZOOM_STEP ** w))
+        if self.zoom == old:
+            return
+        try:                                                    # positie van de muis binnen het zichtbare deel
+            sx, sy = dpg.get_mouse_pos(local=False)
+            ax, ay = dpg.get_item_rect_min("area")
+            self.pending_scroll = (world[0] * self.zoom - (sx - ax), world[1] * self.zoom - (sy - ay))
+        except Exception:
+            self.pending_scroll = None
+
+    def _canvas_offset(self):
+        """Waar het tekengebied binnen het schuifvenster begint (opvulling): tekstvelden staan in venstercoordinaten."""
+        try:
+            x, y = dpg.get_item_pos("canvas")
+            return float(x), float(y)
+        except Exception:
+            return 0.0, 0.0
+
+    def update_canvas_size(self):
+        """Tekengebied = alle boxes (plus marge) bij de huidige zoom, minimaal zo groot als het venster."""
+        ex, ey = self.cv.extent()
+        aw, ah = self._area_size()
+        w = max(aw, (ex + CANVAS_MARGIN) * self.zoom)
+        h = max(ah, (ey + CANVAS_MARGIN) * self.zoom)
+        dpg.configure_item("canvas", width=int(w), height=int(h))
+        self._canvas_size = (w, h)
+        if self.pending_scroll is not None:                     # pas een frame na het vergroten, anders kapt DPG af
+            sx, sy = self.pending_scroll
+            self.pending_scroll = None
+            try:
+                dpg.set_x_scroll("area", max(0.0, sx))
+                dpg.set_y_scroll("area", max(0.0, sy))
+            except Exception:
+                pass
+
+    def new_box_at(self, pos):
+        if pos is None:                                      # geen muis boven het canvas: onder elkaar
+            k = len(self.cv.graph.nodes) % 12
+            pos = (30 + 24 * k, 30 + 26 * k)
+        self.cv.new_box(pos[0], pos[1])
+
+    def on_edit_enter(self, sender, text):
+        if self.sugg and self.sugg_sel >= 0:                 # een keuze uit de lijst: overnemen, nog niet bevestigen
+            return self.accept_suggestion(self.sugg_sel)
+        self.cv.commit_edit(text)
+
+    def accept_suggestion(self, idx):
+        if not 0 <= idx < len(self.sugg):
+            return
+        text = self.sugg[idx][0] + " "
+        dpg.set_value("edit_input", text)
+        self._sugg_text, self.sugg, self.sugg_sel = text, [], -1
+        self._focus_in = 2                                   # het tekstveld houdt de focus om argumenten te typen
+
+    def update_suggestions(self):
+        if self.cv.edit is None:
+            self.sugg, self._sugg_text, self.sugg_sel, self._sugg_rect = [], None, -1, None
+            return
+        text = dpg.get_value("edit_input") or ""
+        if text != self._sugg_text:
+            self._sugg_text = text
+            self.sugg = suggestions(text)
+            self.sugg_sel = -1
+        ed = self.cv.edit
+        self._sugg_rect = (ed.x, ed.y + 26 / self.zoom, 300 / self.zoom, SUGG_ROW_H * len(self.sugg) / self.zoom) if self.sugg else None
+
+    def sync_edit_widget(self):
+        """Toont een echt tekstveld precies boven de box die bewerkt wordt. Het veld wordt elke keer nieuw gemaakt:
+        een verborgen veld dat opnieuw getoond wordt, krijgt de focus niet betrouwbaar (alleen de eerste keer)."""
+        ed, z = self.cv.edit, self.zoom
+        ox, oy = self._canvas_offset()
+        if ed is not self._shown_edit:
+            if self._edit_tag_alive:
+                dpg.delete_item("edit_input")
+                self._edit_tag_alive = False
+            if ed is not None:
+                if ed.uid is not None and ed.uid in self.cv.graph.nodes:
+                    w = max(self.cv.rect(ed.uid)[2], box_width(ed.text))        # de box houdt zijn grootte
+                else:
+                    w = max(60, box_width(ed.text))
+                self._edit_w = w
+                self._edit_w0 = w
+                dpg.add_input_text(tag="edit_input", parent="area", default_value=ed.text, on_enter=True,
+                                   pos=[int(ox + ed.x * z), int(oy + ed.y * z)], width=int(w * z), callback=self.on_edit_enter)
+                dpg.configure_item("edit_input", show=True, pos=[int(ox + ed.x * z), int(oy + ed.y * z)], width=int(w * z))
+                self.style_edit_input()
+                dpg.set_value("edit_input", ed.text)
+                self._edit_tag_alive = True
+                self._edit_rect = (ed.x, ed.y, w, 24 / z)
+                self._focus_in = 2                           # focus een frame later, als het veld getekend is
+                self._edit_zoom = z
+            else:
+                self._edit_rect = None
+            self._shown_edit = ed
+        elif ed is not None:                                    # het veld groeit mee met wat je typt (en met de zoom)
+            text = dpg.get_value("edit_input") or ""
+            w = max(self._edit_w0, box_width(text) + 12)
+            if w != self._edit_w or self._edit_zoom != z:
+                self._edit_w, self._edit_zoom = w, z
+                dpg.configure_item("edit_input", pos=[int(ox + ed.x * z), int(oy + ed.y * z)], width=int(w * z))
+            self._edit_rect = (ed.x, ed.y, self._edit_w, 24 / z)
+        if self._focus_in:
+            self._focus_in -= 1
+            if self._focus_in == 0 and self.cv.edit is not None:
+                dpg.focus_item("edit_input")
+            elif self._focus_in == 0:
+                pass
+
+    def style_edit_input(self):
+        """Het tekstveld krijgt de kleuren van een Max-box (licht met een blauwe rand); mislukt dat, dan blijft het standaardthema."""
+        try:
+            if self._edit_theme is False:
+                return
+            if self._edit_theme is None:
+                with dpg.theme() as th:
+                    with dpg.theme_component(dpg.mvInputText):
+                        dpg.add_theme_color(dpg.mvThemeCol_FrameBg, BOX_SEL_FILL)
+                        dpg.add_theme_color(dpg.mvThemeCol_Text, TEXT)
+                        dpg.add_theme_color(dpg.mvThemeCol_Border, SEL)
+                        dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, 1)
+                self._edit_theme = th
+            dpg.bind_item_theme("edit_input", self._edit_theme)
+        except Exception:
+            self._edit_theme = False
+
+    def process_canvas_events(self):
+        for ev in self.cv.pop_events():
+            if ev[0] == "structure":
+                self.mark_dirty()
+            elif ev[0] == "param":
+                self.mark_dirty(0.0)                            # alleen een argument: meteen sturen
+
+    def _dashed(self, p, q, col, on=6.0, off=4.0, z=1.0, thick=1.5):
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        length = (dx * dx + dy * dy) ** 0.5
+        t = 0.0
+        while t < length:
+            e = min(t + on * z, length)
+            dpg.draw_line((p[0] + dx * t / length, p[1] + dy * t / length),
+                          (p[0] + dx * e / length, p[1] + dy * e / length), color=col, thickness=thick, parent="canvas")
+            t += (on + off) * z
+
+    def view_text(self, uid):
+        """Tekst van een getalbox: de waarde van de cel waar hij naar kijkt (leeg als er nog niets bekend is)."""
+        cell = self.compiled.views.get(self.cv.fid(uid)) if self.compiled else None
+        v = self.cellvals.get(cell) if cell is not None else None
+        return "-" if v is None else f"{proto.FMT.from_raw(v):.3f}"
+
+    # ---- tekenen -----------------------------------------------------------------------
+    def draw(self):
+        cv, now, z = self.cv, time.time(), self.zoom
+        if tuple(cv.path) != self._last_path:                   # je bent een subpatch in of uit gegaan (ook via dubbelklik)
+            self._last_path = tuple(cv.path)
+            self.after_view_change()
+        self.update_canvas_size()
+        self.update_tip()
+        dpg.delete_item("canvas", children_only=True)
+        cw, ch = self._canvas_size
+        dpg.draw_rectangle((0, 0), (cw, ch), color=BG, fill=BG, parent="canvas")
+
+        def P(p):
+            return (p[0] * z, p[1] * z)
+
+        fs = 13 * z
+
+        for link in cv.graph.links:
+            sel = link in cv.sel_links
+            col = SEL if sel else (ORANGE if link in cv.delays else WIRE)
+            pts = [P(q) for q in cv.link_points(link)]
+            for p, q in zip(pts, pts[1:]):
+                if link in cv.delays:
+                    self._dashed(p, q, col, z=z, thick=1.5 * z)
+                else:
+                    dpg.draw_line(p, q, color=col, thickness=(2.5 if sel else 1.5) * z, parent="canvas")
+
+        pulse = 0.5 + 0.5 * math.sin(now * 2 * math.pi * 1.5)  # MIDI-learn: de box knippert
+        for uid in sorted(cv.graph.nodes):
+            x, y, w, h = cv.rect(uid)
+            bad = max(self.err_until.get(uid, 0), self.err_until.get(cv.fid(uid), 0) if cv.path else 0) > now
+            selected = uid in cv.sel
+            io = cv.io_kind(uid)                              # audio/MIDI/geleerd: eigen kleur, ook als hij geselecteerd is
+            learning = self.learning_here(uid)
+            line = RED if bad else (SEL if selected else IO_LINE.get(io, BOX_LINE))
+            col = RED if bad else (SEL if selected else TEXT)
+            fill = IO_FILL.get(io, BOX_SEL_FILL if selected else BOX_FILL)
+            if learning:
+                fill = tuple(round(a + (b - a) * pulse) for a, b in zip(LEARN_A, LEARN_B))
+                line = IO_LINE["learned"]
+            dpg.draw_rectangle(P((x, y)), P((x + w, y + h)), color=line, fill=fill,
+                               thickness=max(1.0, (2 if selected or bad or learning or io == "learned" else 1) * z), parent="canvas")
+            label = cv.midi_label(uid) if io in ("midi", "learned") else ""
+            if label:                                         # waar de midi-box aan gekoppeld is, rechts naast de box
+                dpg.draw_text(P((x + w + 5, y + (h - 11) / 2)), label + ("  (geleerd)" if io == "learned" else ""),
+                              color=IO_LINE[io], size=11 * z, parent="canvas")
+            if learning:
+                dpg.draw_text(P((x, y - 15)), "MIDI-learn: " + self.learn_wait_text(uid), color=IO_LINE["learned"],
+                              size=11 * z, parent="canvas")
+            editing = bool(cv.edit and cv.edit.uid == uid)
+            if cv.is_slider(uid):
+                self.draw_slider(uid, (x, y, w, h), col, z, editing)
+            elif not editing:                                 # tijdens het bewerken staat het tekstveld erover
+                txt = cv.text_of(uid)
+                if cv.kind_of(uid).get("viewer"):
+                    txt = self.view_text(uid)
+                dpg.draw_text(P((x + TEXT_PAD, y + (h - 13) / 2)), txt, color=col, size=fs, parent="canvas")
+            if selected:                                        # greepje rechtsonder: hier schaal je de box
+                dpg.draw_line(P((x + w - 7, y + h - 1)), P((x + w - 1, y + h - 7)), color=SEL, parent="canvas")
+                dpg.draw_line(P((x + w - 4, y + h - 1)), P((x + w - 1, y + h - 4)), color=SEL, parent="canvas")
+            iocol = SEL if selected else WIRE
+            for s_ in range(cv.n_inputs(uid)):
+                ix = cv.inlet_x(uid, s_)
+                dpg.draw_rectangle(P((ix, y)), P((ix + IO_W, y + IO_H)), color=iocol, fill=iocol, parent="canvas")
+            for j in range(cv.n_outlets(uid)):
+                ox = cv.outlet_x(uid, j)
+                dpg.draw_rectangle(P((ox, y + h - IO_H)), P((ox + IO_W, y + h)), color=iocol, fill=iocol, parent="canvas")
+
+        for orient, v, a, b in cv.guides:                          # uitlijnlijnen tijdens het slepen
+            if orient == "v":
+                dpg.draw_line(P((v, a - 10)), P((v, b + 10)), color=GUIDE, thickness=1, parent="canvas")
+            else:
+                dpg.draw_line(P((a - 10, v)), P((b + 10, v)), color=GUIDE, thickness=1, parent="canvas")
+        d = cv.drag
+        if d and d["kind"] == "move" and (_any_down(KEYS_SHIFT) or d.get("shift_seen")):   # welke draden de box (groep) zou krijgen
+            for link in cv.insert_preview(set(d["orig"])).values():
+                pts = [P(q) for q in cv.link_points(link)]
+                for p, q in zip(pts, pts[1:]):
+                    dpg.draw_line(p, q, color=GREEN, thickness=3 * z, parent="canvas")
+        if self.sugg and self._sugg_rect:
+            sx, sy, sw, sh = self._sugg_rect
+            dpg.draw_rectangle(P((sx, sy)), P((sx + sw, sy + sh)), color=BOX_LINE, fill=WHITE, parent="canvas")
+            rh = SUGG_ROW_H
+            for i, (name, args, doc) in enumerate(self.sugg):
+                ry = sy + i * rh / z
+                if i == self.sugg_sel:
+                    dpg.draw_rectangle(P((sx, ry)), P((sx + sw, ry + rh / z)), color=SEL, fill=BOX_SEL_FILL, parent="canvas")
+                dpg.draw_text(P((sx + 6 / z, ry + 2 / z)), f"{name}  {args}", color=TEXT, size=fs, parent="canvas")
+                dpg.draw_text(P((sx + 150 / z, ry + 2 / z)), doc[:24], color=GRAY, size=fs, parent="canvas")
+        if d and d["kind"] == "link":
+            dpg.draw_line(P(cv.inlet_anchor(d["dst"], d["slot"]) if "dst" in d else cv.outlet_anchor(d["src"], d.get("outlet", 0))), P(d["cur"]), color=SEL, thickness=1.5 * z, parent="canvas")
+        elif d and d["kind"] == "rubber":
+            dpg.draw_rectangle(P(d["start"]), P(d["cur"]), color=SEL, fill=RUBBER, thickness=1, parent="canvas")
+        self.draw_iobar(now)
+        if self._tip:
+            mx, my, _ = self._mouse
+            tw = max(len(s) for s in self._tip) * CHAR_W * z + 12
+            th = len(self._tip) * 16 * z + 8
+            tx = min(mx * z + 14, max(0, cw - tw - 4))
+            ty = my * z + 20
+            dpg.draw_rectangle((tx, ty), (tx + tw, ty + th), color=BOX_LINE, fill=TIP_FILL, parent="canvas")
+            for k, line in enumerate(self._tip):
+                dpg.draw_text((tx + 6, ty + 4 + k * 16 * z), line, color=RED if line.startswith("!") else (TEXT if k else SEL), size=fs, parent="canvas")
+
+        if cv.msg:
+            dpg.set_value(self.msg_item, cv.msg)
+            dpg.configure_item(self.msg_item, color=WARN_AMBER)
+        else:
+            dpg.set_value(self.msg_item, self.note)
+            dpg.configure_item(self.msg_item, color=ERR_RED if self.note_err else TOOL_GRAY)
+
+    def info_text(self):
+        """Globale info van de MCU: samplerate, blokgrootte en cpu-belasting."""
+        if self.pong is None:
+            return ""
+        if self.is_daisy:
+            parts = [f"{self.pong['sample_rate'] / 1000:g} kHz", f"blok {self.blocksize}" if self.blocksize else "blok ?"]
+        else:
+            parts = [f"tick {self.tick_hz} Hz"]
+        parts.append(f"cpu {self.cpu}%" if self.cpu is not None else "cpu ?")
+        return "   ".join(parts)
+
+    def draw_iobar(self, now):
+        """Bovenin de werkbalk: peilmeters van alle audio-ingangen en -uitgangen en MIDI-lampjes (Daisy), de globale info
+        (samplerate, blok, cpu) en het laatst ontvangen MIDI-bericht. Ook de tekst bij een lopende MIDI-learn."""
+        dpg.delete_item("iobar", children_only=True)
+        self.update_learn_text(now)
+        if self.pong is None:
+            dpg.draw_text((2, 8), "niet verbonden", color=TOOL_GRAY, size=13, parent="iobar")
+            return
+        x = 0
+        if self.is_daisy:
+            BW, GAP, Y0, H = 5, 1, 4, 22
+            act = self.act
+            fade = 0.5 ** ((now - act["t"]) / 0.25) if act else 0.0
+            for label, key in (("in", "in"), ("uit", "out")):
+                dpg.draw_text((x, Y0 + 5), label, color=TOOL_GRAY, size=11, parent="iobar")
+                x += 16
+                for i in range(10):
+                    lv = min(1.0, (act[key][i] if act else 0.0) * fade)
+                    dpg.draw_rectangle((x, Y0), (x + BW, Y0 + H), color=BAR_DARK, fill=BAR_DARK, parent="iobar")
+                    if lv > 0.01:
+                        col = RED if lv >= 0.98 else (WARN_AMBER if lv > 0.7 else GREEN)
+                        dpg.draw_rectangle((x, Y0 + H * (1 - lv)), (x + BW, Y0 + H), color=col, fill=col, parent="iobar")
+                    x += BW + GAP
+                x += 6
+            for k, lab, yy in (("in", "MIDI in", 9), ("out", "MIDI uit", 21)):
+                on = now - self.midi_t[k] < 0.12
+                dpg.draw_circle((x + 5, yy), 4, color=BAR_OFF, fill=GREEN if on else BAR_OFF, parent="iobar")
+                dpg.draw_text((x + 12, yy - 7), lab, color=TOOL_GRAY, size=11, parent="iobar")
+            x += 62
+        hot = (self.cpu or 0) >= LOAD_WARN
+        dpg.draw_text((x, 1), self.info_text(), color=ERR_RED if hot else WHITE, size=13, parent="iobar")
+        if self.is_daisy:
+            if self.last_midi:
+                (st, d1, d2), t = self.last_midi
+                fresh = now - t < 1.5
+                dpg.draw_text((x, 16), "MIDI in: " + format_midi(st, d1, d2), color=OK_GREEN if fresh else TOOL_GRAY, size=12, parent="iobar")
+            else:
+                dpg.draw_text((x, 16), "MIDI in: nog niets ontvangen", color=TOOL_GRAY, size=12, parent="iobar")
+
+    def draw_slider(self, uid, rect, col, z, editing):
+        """Verticale schuif: kop met de waarde, baan met een knop; de limieten staan aan de uiteinden van de baan."""
+        cv = self.cv
+        x, y, w, h = rect
+        fs = 13 * z
+        lo, hi = cv.slider_limits(uid)
+        v = cv.slider_value(uid)
+        cx, top, bot = cv.slider_track(uid)
+        if not editing:
+            dpg.draw_text(((x + TEXT_PAD) * z, (y + 1) * z), f"{v:.4g}", color=col, size=fs, parent="canvas")
+        dpg.draw_line((x * z, (y + SLIDER_HEAD) * z), ((x + w) * z, (y + SLIDER_HEAD) * z), color=BOX_LINE, parent="canvas")
+        dpg.draw_line((cx * z, top * z), (cx * z, bot * z), color=WIRE, thickness=2 * z, parent="canvas")
+        t = 0.0 if hi == lo else max(0.0, min(1.0, (v - lo) / (hi - lo)))
+        ky = bot - (bot - top) * t
+        dpg.draw_rectangle(((cx - 9) * z, (ky - 4) * z), ((cx + 9) * z, (ky + 4) * z), color=col if col != TEXT else BOX_LINE, fill=WHITE, parent="canvas")
+        dpg.draw_text(((x + 3) * z, (top - 6) * z), f"{hi:.3g}", color=GRAY, size=11 * z, parent="canvas")
+        dpg.draw_text(((x + 3) * z, (bot - 4) * z), f"{lo:.3g}", color=GRAY, size=11 * z, parent="canvas")
+
+    # ---- opslaan / laden ------------------------------------------------------------------
+    def _snapshot(self):
+        return json.dumps(self.cv.root.to_dict(), sort_keys=True)
+
+    def unsaved(self):
+        """Is er in de editor iets dat niet in een bestand staat? (Een lege, nooit opgeslagen patch telt niet.)"""
+        if self._saved_snapshot is None:
+            return bool(self.cv.root.nodes)
+        return self._snapshot() != self._saved_snapshot
+
+    def write_patch(self, path):
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(dict(self.cv.root.to_dict(), tick_hz=self.tick_hz, update_hz=self.update_hz), f, indent=1)
+        except OSError as e:
+            self.set_msg(f"opslaan mislukt: {e}")
+            return False
+        self.cur_path, self._saved_snapshot = path, self._snapshot()
+        self.set_msg(f"opgeslagen: {path}")
+        return True
+
+    def save(self, *_):
+        self.write_patch(dpg.get_value(self.file_name))
+
+    def save_as(self, *_):
+        """Opent de bestandskiezer in de map van het huidige bestand, met de huidige naam voorgevuld."""
+        cur = os.path.abspath(dpg.get_value(self.file_name) or "patch.json")
+        name = os.path.splitext(os.path.basename(cur))[0] or "patch"
+        dpg.configure_item("saveas_dlg", default_path=os.path.dirname(cur), default_filename=name, show=True)
+
+    def on_save_as(self, sender, app_data, *_):
+        path = (app_data or {}).get("file_path_name", "")
+        if not path:
+            return
+        while path.lower().endswith(".json.json"):            # de kiezer plakt het filter er soms nog eens achter
+            path = path[:-5]
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        if self.write_patch(path):
+            dpg.set_value(self.file_name, path)
+
+    def open_dropped(self, paths):
+        """Bestanden uit de Verkenner op het venster gesleept: open het eerste .json-bestand (met de vraag om eerst op te slaan)."""
+        js = [p for p in paths if p.lower().endswith(".json")]
+        if not js:
+            return self.set_msg("losgelaten bestand is geen .json")
+        if self._load_pending:
+            return self.set_msg("beantwoord eerst de vraag over opslaan")
+        dpg.set_value(self.file_name, js[0])
+        self.request_load()
+
+    def request_load(self, *_):
+        """Laden: eerst vragen wat er met de huidige, niet opgeslagen patch moet gebeuren."""
+        if self.unsaved():
+            dpg.set_value(self.load_text, f"De huidige patch ({self.cur_path or 'nog zonder naam'}) is niet opgeslagen. "
+                                          f"Wil je hem opslaan voordat je '{dpg.get_value(self.file_name)}' opent?")
+            dpg.configure_item("load_modal", show=True)
+            self._load_pending = True
+        else:
+            self.load()
+
+    def load_answer(self, what):
+        dpg.configure_item("load_modal", show=False)
+        self._load_pending = False
+        if what == "cancel":
+            return self.set_msg("laden geannuleerd")
+        if what == "save":
+            path = self.cur_path
+            if not path:                                       # nog geen bestand: kies een naam die niets overschrijft
+                path = "patch.json"
+                if os.path.exists(path):
+                    path = time.strftime("patch-%Y%m%d-%H%M%S.json")
+            if not self.write_patch(path):
+                return
+        self.load()
+
+    def load(self, *_):
+        path = dpg.get_value(self.file_name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+                g = Graph.from_dict(data)
+        except (OSError, ValueError, KeyError, GraphError) as e:
+            return self.set_msg(f"laden mislukt: {e}")
+        lim = SPEC["limits"]
+        try:
+            self.tick_hz = max(lim["tick_hz_min"], min(lim["tick_hz_max"], int(data.get("tick_hz", self.tick_hz))))
+            self.update_hz = max(1, min(100, int(data.get("update_hz", self.update_hz))))
+        except (TypeError, ValueError, AttributeError):
+            pass
+        dpg.set_value(self.tick_input, self.tick_hz)
+        dpg.set_value(self.update_input, self.update_hz)
+        self.cv.set_graph(g)
+        self.cur_path, self._saved_snapshot = path, self._snapshot()
+        self.cellvals.clear()
+        self.set_msg(f"geladen: {path}")
+        self.mark_dirty()
+
+    # ---- verbinding -------------------------------------------------------------------------
+    def auto_select_port(self):
+        """Is er precies een poort, dan kiezen we die (en verbinden kort daarna); bij meerdere kiezen we niets."""
+        self.refresh_ports()
+        if not self.link and len(self._port_map) == 1:
+            label = next(iter(self._port_map))
+            dpg.set_value(self.port_combo, label)
+            self.auto_connect_at = time.time() + 0.1             # even wachten tot de poort echt vrij is
+
+    def on_port_combo(self, sender, label):
+        """Een poort kiezen in het uitklapmenu verbindt meteen."""
+        if not self.link:
+            self.connect_to(self._port_map.get(label, label).split(" - ")[0].strip())
+
+    def refresh_ports(self, *_):
+        ports = list_port_labels()
+        self._port_map = {label: dev for dev, label in ports}
+        dpg.configure_item(self.port_combo, items=[label for _, label in ports])
+
+    def toggle_connect(self, *_):
+        if self.link:
+            self.flush_save()
+            return self.disconnect("verbinding gesloten; de graph blijft op de Nano draaien")
+        label = dpg.get_value(self.port_combo)
+        self.connect_to(self._port_map.get(label, label))
+
+    def connect_to(self, port):
+        port = (str(port) if port else "").split(" - ")[0].strip()          # lijsttekst -> apparaatnaam (COM4)
+        if not port or port == "None":
+            return self.set_msg("kies eerst een COM-poort")
+        try:
+            self.link = SerialLink(port, SPEC["baud"])
+        except Exception as e:
+            self.link = None
+            return self.set_msg(f"openen van {port} mislukt: {e}")
+        dpg.set_item_label(self.connect_btn, "Verbreek")
+        self.set_status(f"o verbinden met {port}...", WARN_AMBER)
+        self.pong, self.ping_tries = None, 0
+        self._settings_sent = None
+        self._meta_sent = None                                  # onbekend wat er in de meta van deze MCU staat: de eerste opslag stuurt alles
+        self.device.reset()                                     # nieuwe sessie: eerst RESET, dan alles opnieuw
+        self.mark_dirty(RESET_WAIT)
+
+    def disconnect(self, text):
+        if self.link:
+            self.link.close()
+            self.link = None
+        dpg.set_item_label(self.connect_btn, "Verbind")
+        self.set_status("o niet verbonden", ERR_RED)
+        self.cellvals.clear()
+        self.act, self.cpu, self.blocksize = None, None, 0
+        self.last_midi, self._last_seq, self.learn, self._meta_sent = None, None, None, None
+        self.pong = None
+        dpg.configure_item(self.tick_input, enabled=True)
+        self.sync_state, self.dump, self.save_at, self.save_inflight = None, None, None, False
+        dpg.configure_item("sync_modal", show=False)
+        self.set_msg(text)
+
+    # ---- programma sturen en terugkoppeling ----------------------------------------------------
+    def mark_dirty(self, delay=0.05):
+        self.dirty = True
+        self.push_at = time.time() + delay
+
+    @property
+    def is_daisy(self):
+        return bool(self.pong and self.pong["version"] >= 7)
+
+    def clock_hz(self):
+        """De klok waarin cells_div telt: de tick van de Nano, bij de Daisy 1000 (milliseconden)."""
+        return self.pong["tick_hz"] if self.is_daisy else self.tick_hz
+
+    def mcu_name(self):
+        return "Daisy" if self.is_daisy else "Nano"
+
+    def cells_div(self):
+        """Ticks (Daisy: ms) tussen twee CELLS-berichten, zo dat elke getalbox ongeveer update_hz keer per seconde ververst wordt."""
+        chunks = max(1, -(-(self.compiled.watch_n if self.compiled else 0) // proto.CELLS_CHUNK))
+        return max(1, min(65535, round(self.clock_hz() / (self.update_hz * chunks))))
+
+    def adopt_nano_settings(self, watch):
+        """Graph uit de Nano geladen: dan horen ook zijn tick-snelheid en vernieuwsnelheid in de werkbalk."""
+        if not self.pong:
+            return
+        lim = SPEC["limits"]
+        if not self.is_daisy:
+            self.tick_hz = max(lim["tick_hz_min"], min(lim["tick_hz_max"], int(self.pong["tick_hz"])))
+        chunks = max(1, -(-watch // proto.CELLS_CHUNK))
+        div = max(1, int(self.pong.get("cells_div", 1)))
+        self.update_hz = max(1, min(100, round(self.clock_hz() / (div * chunks))))
+        dpg.set_value(self.tick_input, self.tick_hz)
+        dpg.set_value(self.update_input, self.update_hz)
+        self._settings_sent = (self.tick_hz, div)
+
+    def on_settings(self, *_):
+        lim = SPEC["limits"]
+        try:
+            self.tick_hz = max(lim["tick_hz_min"], min(lim["tick_hz_max"], int(dpg.get_value(self.tick_input))))
+            self.update_hz = max(1, min(100, int(dpg.get_value(self.update_input))))
+        except (TypeError, ValueError):
+            return
+        self.send_settings()
+        self.schedule_save()
+
+    def send_settings(self, force=False):
+        if not self.link or self.pong is None:
+            return
+        cur = (self.clock_hz(), self.cells_div())
+        if force or cur != self._settings_sent:
+            try:
+                self.link.send_frames([proto.msg_settings(*cur)])
+            except Exception as e:
+                return self.disconnect(f"versturen mislukt: {e}")
+            self._settings_sent = cur
+
+    def push_program(self):
+        if self.sync_state:
+            return self.mark_dirty(0.3)                        # eerst afmaken welke graph we houden
+        self.dirty = False
+        if self.link and self.pong is None:                     # eerst weten wat de firmware kan
+            if self.ping_tries >= PING_TRIES:
+                return self.set_msg("geen antwoord van de MCU: staat de firmware erop en klopt de baudrate?")
+            self.ping_tries += 1
+            self.link.ping()
+            return self.mark_dirty(0.5)
+        try:
+            c = self.device.compile(self.cv.root, dry=self.link is None)
+        except GraphError as e:
+            if e.uid in self.cv.root.nodes:
+                self.err_until[e.uid] = float("inf")                # rood tot de fout weg is
+            inner = getattr(e, "inner_uid", None)
+            if inner is not None:
+                self.err_until[inner] = float("inf")                # (de box in het subpatch zelf, als je daar kijkt)
+            return self.set_msg(f"graph niet gestuurd: {e}")    # de MCU draait gewoon het vorige programma door
+        self.compiled = c
+        self.err_until = {u: v for u, v in self.err_until.items() if v != float("inf")}
+        self.cell_uid = c.uid_of_cell()
+        self.cv.delays = c.delays
+        if self.link:
+            fresh = self.device._need_reset                    # na een RESET de instellingen opnieuw sturen
+            try:
+                self.link.send_frames(self.device.frames(c))
+            except Exception as e:
+                self.device.reset()
+                return self.disconnect(f"versturen mislukt: {e}")
+            self.send_settings(force=fresh)
+            self.schedule_save()
+            self.set_msg(f"{len(c.order)} nodes gestuurd ({len(c.program)} bytes)"
+                         + (f", {len(c.delays)} draad(en) met een tick vertraging" if c.delays else ""))
+
+    # ---- keuze bij verbinden, graph uit de Nano halen ----------------------------------------
+    def ask_sync(self):
+        n = self.pong["prog_len"]
+        dpg.set_value(self.sync_text, f"Op de {self.mcu_name()} draait al een graph ({n} bytes programma), en in de editor staat ook een patch.\n\n"
+                      f"Wil je de graph uit de {self.mcu_name()} laden (jouw huidige patch in de editor wordt dan vervangen), "
+                      f"of de patch uit de editor naar de {self.mcu_name()} uploaden (de graph daar wordt dan vervangen)?")
+        dpg.configure_item("sync_modal", show=True)
+        self.sync_state = "ask"
+
+    def choose_upload(self, *_):
+        dpg.configure_item("sync_modal", show=False)
+        self.sync_state = None
+        self.device.reset()
+        self.mark_dirty(0.0)
+
+    def choose_load(self, *_):
+        dpg.configure_item("sync_modal", show=False)
+        self.request_dump()
+
+    def request_dump(self):
+        if not self.link:
+            return
+        self.sync_state = "dump"
+        dv = self.device
+        self.dump = {"plen": 0, "watch": 0, "prog": bytearray(dv.prog_bytes), "cells": [0] * dv.cells, "meta": bytearray(dv.meta_bytes)}
+        self.dump_deadline = time.time() + DUMP_TIMEOUT
+        self.link.send_frames([proto.msg_dump()])
+        self.set_msg(f"graph uit de {self.mcu_name()} ophalen...")
+
+    def on_dump(self, kind, data):
+        d = self.dump
+        if d is None or self.sync_state != "dump":
+            return
+        if kind == proto.DUMP_HEAD:
+            d["plen"], d["watch"] = data
+        elif kind == proto.DUMP_PROG:
+            d["prog"][data[0]:data[0] + len(data[1])] = data[1]
+        elif kind == proto.DUMP_CELLS:
+            d["cells"][data[0]:data[0] + len(data[1])] = data[1]
+        elif kind == proto.DUMP_META:
+            d["meta"][data[0]:data[0] + len(data[1])] = data[1]
+        elif kind == proto.DUMP_END:
+            self.sync_state = None
+            prog, how = bytes(d["prog"][:d["plen"]]), ""
+            try:
+                g = self.device.adopt(d["plen"], d["watch"], prog, d["cells"], bytes(d["meta"]))
+                rec = unpack_patch(bytes(d["meta"]))            # de complete patch (subpatches, namen), als de editor hem bewaard heeft
+                self._recalled_file = None
+                if rec is not None:
+                    try:
+                        g = self.device.recall(rec, prog, d["cells"])
+                        self._recalled_file = rec.get("file")
+                        how = " (complete patch" + (f" '{rec['file']}'" if rec.get("file") else "") + ")"
+                    except GraphError as e:
+                        how = f" (plat: {e})"
+                c = self.device.compile(g, dry=True)
+            except GraphError as e:
+                self.device.reset()
+                return self.set_msg(f"graph uit de {self.mcu_name()} laden mislukt: {e}")
+            self.cv.set_graph(g)
+            self.cellvals.clear()
+            self.adopt_nano_settings(d["watch"])
+            self._saved_snapshot = self._snapshot()
+            self.compiled, self.cell_uid, self.cv.delays = c, c.uid_of_cell(), c.delays
+            self._meta_sent = bytes(d["meta"])                  # wat er nu werkelijk in de meta van de MCU staat
+            self.dump = None
+            self.set_msg(f"graph uit de {self.mcu_name()} geladen: {len(g.nodes)} boxes{how}")
+            if c.program != prog:                               # niet precies terug te bouwen: laat de PC het verschil sturen
+                self.mark_dirty(0.2)
+
+    # ---- bewaren in de EEPROM --------------------------------------------------------------
+    def meta_bytes(self):
+        """Wat de editor in de meta-ruimte van de MCU zet: posities (per uitgangscel), de mc-tabel en, als er ruimte is
+        (Daisy), de complete patch met subpatches, namen en MIDI-learn (zie compiler.pack_patch)."""
+        meta = bytearray(self.device.meta_bytes)
+        if self.compiled:
+            root, o = self.cv.root, self.device.out_cells
+            poff = patch_offset(len(meta))
+            for uid, cell in self.compiled.out_cell.items():
+                if uid in root.nodes and 2 * cell + 1 < 2 * o:
+                    x, y = root.nodes[uid]["pos"]
+                    meta[2 * cell], meta[2 * cell + 1] = max(1, min(255, round(x / 16))), max(1, min(255, round(y / 16)))   # nooit 0: (0, 0) betekent 'geen box'
+            flat_root = flatten(root)[0] is root                # met subpatches klopt de mc-tabel niet met de platte graph
+            if flat_root and all(u in self.compiled.chan or TYPES[n["type"]]["kind"] == "virtual" for u, n in root.nodes.items()):
+                table = build_mc_table(root, self.compiled, (poff or len(meta)) - 2 * o)
+                if table is None:
+                    if not self._mc_warned:
+                        self._mc_warned = True
+                        self.set_msg(f"mc-boxen te groot om terug te laden uit de {self.mcu_name()} (ze werken wel); laden geeft gewone boxes")
+                else:
+                    self._mc_warned = False
+                    meta[2 * o:2 * o + len(table)] = table
+            if poff is not None:
+                pk = self.packed_patch()
+                if len(pk) <= len(meta) - poff:
+                    meta[poff:poff + len(pk)] = pk
+                    self._patch_warned = False
+                elif not self._patch_warned:
+                    self._patch_warned = True
+                    self.set_msg(f"patch te groot om compleet in de {self.mcu_name()} te bewaren ({len(pk)} bytes); "
+                                 f"laden uit de {self.mcu_name()} geeft dan een platte graph")
+        return bytes(meta)
+
+    def packed_patch(self):
+        """De patch ingepakt voor de meta-ruimte; onthouden zolang patch en celindeling niet veranderen."""
+        key = (self._snapshot(), id(self.compiled), tuple(sorted(self.device._s.bufs.items())))
+        if key != self._pk_key:
+            name = os.path.basename(self.cur_path) if self.cur_path else self._recalled_file
+            self._pk = pack_patch(self.cv.root, self.compiled, self.device._s.bufs, {"file": name} if name else None)
+            self._pk_key = key
+        return self._pk
+
+    def set_autosave(self, on):
+        self.autosave = on
+        if not on:
+            self.save_at = None                                # een al geplande opslag vervalt
+
+    def schedule_save(self):
+        if self.autosave and self.link:
+            self.save_at = time.time() + SAVE_DELAY
+
+    def maybe_save(self):
+        now = time.time()
+        if not self.link or self.pong is None or self.sync_state or self.dirty or self.compiled is None:
+            return
+        if now - self._meta_check > 0.3:                      # boxes verplaatst? dan ook de posities bewaren
+            self._meta_check = now
+            if self.autosave and self.save_at is None and self.meta_bytes() != self._meta_sent:
+                self.schedule_save()
+        if self.save_at is not None and now >= self.save_at:
+            self.save_now()
+
+    def save_now(self, *_):
+        self.save_at = None
+        if not self.link or self.pong is None or self.dirty or self.compiled is None:
+            return self.set_msg("nog niet verbonden of nog niet gestuurd: niets te bewaren")
+        meta, old, C = self.meta_bytes(), self._meta_sent, proto.META_CHUNK
+        if old is not None and len(old) != len(meta):
+            old = None
+        # alleen de stukken die veranderd zijn (de meta van de Daisy is 16 kB); weet de editor niet wat er staat, dan alles
+        frames = [proto.msg_meta_write(o, meta[o:o + C]) for o in range(0, len(meta), C) if old is None or old[o:o + C] != meta[o:o + C]]
+        frames.append(proto.msg_save())
+        try:
+            self.link.send_frames(frames)
+        except Exception as e:
+            return self.disconnect(f"versturen mislukt: {e}")
+        self._meta_sent = meta
+        self.save_inflight = True
+
+    def flush_save(self, timeout=None):
+        """Voor het sluiten: een lopende of geplande EEPROM-opslag afmaken. De poort sluiten kan de Nano resetten,
+        en een onderbroken opslag laat geen bruikbare graph achter."""
+        if self.link and self.save_at is not None and not self.dirty:
+            self.save_now()
+        if timeout is None:                                    # de EEPROM wordt byte voor byte per tick geschreven
+            timeout = 3.0 + 900.0 / max(1, self.tick_hz)
+        end = time.time() + timeout
+        while self.link and self.save_inflight and time.time() < end:
+            self.poll_events()
+            time.sleep(0.02)
+
+    def resync(self):
+        """Begin opnieuw: nieuwe sessie (RESET) en alles opnieuw sturen. Hoogstens een keer per seconde."""
+        now = time.time()
+        if now - self._last_resync < 1.0:
+            return
+        self._last_resync = now
+        self.device.reset()
+        self._meta_sent = None                                 # na een fout of herstart van de MCU: bij de volgende opslag alles sturen
+        self.mark_dirty(0.1)
+
+    def poll_events(self):
+        if self.sync_state == "dump" and time.time() > self.dump_deadline:
+            self.sync_state, self.dump = None, None
+            self.set_msg(f"de {self.mcu_name()} antwoordde niet op het ophalen van de graph")
+        while self.link:
+            try:
+                ev = self.link.events.get_nowait()
+            except queue.Empty:
+                break
+            kind = ev[0]
+            if kind == "cells" and not self.dirty:
+                for k, v in enumerate(ev[2]):
+                    self.cellvals[ev[1] + k] = v
+            elif kind == "pong":
+                if self.pong is not None:
+                    continue                                    # een dubbele PONG van een herhaalde ping
+                known = (SPEC["protocol_version"], SPEC["daisy"]["protocol_version"])
+                if ev[1]["version"] not in known:
+                    self.set_msg(f"firmware spreekt protocol {ev[1]['version']}, deze editor {' of '.join(map(str, known))}")
+                    self.ping_tries = PING_TRIES
+                else:
+                    self.pong = ev[1]
+                    self.device.configure(self.pong)            # limieten en ondersteunde nodes, en nieuwe sessie
+                    canvas_mod.MAX_NODES = self.device.out_cells
+                    if self.is_daisy:
+                        self.tick_hz = self.pong["tick_hz"]       # geen tick: de graph draait op de samplerate
+                    dpg.configure_item(self.tick_input, enabled=not self.is_daisy)
+                    self.set_status(f"* {self.mcu_name()} verbonden", OK_GREEN)
+                    nano, mine = self.pong["prog_len"] > 0, len(self.cv.root.nodes) > 0
+                    if nano and mine:
+                        self.ask_sync()
+                    elif nano:
+                        self.request_dump()
+                    else:
+                        self.mark_dirty(0.0)
+            elif kind == "dump":
+                self.on_dump(ev[1], ev[2])
+            elif kind == "saved":
+                self.save_inflight = False
+                self.set_msg("graph bewaard in het geheugen van de Daisy" if self.is_daisy else "graph bewaard in de EEPROM van de Nano")
+            elif kind == "learned":
+                self.on_learned(ev[1], ev[2], ev[3])
+            elif kind == "error":
+                name, detail = ev[1], ev[2]
+                uid = self.compiled.offsets.get(detail) if self.compiled and name in ("BAD_OP", "BAD_IMM") else None
+                if uid is not None:
+                    top = self.compiled.owner.get(uid, uid)             # een box in een subpatch: ook de patcher-box rood
+                    self.err_until[top] = self.err_until[uid] = time.time() + ERR_SHOW_S
+                    uid = top
+                self.set_msg(f"MCU-fout {name} ({detail})"
+                             + (f" bij '{self.cv.text_of(uid)}'" if uid in self.cv.graph.nodes else ""))
+                self.resync()
+            elif kind == "stats":
+                s = ev[1]
+                self.show_stats(s)
+                if self.compiled and not self.dirty and s["prog_len"] != len(self.compiled.program):
+                    self.resync()                               # de MCU heeft een ander programma: herstart of verloren frame
+            elif kind == "activity":
+                a, now = ev[1], time.time()
+                self.act = {"in": [v / 255 for v in a["in"]], "out": [v / 255 for v in a["out"]], "t": now}
+                for k in ("in", "out"):
+                    if a["midi_" + k]:
+                        self.midi_t[k] = now
+                if "last" in a and a["last"][0] >= 0x80 and a["last_seq"] != self._last_seq:
+                    fresh = self._last_seq is not None              # het eerste bericht na verbinden kan al oud zijn
+                    self._last_seq = a["last_seq"]
+                    self.last_midi = (a["last"], now if fresh else now - 10.0)
+            elif kind == "closed":
+                self.disconnect(f"verbinding verbroken: {ev[1]}")
+
+    def set_msg(self, text, error=None):
+        """Melding onder de werkbalk; meldingen over een fout blijven rood staan tot er iets nieuws te melden is."""
+        self.note = text
+        self.note_err = any(w in text.lower() for w in ERROR_WORDS) if error is None else error
+
+    def show_stats(self, s):
+        """Statusregel: verbonden, programmagrootte en hoe vol de MCU zit (Nano: tijd per tick t.o.v. de ticklengte)."""
+        parts = [f"* {self.mcu_name()}", f"{s['prog_len']} B"]
+        color = OK_GREEN
+        if self.is_daisy:
+            self.blocksize = s.get("blocksize", 0)
+            sr = self.pong["sample_rate"] if self.pong else 48000
+            self.cpu = round(100 * s["max_load_us"] * sr / (self.blocksize * 1e6)) if s["max_load_us"] and self.blocksize else None
+            if self.cpu is not None:
+                parts.append(f"{s['max_load_us']} us/blok")
+                if self.cpu >= LOAD_WARN:
+                    color = ERR_RED
+        else:
+            load = round(s["max_load_us"] * self.tick_hz / 10000)
+            self.cpu = load
+            parts.append(f"belasting {load}%")
+            if load >= LOAD_WARN:
+                color = ERR_RED
+        if s["overruns"]:
+            parts.append(f"{s['overruns']} overruns")
+            color = ERR_RED
+        self.set_status(" | ".join(parts), color)
+
+    def set_status(self, text, color):
+        dpg.set_value(self.status, text)
+        dpg.configure_item(self.status, color=color)
+
+    # ---- ongedaan maken, uitlijnen, beeld --------------------------------------------------------
+    def do_encapsulate(self):
+        self.cv.encapsulate()
+
+    def do_leave(self):
+        if self.cv.leave():
+            self.after_view_change()
+
+    def after_view_change(self):
+        dpg.set_value(self.crumb, self.cv.breadcrumb() if self.cv.path else "")
+        self.fit_view()
+
+    def do_copy(self):
+        """Ctrl+C: de selectie als JSON op het systeemklembord, zodat je hem ook in een andere geopende editor kunt plakken."""
+        if self.cv.copy_selection():
+            try:
+                dpg.set_clipboard_text(self.cv.clipboard_json)
+            except Exception:                                   # noqa: BLE001  geen systeemklembord beschikbaar: het interne klembord blijft werken
+                pass
+
+    def do_paste(self, pos):
+        """Ctrl+V: JSON van het systeemklembord (ook uit een andere editor); anders het interne klembord."""
+        try:
+            text = dpg.get_clipboard_text()
+        except Exception:                                       # noqa: BLE001
+            text = ""
+        if text and self.cv.paste_json(text, pos):
+            if canvas_mod.is_patch_json(text):                   # de inhoud van een patchbestand: zeg wat er gebeurd is
+                self.set_msg(f"patch geplakt als {len(self.cv.sel)} boxes in deze weergave (Ctrl+Z maakt het ongedaan)")
+        else:
+            self.cv.paste(pos)
+
+    def do_undo(self):
+        self.cv.undo()
+
+    def do_redo(self):
+        self.cv.redo()
+
+    def on_align(self, sender, label):
+        mode = ALIGN_LABELS.get(label)
+        if mode:
+            self.cv.align(mode)
+        dpg.set_value(self.align_combo, ALIGN_TITLE)
+
+    def fit_view(self):
+        """Zoom en scroll zo dat alle boxes in beeld zijn."""
+        b = self.cv.bounds()
+        if b is None:
+            return self.set_msg("er zijn geen boxes om in beeld te brengen", False)
+        aw, ah = self._area_size()
+        m = 30
+        w, h = max(1.0, b[2] - b[0]), max(1.0, b[3] - b[1])
+        self.zoom = max(ZOOM_MIN, min(1.5, (aw - 2 * m) / w, (ah - 2 * m) / h))
+        self.pending_scroll = (max(0.0, (b[0] - m / self.zoom) * self.zoom), max(0.0, (b[1] - m / self.zoom) * self.zoom))
+
+    # ---- hulp: uitleg bij een box en het hulpvenster ----------------------------------------------------
+    def tip_lines(self, hit):
+        """Regels uitleg bij wat onder de muis ligt: ('box'|'slider'|'inlet'|'outlet', uid, slot) -> [str]."""
+        kind, uid, slot = hit
+        n = self.cv.graph.nodes.get(uid)
+        if n is None:
+            return []
+        spec = TYPES[n["type"]]
+        if kind == "inlet":
+            if spec.get("hidden_inputs") or slot >= len(spec["inputs"]):
+                return [f"ingang {slot + 1} van {display_name(spec)}"]
+            i = spec["inputs"][slot]
+            n_in = len(spec["inputs"])
+            lines = [f"ingang {slot + 1}/{n_in}: {i['name']}" + (f" - {i['doc']}" if i.get("doc") else "")]
+            src = [l for l in self.cv.graph.links if l[1] == uid and l[2] == slot]
+            if src:
+                lines.append(f"komt van: {self.cv.text_of(src[0][0])}")
+            else:
+                lines.append(("niet verbonden; waarde uit het argument of standaard " if i["arg"] else "niet verbonden; standaard ") + f"{i['default']:g}")
+            if i["arg"]:
+                lines.append("ook in te vullen als argument in de box (een draad gaat voor)")
+            return lines
+        if kind == "outlet":
+            head = f"uitgang {slot + 1}" if self.cv.n_outlets(uid) > 1 else "uitgang"
+            if spec.get("role") == "split" or (spec.get("mc") or {}).get("role") == "split":
+                sizes = [int(a) for a in n["args"]]
+                head += f": {sizes[slot]} kanaal/kanalen" if slot < len(sizes) else ": de overige kanalen"
+                return [head]
+            if spec["outs"] and slot < len(spec["outs"]):          # node met meerdere uitgangen (midi.in): elke uitgang eigen uitleg
+                o = spec["outs"][slot]
+                lines = [f"{head}: {o['name']} - {o['doc']}"]
+            else:
+                lines = [head + (f": {spec['out']}" if spec.get("out") else "")]
+            cells = self.compiled.chan.get(self.cv.fid(uid)) if self.compiled else None
+            cell = (cells[slot] if spec["outs"] and slot < len(cells) else cells[0]) if cells else None
+            v = self.cellvals.get(cell) if cell is not None else None
+            if v is not None and not spec.get("viewer"):
+                lines.append(f"nu: {proto.FMT.from_raw(v):.4g}")
+            return lines
+        lines = [" ".join([display_name(spec)] + arg_names(spec)), spec["doc"]]
+        ins = [i["name"] + (f"={i['default']:g}" if i["arg"] else "") for i in spec["inputs"]]
+        if ins and not spec.get("hidden_inputs"):
+            lines.append("ingangen: " + ", ".join(ins))
+        if spec.get("imm"):
+            lines.append(f"vast nummer: {spec['imm']['name']}")
+        if spec["outs"]:
+            lines.append("uitgangen: " + ", ".join(o["name"] for o in spec["outs"]))
+        label = self.cv.midi_label(uid) if spec["name"].startswith("midi.") else ""
+        if label:
+            lr = n.get("learn") if self.cv.is_learned(uid) else None
+            lines.append(f"MIDI: {label[3:]}" + (" (via MIDI-learn)" if lr else "")
+                         + ("" if spec["name"] not in self.LEARN_NODES else "; L = MIDI-learn"))
+        if self.pong and spec["id"] not in self.pong["supported"] and spec["kind"] in ("op", "mc", "delay"):
+            lines.append(f"! niet beschikbaar op de {self.mcu_name()}")
+        return lines
+
+    def update_tip(self):
+        """Onthoudt waar de muis stil boven ligt; na TIP_DELAY seconden verschijnt de uitleg."""
+        cv, now = self.cv, time.time()
+        mx, my, hovered = getattr(self, "_mouse", (0, 0, False))
+        hit = None
+        if hovered and cv.drag is None and cv.edit is None and not self.sugg:
+            hit = cv.hit(mx, my)
+            if hit and hit[0] == "link":
+                hit = None
+        key = tuple(hit) if hit else None
+        if key != self._tip_key:                                # ander ding onder de muis: de wachttijd begint opnieuw
+            self._tip_key, self._tip_since = key, now
+        self._tip = self.tip_lines(hit) if hit and now - self._tip_since >= TIP_DELAY else None
+
+    def build_help(self):
+        with dpg.window(tag="help_win", label="Hulp", show=False, width=700, height=540, pos=[140, 70]):
+            dpg.add_text("Bediening", color=OK_GREEN)
+            for k, v in HELP_KEYS:
+                dpg.add_text(f"{k}:  {v}", wrap=660)
+            dpg.add_separator()
+            dpg.add_text("Nodes (typ in een box de naam met argumenten)", color=OK_GREEN)
+            self.help_filter = dpg.add_input_text(hint="zoek een node of woord...", width=300, callback=self.fill_help_list)
+            with dpg.child_window(tag="help_list", border=True, height=-1):
+                pass
+        self.fill_help_list()
+
+    def help_entries(self, query=""):
+        q = (query or "").strip().lower()
+        out = []
+        for spec in SPEC["nodes"]:
+            head = " ".join([display_name(spec)] + arg_names(spec))
+            hay = " ".join([spec["name"], *spec["aliases"], spec["doc"]]).lower()
+            if q and q not in hay:
+                continue
+            off = bool(self.pong and spec["id"] not in self.pong["supported"] and spec["kind"] in ("op", "mc", "delay"))
+            out.append((head, spec["doc"] + (f"  [niet op de {self.mcu_name()}]" if off else ""), off))
+        return out
+
+    def fill_help_list(self, *_):
+        dpg.delete_item("help_list", children_only=True)
+        for head, doc, off in self.help_entries(dpg.get_value(self.help_filter)):
+            dpg.add_text(head, parent="help_list", color=GRAY if off else WARN_AMBER)
+            dpg.add_text("     " + doc, parent="help_list", wrap=640, color=GRAY if off else WHITE)
+
+    def toggle_help(self):
+        self.help_open = not self.help_open
+        dpg.configure_item("help_win", show=self.help_open)
+        if self.help_open:
+            self.fill_help_list()
+
+    # ---- MIDI-learn (Daisy) -------------------------------------------------------------------
+    LEARN_NODES = {"midi.cc": "cc", "midi.ccout": "cc", "midi.pitch": "ch", "midi.vel": "ch", "midi.gate": "ch",
+                   "midi.bend": "ch", "midi.noteout": "ch", "midi.nrpn": "nrpn", "midi.nrpnout": "nrpn"}
+    LEARN_KINDS = ("controller (CC)", "noot", "pitch bend", "NRPN")   # soort uit LEARNED, leesbaar
+
+    def start_learn(self):
+        """L op een geselecteerde midi-box: het volgende MIDI-bericht (controller, noot of bend) vult zijn kanaal (en cc) in.
+        Loopt er al een MIDI-learn, dan stopt L hem (net als Esc)."""
+        if self.learn:
+            return self.stop_learn("MIDI-learn gestopt")
+        sel = [u for u in self.cv.sel if u in self.cv.graph.nodes]
+        if len(sel) != 1 or TYPES[self.cv.graph.nodes[sel[0]]["type"]]["name"] not in self.LEARN_NODES:
+            return self.set_msg("MIDI-learn: selecteer eerst een midi-box (midi.cc, midi.pitch, midi.gate, ...) en druk op L")
+        if not self.link or not self.is_daisy:
+            return self.set_msg("MIDI-learn werkt alleen met een verbonden Daisy")
+        nrpn = self.LEARN_NODES[TYPES[self.cv.graph.nodes[sel[0]]["type"]]["name"]] == "nrpn"
+        try:
+            self.link.learn(True, nrpn=nrpn)
+        except Exception as e:
+            return self.disconnect(f"versturen mislukt: {e}")
+        self.learn = {"path": tuple(self.cv.path), "uid": sel[0], "t": time.time()}
+        self.set_msg(f"MIDI-learn: '{self.cv.text_of(sel[0])}' {self.learn_wait_text(sel[0])} (L of Esc stopt)", False)
+
+    def stop_learn(self, text=None):
+        """MIDI-learn afbreken (ook op de MCU)."""
+        if self.learn and self.link:
+            try:
+                self.link.learn(False)
+            except Exception:                                       # noqa: BLE001  de verbinding is weg; disconnect volgt via 'closed'
+                pass
+        self.learn = None
+        if text:
+            self.set_msg(text, False)
+
+    def learning_here(self, uid):
+        """Wacht deze box (in het subpatch dat je nu ziet) op MIDI-learn?"""
+        return bool(self.learn and self.learn["uid"] == uid and self.learn["path"] == tuple(self.cv.path))
+
+    def learn_wait_text(self, uid):
+        mode = self.LEARN_NODES.get(self.cv.kind_of(uid)["name"])
+        return {"cc": "wacht op een regelaar (CC)...", "nrpn": "wacht op een NRPN (CC 99/98 + 6)..."}.get(
+            mode, "wacht op een noot, regelaar of pitch bend...")
+
+    def update_learn_text(self, now):
+        """Tekst in de werkbalk zolang MIDI-learn loopt (knippert), anders leeg."""
+        if not self.learn:
+            dpg.set_value(self.learn_text, "")
+            return
+        on = int((now - self.learn["t"]) * 3) % 2 == 0
+        where = "" if self.learn["path"] == tuple(self.cv.path) else " (ander subpatch)"
+        dpg.set_value(self.learn_text, f"{'[*]' if on else '[ ]'} MIDI-learn loopt{where} (L/Esc stopt)")
+
+    def on_learned(self, kind, ch, num):
+        lr, self.learn = self.learn, None
+        if lr is None:
+            return
+        cv, here = self.cv, list(self.cv.path)
+        try:                                                    # de box kan in een ander subpatch zitten dan wat je nu ziet
+            cv.path = list(lr["path"])
+            uid = lr["uid"]
+            if uid not in cv.graph.nodes:
+                return self.set_msg("MIDI-learn: de box bestaat niet meer")
+            node = cv.graph.nodes[uid]
+            name = TYPES[node["type"]]["name"]
+            mode = self.LEARN_NODES.get(name)
+            args = list(node["args"])
+            if mode in ("cc", "nrpn"):
+                want = 0 if mode == "cc" else 3
+                if kind != want:                                # verkeerde soort (bijv. een noot voor een cc-box): blijf wachten
+                    self.learn = lr
+                    try:
+                        self.link.learn(True, nrpn=mode == "nrpn")
+                    except Exception as e:                      # noqa: BLE001
+                        self.learn = None
+                        return self.disconnect(f"versturen mislukt: {e}")
+                    return self.set_msg(f"MIDI-learn: dat was een {self.LEARN_KINDS[min(kind, 3)]}, geen {self.LEARN_KINDS[want]}; "
+                                        f"beweeg een {'regelaar (CC)' if mode == 'cc' else 'NRPN-regelaar'} voor deze box", False)
+                args = [ch, num] + (args[2:] if mode == "nrpn" else [])   # nrpn: 'bits' blijft staan
+            elif mode == "ch":
+                args = [ch] + args[1:]
+            else:
+                return
+            what = ("cc", "note", "bend", "nrpn")[min(kind, 3)]
+            cv.set_args(uid, args, learn={"kind": what, "ch": ch, "num": num})
+            self.set_msg(f"MIDI-learn: '{cv.text_of(uid)}' {cv.midi_label(uid)}", False)
+        finally:
+            if cv.path != here:
+                try:
+                    cv.path = here
+                    cv.graph                                    # bestaat het subpatch nog?
+                except KeyError:
+                    cv.path = []
+
+    # ---- hoofdlus ---------------------------------------------------------------------------------
+    def frame(self):
+        if self.auto_connect_at is not None and time.time() >= self.auto_connect_at:
+            self.auto_connect_at = None
+            if not self.link:
+                label = dpg.get_value(self.port_combo)
+                self.connect_to(self._port_map.get(label, label))
+        dropped = dropfiles.take()
+        if dropped:
+            self.open_dropped(dropped)
+        self.handle_input()
+        self.process_canvas_events()
+        self.sync_edit_widget()
+        self.update_suggestions()
+        self.poll_events()
+        self.maybe_save()
+        if self.dirty and time.time() >= self.push_at:
+            self.push_program()
+        self.draw()
+
+    def run(self):
+        self.build()
+        dpg.create_viewport(title=VIEWPORT_TITLE, width=1280, height=760)
+        dpg.setup_dearpygui()
+        dpg.show_viewport()
+        dpg.render_dearpygui_frame()                                # het venster moet bestaan voordat we het slepen aanzetten
+        dropfiles.install(VIEWPORT_TITLE)
+        dpg.set_primary_window("main", True)
+        self.auto_select_port()                                    # precies een poort: die kiezen en verbinden
+        while dpg.is_dearpygui_running():
+            self.frame()
+            dpg.render_dearpygui_frame()
+        self.flush_save()                    # bewaren afmaken; verder sturen we bij het sluiten niets: de graph blijft draaien
+        if self.link:
+            self.link.close()
+        dpg.destroy_context()
+
+
+if __name__ == "__main__":
+    Editor().run()

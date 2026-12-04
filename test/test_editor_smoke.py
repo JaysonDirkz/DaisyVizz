@@ -1,0 +1,891 @@
+"""Smoketest voor editor.py met een nep-dearpygui. Draaien: python3 -I test/test_editor_smoke.py
+
+Dit test de glue (toetsen/muis pollen, tekstveld tonen, events naar de MCU, tekenen) en vangt
+typefouten op. Het controleert NIET of de echte Dear PyGui-aanroepen zich zo gedragen.
+"""
+import queue
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "pc"))
+
+
+class Item(str):
+    """Een item-id die ook als context manager (with dpg.window(...)) werkt."""
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+
+class FakeDPG(types.ModuleType):
+    mvKey_N, mvKey_C, mvKey_V, mvKey_Delete, mvKey_Escape = 78, 67, 86, 261, 256
+    mvKey_Up, mvKey_Down, mvKey_Tab = 265, 264, 258
+    mvKey_Z, mvKey_Y, mvKey_A, mvKey_F, mvKey_F1, mvKey_Left, mvKey_Right = 90, 89, 65, 70, 290, 263, 262
+    mvKey_LAlt, mvKey_RAlt = 342, 346
+    mvKey_LControl, mvKey_RControl, mvKey_LShift, mvKey_RShift = 341, 345, 340, 344
+    mvMouseButton_Left = 0
+
+    def __init__(self):
+        super().__init__("dearpygui.dearpygui")
+        self.values, self.callbacks, self.draws, self.config, self.focused = {}, {}, [], {}, []
+        self.down, self.pos, self.pressed, self.keys_down = False, [0, 0], set(), set()
+        self.hovered, self.active, self._n = True, set(), 0
+        self.scroll = [0, 0]
+
+    def set_clipboard_text(self, t): self.clip = t
+    def get_clipboard_text(self): return getattr(self, "clip", "")
+    def is_mouse_button_down(self, b): return self.down
+    def is_key_pressed(self, k): return k in self.pressed
+    def is_key_down(self, k): return k in self.keys_down
+    def is_item_hovered(self, i): return False if i == "edit_input" else self.hovered
+    def is_item_active(self, i): return i in self.active
+    def get_drawing_mouse_pos(self): return list(self.pos)
+    def get_value(self, t): return self.values.get(t, "")
+    def set_value(self, t, v): self.values[t] = v
+    def configure_item(self, t, **kw): self.config.setdefault(t, {}).update(kw)
+    def get_item_rect_size(self, i): return [1000, 600]
+    def get_item_rect_min(self, i): return [0, 0]
+    def get_mouse_pos(self, local=True): return list(self.pos)
+    def set_x_scroll(self, i, v): self.scroll[0] = v
+    def set_y_scroll(self, i, v): self.scroll[1] = v
+    def focus_item(self, t): self.focused.append(t)
+
+    def delete_item(self, item, children_only=False, **kw):
+        if item == "canvas" and children_only:
+            self.draws.clear()
+        elif item == "edit_input":
+            self.config.setdefault(item, {})["show"] = False
+
+    def add_input_text(self, **kw):
+        tag = Item(kw.get("tag") or f"input{self._n}")
+        self._n += 1
+        if "callback" in kw:
+            self.callbacks[tag] = kw["callback"]
+        if "default_value" in kw:
+            self.values[tag] = kw["default_value"]
+        self.config.setdefault(tag, {}).update(kw)
+        return tag
+
+    def __getattr__(self, name):
+        if name.startswith("mv") or name.startswith("__"):
+            raise AttributeError(name)
+        if name.startswith("draw_"):
+            def draw(*a, **kw):
+                self.draws.append((name, a, kw))
+            return draw
+
+        def generic(*a, **kw):
+            self._n += 1
+            return Item(kw.get("tag") or f"item{self._n}")
+        return generic
+
+
+fake = FakeDPG()
+pkg = types.ModuleType("dearpygui")
+pkg.dearpygui = fake
+sys.modules["dearpygui"], sys.modules["dearpygui.dearpygui"] = pkg, fake
+
+import editor  # noqa: E402
+import protocol as proto  # noqa: E402
+from compiler import to_raw  # noqa: E402
+
+CLOCK = [1000.0]
+editor.time = types.SimpleNamespace(time=lambda: CLOCK[0], sleep=lambda t: CLOCK.__setitem__(0, CLOCK[0] + t))
+CTRL, KEY_N, KEY_DEL, KEY_ESC = {341}, 78, 261, 256
+
+
+class FakeLink:
+    def __init__(self):
+        self.batches, self.pings, self.events = [], 0, queue.Queue()
+
+    def send_frames(self, frames): self.batches.append(list(frames))
+    def ping(self): self.pings += 1
+    def learn(self, on=True, nrpn=False): self.batches.append([proto.msg_learn(on, nrpn)])
+    def close(self): pass
+
+
+_L = proto.SPEC["limits"]
+PONG = {"version": proto.SPEC["protocol_version"], "prog_len": 0, "cells": _L["cells"], "out_cells": _L["out_cells"], "prog_bytes": _L["prog_bytes"], "ntypes": len(proto.SPEC["nodes"]), "supported": set(range(len(proto.SPEC["nodes"]))), "tick_hz": 1000}
+
+
+def decode(batch):
+    """[(cmd, payload)] van een batch frames."""
+    p = proto.FrameParser()
+    out = []
+    for f in batch:
+        out += p.feed(f)
+    return out
+
+
+def program_of(batch):
+    """De programmabytes uit een batch (PROG_WRITE's samengevoegd) of None als er geen programmawissel in zit."""
+    fr = decode(batch)
+    if not any(c == proto.CMD["PROG_COMMIT"] for c, _ in fr):
+        return None
+    prog = bytearray()
+    for c, pl in fr:
+        if c == proto.CMD["PROG_WRITE"]:
+            prog[pl[0]:pl[0] + len(pl) - 1] = pl[1:]
+    return bytes(prog)
+
+
+failed = 0
+
+
+def check(name, cond, extra=""):
+    global failed
+    print(("PASS " if cond else "FAIL ") + name + (f"  {extra}" if extra and not cond else ""))
+    failed += 0 if cond else 1
+
+
+ed = editor.Editor()
+ed.build()
+ed.link = FakeLink()
+ed.device.reset()
+cv = ed.cv
+
+
+def frame(n=1):
+    for _ in range(n):
+        CLOCK[0] += 0.016
+        ed.frame()
+
+
+def ctrl_n(x, y):                    # de naam is blijven staan; sinds de nieuwe versie is het gewoon N
+    fake.pos, fake.keys_down, fake.pressed = [x, y], set(), {KEY_N}
+    frame()
+    fake.pressed = set()
+
+
+def key(k):
+    fake.pressed = {k}
+    frame()
+    fake.pressed = set()
+
+
+def type_enter(text):
+    fake.values["edit_input"] = text
+    fake.callbacks["edit_input"]("edit_input", text)
+    frame()
+
+
+def click(x, y, double=False):
+    if not double:
+        CLOCK[0] += 1.0             # genoeg tijd na de vorige klik: dit mag geen dubbelklik worden
+    for _ in range(2 if double else 1):
+        fake.pos, fake.down = [x, y], True
+        frame()
+        fake.down = False
+        frame()
+
+
+def drag(p0, p1):
+    CLOCK[0] += 1.0                 # idem: een sleepactie begint met een nieuwe, losse klik
+    fake.pos, fake.down = list(p0), True
+    frame()
+    fake.pos = [(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2]
+    frame()
+    fake.pos = list(p1)
+    frame()
+    fake.down = False
+    frame()
+
+
+def texts():
+    return [d[1][1] for d in fake.draws if d[0] == "draw_text"]
+
+
+# 1. Ctrl+N -> tekstveld bij de muis
+fake.pos, fake.pressed, fake.keys_down = [100, 60], {KEY_N}, CTRL
+frame()
+check("Ctrl+N doet niets meer (dat is Ctrl+niets)", cv.edit is None)
+fake.pressed, fake.keys_down = set(), set()
+ctrl_n(100, 60)
+check("N start bewerken op de muispositie", cv.edit is not None and (cv.edit.x, cv.edit.y) == (100, 60))
+cfg = fake.config["edit_input"]
+check("tekstveld getoond op de juiste plek", cfg.get("show") is True and cfg.get("pos") == [100, 60], cfg)
+frame(3)
+check("tekstveld krijgt focus", "edit_input" in fake.focused)
+
+# 2. typen + Enter
+type_enter("0.8")
+check("Enter maakt de box", len(cv.graph.nodes) == 1 and cv.edit is None)
+check("tekstveld weer verborgen", fake.config["edit_input"].get("show") is False)
+check("box wordt getekend met zijn tekst", "0.8" in texts(), texts())
+
+# 3. tweede box, verbinden door slepen; eerst ping, dan pas het programma
+ctrl_n(100, 160)
+type_enter("*")
+k, m = sorted(cv.graph.nodes)
+ox, oy = cv.outlet_anchor(k)
+ix, iy = cv.inlet_anchor(m, 1)
+drag((ox, oy + 1), (ix, iy))
+check("draad van const naar * ingang 1", cv.graph.links == [(k, m, 1)], cv.graph.links)
+frame(10)
+check("zonder PONG wordt alleen gepingd", ed.link.pings >= 1 and ed.link.batches == [], (ed.link.pings, ed.link.batches))
+ed.link.events.put(("pong", PONG))
+frame(3)
+check("na PONG gaat het programma erheen", len(ed.link.batches) >= 1)
+first = decode(ed.link.batches[0])
+check("eerste bericht van een sessie is RESET", first[0][0] == proto.CMD["RESET"], first[:1])
+want = bytes([[n["id"] for n in proto.SPEC["nodes"] if n["cname"] == "MUL"][0], 1, PONG["cells"] - 1, 0])   # MUL, uitgang 1, ingang 0 = constante 0 (hoogste vrije cel), ingang 1 = cel van de const-box
+check("programma met de juiste bytes gestuurd", program_of(ed.link.batches[0]) == want, program_of(ed.link.batches[0]))
+mw = [proto.struct.unpack_from("<BB", pl) + proto.struct.unpack_from("<h", pl, 2) for c, pl in first if c == proto.CMD["MEM_WRITE"]]
+check("const-waarde 0.8 staat in de MEM_WRITE's", any(x[0] == 0 and x[2] == to_raw(0.8) for x in mw), mw)
+n_batches = len(ed.link.batches)
+
+# 4. dubbelklik: alleen argument wijzigen -> alleen een MEM_WRITE, geen nieuw programma
+x, y, w, h = cv.rect(k)
+click(x + 20, y + 10, double=True)
+check("dubbelklik start bewerken met huidige tekst", cv.edit is not None and fake.values["edit_input"] == "0.8")
+type_enter("0.9")
+frame(3)
+check("er komt een nieuwe batch", len(ed.link.batches) == n_batches + 1)
+fr = decode(ed.link.batches[-1])
+check("die batch bevat alleen MEM_WRITE (geen programmawissel)", [c for c, _ in fr] == [proto.CMD["MEM_WRITE"]], fr)
+check("met de nieuwe waarde", proto.struct.unpack_from("<h", fr[0][1], 2)[0] == to_raw(0.9))
+n_batches = len(ed.link.batches)
+
+# 5. Escape, ongeldige tekst, klik in/buiten het tekstveld
+ctrl_n(300, 300)
+key(KEY_ESC)
+check("Escape annuleert", cv.edit is None and len(cv.graph.nodes) == 2)
+ctrl_n(300, 300)
+type_enter("nonsens")
+check("ongeldige tekst: tekstveld blijft open, melding zichtbaar", cv.edit is not None and "onbekende" in cv.msg)
+click(310, 305)
+check("klik in het tekstveld rondt niet af", cv.edit is not None)
+fake.values["edit_input"] = "lfo 2"
+click(700, 500)
+check("klik elders past geldige tekst toe", cv.edit is None and len(cv.graph.nodes) == 3)
+
+# 6. Ctrl+N tijdens typen in het bestandsveld wordt genegeerd
+fake.active = {ed.file_name}
+ctrl_n(50, 50)
+check("sneltoetsen uit tijdens typen in het bestandsveld", cv.edit is None)
+fake.active = set()
+
+# 7. terugkoppeling van de MCU
+frame(10)                                   # eerst het programma met de lfo-box sturen
+cur = ed.compiled
+cm = cur.out_cell
+ed.mark_dirty(10.0)
+ed.link.events.put(("cells", 0, [123456, 7]))
+frame(2)
+check("waarden terwijl er nog iets te sturen is worden genegeerd", ed.cellvals == {}, ed.cellvals)
+CLOCK[0] += 11
+frame(3)
+ed.link.events.put(("cells", cm[k], [to_raw(0.9)]))
+ed.link.events.put(("cells", cm[m], [to_raw(-0.5)]))
+frame(2)
+nb_ = cv.graph.add_node("num", pos=(700, 400)); cv.graph.connect(k, nb_, 0); ed.mark_dirty(0.0); frame(10)
+vc = ed.compiled.views[nb_]
+ed.link.events.put(("cells", vc, [to_raw(0.9)])); frame(2)
+check("getalbox toont de waarde van de MCU", "0.898" in texts() or "0.900" in texts(), texts())
+cv.graph.remove_node(nb_); ed.mark_dirty(0.0); frame(10)
+ed.link.events.put(("error", "BAD_OP", 0))
+frame(2)
+check("fout markeert de box rood", any(d[0] == "draw_rectangle" and d[2].get("color") == editor.RED for d in fake.draws))
+check("foutmelding noemt de box", "*" in ed.note and "BAD_OP" in ed.note, ed.note)
+n_b = len(ed.link.batches)
+CLOCK[0] += 10
+frame(10)
+check("rode markering verdwijnt", not any(d[0] == "draw_rectangle" and d[2].get("color") == editor.RED for d in fake.draws))
+check("na een MCU-fout wordt alles opnieuw gestuurd, beginnend met RESET",
+      len(ed.link.batches) > n_b and decode(ed.link.batches[n_b])[0][0] == proto.CMD["RESET"])
+n_b = len(ed.link.batches)
+ed.link.events.put(("stats", {"version": 3, "overruns": 0, "max_load_us": 80, "prog_len": 0}))
+CLOCK[0] += 5
+frame(10)
+check("STATS met een ander programma dan verwacht: resync", len(ed.link.batches) > n_b)
+check("STATS verschijnt in de statusregel (belasting in %)", "belasting 8%" in str(fake.values.get(ed.status, "")), fake.values.get(ed.status))
+
+# 8. selecteren en Delete
+x, y, w, h = cv.rect(m)
+click(x + 20, y + 10)
+key(KEY_DEL)
+frame(10)
+check("Delete verwijdert de box en zijn draad", m not in cv.graph.nodes and cv.graph.links == [])
+check("na Delete wordt het nieuwe programma gestuurd", len(ed.link.batches) > n_b)
+
+# 9. opslaan en laden
+path = str(Path(tempfile.mkdtemp()) / "patch.json")
+fake.values[ed.file_name] = path
+ed.save()
+n_before = {u: (n["type"], n["args"], n["pos"]) for u, n in cv.graph.nodes.items()}
+ed2 = editor.Editor()
+ed2.build()
+fake.values[ed2.file_name] = path
+ed2.load()
+n_after = {u: (n["type"], n["args"], n["pos"]) for u, n in ed2.cv.graph.nodes.items()}
+check("opslaan en laden geeft dezelfde graph", n_before == n_after and ed2.dirty, (n_before, n_after))
+
+# 10. kopieren: Ctrl+C / Ctrl+V en Alt+slepen, los en als groep
+ed = editor.Editor()
+ed.build()
+ed.link = FakeLink()
+ed.pong = PONG
+ed.device.configure(PONG)
+cv = ed.cv
+KEY_C, KEY_V, ALT = 67, 86, {342}
+
+
+def ctrl_key(k, pos=None):
+    if pos:
+        fake.pos = list(pos)
+    fake.keys_down, fake.pressed = CTRL, {k}
+    frame()
+    fake.keys_down, fake.pressed = set(), set()
+
+
+def alt_drag(p0, p1):
+    fake.keys_down = ALT
+    drag(p0, p1)
+    fake.keys_down = set()
+
+
+ctrl_n(100, 100); type_enter("const 0.7")
+ctrl_n(100, 200); type_enter("+")
+k, a = sorted(cv.graph.nodes)
+drag((cv.outlet_anchor(k)[0], cv.outlet_anchor(k)[1] + 1), cv.inlet_anchor(a, 0))
+frame(10)
+check("opzet: const -> add verbonden", cv.graph.links == [(k, a, 0)], cv.graph.links)
+
+x, y, _, _ = cv.rect(k)
+click(x + 20, y + 10)
+ctrl_key(KEY_C)
+check("Ctrl+C zet de selectie op het klembord", cv.clipboard is not None and len(cv.clipboard["nodes"]) == 1)
+check("Ctrl+C zet ook JSON op het systeemklembord", '"nodegui": 1' in fake.clip and '"const"' in fake.clip, fake.clip[:80])
+n_prog = len(ed.link.batches)
+ctrl_key(KEY_V, (400, 100))
+frame(10)
+new = [u for u in cv.graph.nodes if u not in (k, a)]
+check("Ctrl+V plakt op de muispositie en selecteert de kopie",
+      len(new) == 1 and cv.text_of(new[0]) == "0.7" and cv.graph.nodes[new[0]]["pos"] == (400, 100)
+      and cv.sel == set(new))
+check("plakken stuurt iets naar de MCU", len(ed.link.batches) > n_prog)
+
+alt_drag((x + 20, y + 10), (620, 110))
+check("Alt+slepen kopieert, origineel blijft staan",
+      len(cv.graph.nodes) == 4 and cv.graph.nodes[k]["pos"] == (100, 100)
+      and any(n["pos"] == (600, 100) and n is not cv.graph.nodes[k] for n in cv.graph.nodes.values()),   # 100 + (620 - 120)
+      {u: n["pos"] for u, n in cv.graph.nodes.items()})
+
+drag((50, 50), (260, 270))                                   # selectiekader om const + add
+check("selectiekader pakt de groep", cv.sel == {k, a}, cv.sel)
+n_links = len(cv.graph.links)
+ax, ay, _, _ = cv.rect(a)
+alt_drag((ax + 20, ay + 10), (ax + 20, ay + 410))
+grp = set(cv.sel)
+check("Alt+slepen op een groep kopieert de hele groep", len(cv.graph.nodes) == 6 and len(grp) == 2 and not grp & {k, a})
+check("groepskopie heeft zijn eigen draad", len(cv.graph.links) == n_links + 1
+      and len([l for l in cv.graph.links if l[0] in grp and l[1] in grp]) == 1)
+frame(10)
+check("de MCU krijgt de groepskopie", len(ed.compiled.out_cell) == 6 and len(ed.compiled.order) == 2, ed.compiled.order)
+
+ctrl_key(KEY_C)
+ctrl_key(KEY_V, (900, 300))
+check("Ctrl+C/V van een groep plakt 2 boxes en 1 draad", len(cv.graph.nodes) == 8 and len(cv.graph.links) == n_links + 2)
+
+ctrl_n(900, 50)
+ctrl_key(KEY_V, (900, 50))
+check("Ctrl+V doet niets tijdens typen in een box", cv.edit is not None and len(cv.graph.nodes) == 8)
+key(KEY_ESC)
+
+drag((x + 20, y + 10), (x + 120, y + 10))
+check("slepen zonder Alt kopieert niet", len(cv.graph.nodes) == 8)
+
+# 11. feedback: zelfdraad en lus worden oranje gestippeld getekend
+ed = editor.Editor()
+ed.build()
+ed.link = FakeLink()
+ed.pong = PONG
+ed.device.configure(PONG)
+cv = ed.cv
+ctrl_n(100, 100); type_enter("+ 1")
+ctrl_n(100, 200); type_enter("*  0.5")
+p, q = sorted(cv.graph.nodes)
+drag((cv.outlet_anchor(p)[0], cv.outlet_anchor(p)[1] + 1), cv.inlet_anchor(q, 0))
+drag((cv.outlet_anchor(q)[0], cv.outlet_anchor(q)[1] + 1), cv.inlet_anchor(p, 0))
+frame(10)
+check("lus tussen twee boxes: een draad vertraagd", cv.delays == {(q, p, 0)}, cv.delays)
+check("vertraagde draad wordt oranje getekend",
+      any(d[0] == "draw_line" and d[2].get("color") == editor.ORANGE for d in fake.draws))
+check("melding noemt de vertraagde draad", "vertraging" in ed.note, ed.note)
+drag((cv.outlet_anchor(p)[0], cv.outlet_anchor(p)[1] + 1), cv.inlet_anchor(p, 0))   # zelfdraad
+frame(10)
+check("zelfdraad komt in de graph en is vertraagd", (p, p, 0) in cv.graph.links and (p, p, 0) in cv.delays, cv.delays)
+sent = program_of(ed.link.batches[-1]) if ed.link.batches else None
+check("lus-programma is naar de MCU gegaan", any(program_of(b) for b in ed.link.batches))
+ed.pong = None
+ed.link.events.put(("pong", dict(PONG, version=9)))
+frame(2)
+check("onjuiste protocolversie wordt gemeld", "protocol" in ed.note, ed.note)
+
+
+# 12. keuzelijst bij het typen
+ed = editor.Editor(); ed.build(); ed.link = FakeLink(); ed.pong = PONG; ed.device.configure(PONG); cv = ed.cv
+ctrl_n(100, 100)
+fake.values["edit_input"] = "cl"
+frame()
+check("dropdown verschijnt bij typen", [x[0] for x in ed.sugg] == ["clip"], ed.sugg)
+check("dropdown wordt getekend", any(d[0] == "draw_text" and d[1][1].startswith("clip") for d in fake.draws))
+fake.values["edit_input"] = "co"; frame()
+check("dropdown volgt de tekst", [x[0] for x in ed.sugg] == ["const", "counter"], ed.sugg)
+key(editor.KEY_DOWN); key(editor.KEY_DOWN)
+check("pijl omlaag kiest een regel", ed.sugg_sel == 1)
+key(editor.KEY_UP)
+check("pijl omhoog", ed.sugg_sel == 0)
+fake.callbacks["edit_input"]("edit_input", fake.values["edit_input"]); frame()
+check("Enter op een keuze neemt de naam over en bevestigt nog niet", fake.values["edit_input"] == "const " and cv.edit is not None and not cv.graph.nodes)
+check("lijst verdwijnt na een spatie", ed.sugg == [])
+type_enter("const 0.3")
+check("tweede Enter bevestigt", len(cv.graph.nodes) == 1 and cv.edit is None)
+ctrl_n(300, 100)
+fake.values["edit_input"] = "sli"; frame()
+sx, sy, sw, sh = ed._sugg_rect
+click(sx + 20, sy + 5)
+check("klik op een regel neemt over", fake.values["edit_input"] == "slide " and cv.edit is not None, fake.values["edit_input"])
+key(KEY_ESC)
+ctrl_n(300, 100)
+fake.values["edit_input"] = "xyz"; frame()
+check("geen treffers: geen lijst", ed.sugg == [])
+key(KEY_ESC)
+
+# 13. N met een geselecteerde draad plaatst de nieuwe box erin; Shift+loslaten plaatst een versleepte box in een draad
+ctrl_n(100, 400); type_enter("const 1")
+ctrl_n(100, 560); type_enter("dout 0")
+c1, c2 = max(cv.graph.nodes) - 1, max(cv.graph.nodes)
+cv.graph.connect(c1, c2, 0)
+mid = [(a + b) / 2 for a, b in zip(cv.outlet_anchor(c1), cv.inlet_anchor(c2, 0))]
+click(*mid)
+check("draad geselecteerd", cv.sel_link == (c1, c2, 0), cv.sel_link)
+ctrl_n(0, 0); type_enter("abs")
+ab = max(cv.graph.nodes)
+check("N op een geselecteerde draad: box zit erin", (c1, ab, 0) in cv.graph.links and (ab, c2, 0) in cv.graph.links
+      and (c1, c2, 0) not in cv.graph.links, cv.graph.links)
+ctrl_n(400, 400); type_enter("neg")
+ng = max(cv.graph.nodes)
+mid = [(a + b) / 2 for a, b in zip(cv.outlet_anchor(ab), cv.inlet_anchor(c2, 0))]
+x, y, w, h = cv.rect(ng)
+fake.keys_down = set()
+CLOCK[0] += 1.0
+fake.pos, fake.down = [x + 20, y + 10], True; frame()
+fake.keys_down = {340}                                   # shift
+tx, ty = mid[0] - 20 + 0.0, mid[1] - 10
+fake.pos = [x + 20 + (tx - x), y + 10 + (ty - y)]; frame()
+check("tijdens slepen met Shift: voorbeeld van de draad (groen)",
+      any(d[0] == "draw_line" and d[2].get("color") == editor.GREEN for d in fake.draws))
+fake.down = False; frame(); fake.keys_down = set()
+check("Shift+loslaten plaatst de box in de draad", (ab, ng, 0) in cv.graph.links and (ng, c2, 0) in cv.graph.links, cv.graph.links)
+frame(10)
+
+# 14. verbinden: keuze als beide kanten een graph hebben
+ed = editor.Editor(); ed.build(); ed.link = FakeLink(); cv = ed.cv
+ctrl_n(100, 100); type_enter("const 0.5")
+ed.pong = None
+ed.link.events.put(("pong", dict(PONG, prog_len=12)))
+frame(3)
+check("beide kanten hebben een graph: popup", ed.sync_state == "ask" and fake.config["sync_modal"].get("show") is True)
+frame(10)
+check("zolang de popup open is wordt niets gestuurd", ed.link.batches == [])
+ed.choose_upload(); frame(10)
+check("upload: begint met RESET", ed.link.batches and decode(ed.link.batches[0])[0][0] == proto.CMD["RESET"])
+check("popup weer dicht", fake.config["sync_modal"].get("show") is False and ed.sync_state is None)
+
+# 15. graph uit de Nano laden
+import random as _r
+sys.path.insert(0, str(ROOT / "test"))
+from compiler import Graph as _G, Device as _D
+src = _G()
+a = src.add_node("ain", [1]); b = src.add_node("*", [0.5]); z = src.add_node("z"); k = src.add_node("const", [2])
+src.connect(a, b, 0); src.connect(b, z, 0); src.connect(z, b, 1)
+srcdev = _D(); sc = srcdev.compile(src)
+cells = [0] * 96
+for addr, raw in sc.writes:
+    cells[addr] = raw
+meta = bytearray(64)
+for u, cell in sc.out_cell.items():
+    meta[2 * cell], meta[2 * cell + 1] = 10 + u, 20 + u
+ed = editor.Editor(); ed.build(); ed.link = FakeLink(); cv = ed.cv
+ctrl_n(100, 100); type_enter("const 9")
+ed.pong = None
+ed.link.events.put(("pong", dict(PONG, prog_len=len(sc.program))))
+frame(3)
+ed.choose_load(); frame()
+check("laden: DUMP wordt gevraagd", decode(ed.link.batches[-1])[0][0] == proto.CMD["DUMP"])
+check("tijdens het ophalen wordt niets anders gestuurd", ed.sync_state == "dump")
+q = ed.link.events
+q.put(("dump", proto.DUMP_HEAD, (len(sc.program), sc.watch_n)))
+q.put(("dump", proto.DUMP_PROG, (0, sc.program)))
+for first in range(0, 96, 8):
+    q.put(("dump", proto.DUMP_CELLS, (first, cells[first:first + 8])))
+q.put(("dump", proto.DUMP_META, (0, bytes(meta[:32])))); q.put(("dump", proto.DUMP_META, (32, bytes(meta[32:]))))
+q.put(("dump", proto.DUMP_END, None))
+n_b = len(ed.link.batches)
+frame(3)
+check("graph uit de Nano staat in de editor", ed.sync_state is None and len(cv.graph.nodes) == 3, (ed.sync_state, len(cv.graph.nodes)))   # de ongebruikte const staat niet in het programma
+check("oude patch is vervangen", all(cv.text_of(u) != "const 9" for u in cv.graph.nodes), [cv.text_of(u) for u in cv.graph.nodes])
+check("posities uit de meta teruggekomen", sorted(n["pos"] for n in cv.graph.nodes.values())[0][0] >= 16.0 * 10)
+frame(10)
+check("identiek programma: er hoeft niets gestuurd te worden", len(ed.link.batches) == n_b, len(ed.link.batches) - n_b)
+check("vertragingen worden herkend (draad uit z is niet vertraagd, expliciet)", cv.delays == set(), cv.delays)
+# daarna bewerken zonder RESET
+ctrl_n(600, 300); type_enter("abs")
+frame(10)
+fr = decode(ed.link.batches[-1])
+check("bewerken na laden: geen RESET", all(c != proto.CMD["RESET"] for c, _ in decode(ed.link.batches[-1])) and len(ed.link.batches) > n_b)
+
+# 16. automatisch opslaan in de EEPROM (pas na 10 s rust)
+n_b = len(ed.link.batches)
+CLOCK[0] += 5
+frame(3)
+check("na 5 s nog niet opgeslagen", len(ed.link.batches) == n_b)
+CLOCK[0] += 6
+frame(3)
+batch = decode(ed.link.batches[-1])
+_cmds = [c for c, _ in batch]
+check("na rust: alleen de gewijzigde META_WRITE-stukken en SAVE", 1 <= _cmds.count(proto.CMD["META_WRITE"]) < -(-proto.SPEC["limits"]["meta_bytes"] // proto.META_CHUNK)
+      and set(_cmds[:-1]) == {proto.CMD["META_WRITE"]} and _cmds[-1] == proto.CMD["SAVE"], _cmds)
+check("save loopt", ed.save_inflight)
+ed.link.events.put(("saved",)); frame(2)
+check("SAVED wordt gemeld", not ed.save_inflight and "EEPROM" in ed.note, ed.note)
+n_b = len(ed.link.batches)
+CLOCK[0] += 3; frame(5)
+check("zonder wijziging niet opnieuw opslaan", len(ed.link.batches) == n_b)
+u0 = next(iter(cv.graph.nodes))
+x, y, w, h = cv.rect(u0)
+drag((x + 34, y + 9), (x + 234, y + 109))
+CLOCK[0] += 1; frame(2); CLOCK[0] += 11; frame(3)
+check("verplaatsen bewaart de nieuwe positie", len(ed.link.batches) > n_b and decode(ed.link.batches[-1])[-1][0] == proto.CMD["SAVE"])
+ed.set_autosave(False)
+n_b = len(ed.link.batches)
+drag((x + 220, y + 110), (x + 20, y + 10))
+CLOCK[0] += 1; frame(2); CLOCK[0] += 3; frame(5)
+check("autosave uit: niets automatisch", len(ed.link.batches) == n_b)
+ed.save_now()
+check("Bewaar nu werkt ook dan", decode(ed.link.batches[-1])[-1][0] == proto.CMD["SAVE"])
+ed.save_inflight = True
+ed.link.events.put(("saved",))
+ed.flush_save(timeout=1.0)
+check("flush_save wacht tot SAVED binnen is", not ed.save_inflight)
+
+# ---- COM-poort: precies een poort wordt gekozen en (na 100 ms) verbonden; bij meerdere gebeurt niets ----------------
+made = []
+class _L(FakeLink):
+    def __init__(self, port, baud): super().__init__(); made.append(port)
+editor.SerialLink = _L
+editor.list_port_labels = lambda: [("COM3", "COM3 - USB Serial")]
+ed2 = editor.Editor(); ed2.build()
+ed2.auto_select_port()
+check("een poort: gekozen in het menu", fake.values.get(ed2.port_combo) == "COM3 - USB Serial" and not made)
+ed2.frame(); check("... maar pas na een korte wachttijd verbonden", not made)
+CLOCK[0] += 0.2; ed2.frame()
+check("... daarna verbonden met de apparaatnaam", made == ["COM3"] and ed2.link is not None, made)
+made.clear()
+editor.list_port_labels = lambda: [("COM3", "COM3 - USB Serial"), ("COM7", "COM7")]
+ed4 = editor.Editor(); ed4.build(); fake.values.pop(ed4.port_combo, None)
+ed4.auto_select_port(); CLOCK[0] += 0.5; ed4.frame()
+check("meerdere poorten: niets gekozen, niets verbonden", not made and ed4.link is None and not fake.values.get(ed4.port_combo))
+
+
+# ---- zoom, schuifgebied, opnieuw bewerken -----------------------------------------------------------------
+ed.wheel = 2.0
+fake.pos = [200, 100]
+frame(2)
+check("scrollwiel zoomt in", ed.zoom > 1.2, ed.zoom)
+z = ed.zoom
+u0 = next(iter(cv.graph.nodes)); bx, by, bw, bh = cv.rect(u0)
+fake.pos = [(bx + 5) * z, (by + 5) * z]
+fake.down = True; frame(); fake.down = False; frame()
+check("muis wordt door de zoom teruggerekend naar wereldcoordinaten", u0 in cv.sel)
+cw, chh = ed._canvas_size
+cv.graph.nodes[u0]["pos"] = (3000.0, 2000.0)
+frame(2)
+check("schuifgebied groeit mee met een box ver weg", ed._canvas_size[0] > 3000 * z and ed._canvas_size[1] > 2000 * z, ed._canvas_size)
+cv.graph.nodes[u0]["pos"] = (50.0, 50.0)
+ed.wheel = -40.0; frame(2)
+check("uitzoomen stopt bij de ondergrens", abs(ed.zoom - editor.ZOOM_MIN) < 1e-9, ed.zoom)
+ed.zoom = 1.0; frame(2)
+for i in range(3):                                          # elke keer opnieuw bewerken moet een werkend tekstveld geven
+    bx, by, bw, bh = cv.rect(u0)
+    fake.focused.clear()
+    click(bx + 20, by + 10, double=True); frame(4)
+    check(f"herselecteren {i + 1}: tekstveld krijgt focus", cv.edit is not None and "edit_input" in fake.focused)
+    key(KEY_ESC)
+# ---- uitklapmenu verbindt meteen, instellingen uit de Nano, tekstveld groeit mee ---------------------------------
+ed3 = editor.Editor(); ed3.build(); made.clear()
+ed3.refresh_ports()
+ed3.on_port_combo(None, "COM3 - USB Serial")
+check("keuze in het uitklapmenu verbindt met de apparaatnaam", made == ["COM3"] and ed3.link is not None, made)
+ed3.link.events.put(("pong", dict(PONG, prog_len=5, tick_hz=250, cells_div=8)))
+ed3.cv.graph.nodes.clear()
+ed3.poll_events()
+ed3.dump = {"plen": 0, "watch": 16, "prog": bytearray(255), "cells": [0] * 160, "meta": bytearray(160)}
+ed3.adopt_nano_settings(16)
+check("graph uit de Nano: tick-Hz en waarden/s komen in de werkbalk", (ed3.tick_hz, ed3.update_hz) == (250, 31), (ed3.tick_hz, ed3.update_hz))
+cv.edit = None; frame(2)
+ctrl_n(300, 300); frame(3)
+w0 = fake.config["edit_input"]["width"]
+fake.values["edit_input"] = "map 0 1 -1 1 en nog veel meer tekst"
+frame(2)
+check("tekstveld groeit mee terwijl je typt", fake.config["edit_input"]["width"] > w0, (w0, fake.config["edit_input"]["width"]))
+key(KEY_ESC)
+
+# ---- laden: eerst vragen of de huidige patch opgeslagen moet worden --------------------------------------------
+import os, tempfile as _tf
+_old = os.getcwd(); os.chdir(_tf.mkdtemp())
+edl = editor.Editor(); edl.build()
+edl.cv.graph.add_node("abs", pos=(50, 50))
+fake.values[edl.file_name] = "ander.json"
+open("ander.json", "w").write(__import__("json").dumps(editor.Graph().to_dict()))
+edl.request_load()
+check("niet opgeslagen patch: eerst een vraag", edl._load_pending and fake.config["load_modal"].get("show") is True and len(edl.cv.graph.nodes) == 1)
+edl.load_answer("cancel")
+check("annuleren laat de patch staan", len(edl.cv.graph.nodes) == 1 and not edl._load_pending)
+edl.request_load(); edl.load_answer("save")
+check("opslaan en laden: patch.json geschreven, daarna ander.json geladen", os.path.exists("patch.json") and len(edl.cv.graph.nodes) == 0)
+edl.request_load()
+check("geen vraag als er niets is veranderd", not edl._load_pending)
+edl.cv.graph.add_node("abs"); edl.request_load(); edl.load_answer("discard")
+check("laden zonder opslaan gooit de wijziging weg", len(edl.cv.graph.nodes) == 0)
+os.chdir(_old)
+
+# 14. Daisy: verbinden, limieten, tick-veld uit, MIDI-learn
+import canvas as _canvas_mod
+_D = proto.SPEC["daisy"]["limits"]
+_supp = {n["id"] for n in proto.SPEC["nodes"] if "daisy" in n["targets"]}
+PONG7 = {"version": 7, "prog_len": 0, "cells": _D["cells"], "out_cells": _D["out_cells"], "prog_bytes": _D["prog_bytes"], "meta_bytes": _D["meta_bytes"],
+         "ntypes": len(proto.SPEC["nodes"]), "supported": _supp, "tick_hz": 1000, "cells_div": 50, "sample_rate": 48000, "flags": 1}
+edd = editor.Editor(); edd.build(); edd.link = FakeLink(); edd.cv.graph.add_node("midi.cc", [0, 1], (50, 50))
+edd.link.events.put(("pong", PONG7)); frame_ed = edd.poll_events; frame_ed()
+check("Daisy-PONG: verbonden als Daisy", edd.is_daisy and edd.device.out_cells == _D["out_cells"] and edd.device.meta_bytes == _D["meta_bytes"])
+check("tick-veld uitgeschakeld", fake.config.get(edd.tick_input, {}).get("enabled") is False, fake.config.get(edd.tick_input))
+check("canvas-limiet volgt de Daisy", _canvas_mod.MAX_NODES == _D["out_cells"], _canvas_mod.MAX_NODES)
+check("waarden/s rekent in ms", edd.clock_hz() == 1000 and edd.cells_div() >= 1)
+edd.push_program()
+check("programma met float-waarden gestuurd", edd.link.batches and edd.compiled is not None and proto.FMT.float)
+uid = next(iter(edd.cv.graph.nodes))
+edd.cv.sel = {uid}
+edd.link.batches.clear()
+edd.start_learn()
+check("L stuurt LEARN", edd.link.batches and proto.FrameParser().feed(edd.link.batches[-1][0])[0][0] == proto.CMD["LEARN"])
+check("tijdens learn: box knippert, tekst in de werkbalk", edd.learning_here(uid) and (edd.draw() or True) and "MIDI-learn" in fake.values.get(edd.learn_text, "")
+      and any(d[0] == "draw_text" and str(d[1][1]).startswith("MIDI-learn: wacht op een regelaar") for d in fake.draws), fake.values.get(edd.learn_text))
+check("voor learn: midi-box gewoon lila (niet geleerd)", edd.cv.io_kind(uid) == "midi")
+edd.link.events.put(("learned", 0, 2, 74)); edd.poll_events()
+check("LEARNED vult kanaal en cc in", edd.cv.graph.nodes[uid]["args"] == [2, 74], edd.cv.graph.nodes[uid]["args"])
+check("na learn: box is 'geleerd' en learn is klaar", edd.cv.io_kind(uid) == "learned" and edd.learn is None and not edd.learning_here(uid))
+check("label: waaraan de box gekoppeld is (kanaal 1..16)", edd.cv.midi_label(uid) == "<- CC 74, kanaal 3", edd.cv.midi_label(uid))
+check("melding noemt de koppeling", "CC 74, kanaal 3" in edd.note, edd.note)
+check("learn wordt in het patchbestand bewaard", editor.Graph.from_dict(edd.cv.root.to_dict()).nodes[uid].get("learn") == {"kind": "cc", "ch": 2, "num": 74})
+edd.cv.undo()
+check("learn is ongedaan te maken (Ctrl+Z)", edd.cv.graph.nodes[uid]["args"] == [0, 1] and edd.cv.io_kind(uid) == "midi", edd.cv.graph.nodes[uid])
+edd.cv.redo()
+edd.cv.sel = {uid}; edd.link.batches.clear(); edd.start_learn(); edd.link.events.put(("learned", 1, 3, 60)); edd.poll_events()
+check("een noot voor een cc-box wordt geweigerd, learn blijft wachten", edd.cv.graph.nodes[uid]["args"] == [2, 74] and "controller" in edd.note and edd.learn is not None, edd.note)
+check("en de Daisy krijgt opnieuw LEARN", sum(1 for b in edd.link.batches for f in b if proto.FrameParser().feed(f)[0][0] == proto.CMD["LEARN"]) == 2)
+fake.pressed = {KEY_ESC}; edd.handle_input(); fake.pressed = set()
+check("Esc stopt MIDI-learn (LEARN 0 naar de Daisy)", edd.learn is None and proto.FrameParser().feed(edd.link.batches[-1][0])[0][1] == b"\x00")
+edd.cv.sel = {uid}; edd.start_learn(); edd.start_learn()
+check("nog een keer L stopt MIDI-learn ook", edd.learn is None and "gestopt" in edd.note)
+gate = edd.cv.graph.add_node("midi.gate", [0], (150, 50)); edd.cv.sel = {gate}; edd.start_learn()
+edd.link.events.put(("learned", 1, 5, 60)); edd.poll_events()
+check("noot voor midi.gate: kanaal 5", edd.cv.graph.nodes[gate]["args"] == [5], edd.cv.graph.nodes[gate]["args"])
+check("label midi.gate", edd.cv.midi_label(gate) == "<- noten, kanaal 6" and edd.cv.is_learned(gate), edd.cv.midi_label(gate))
+edd.cv.set_args(gate, [7])
+check("andere argumenten: niet meer 'geleerd'", not edd.cv.is_learned(gate) and edd.cv.io_kind(gate) == "midi")
+nr = edd.cv.graph.add_node("midi.nrpn", [0, 0, 7], (150, 120)); edd.cv.sel = {nr}; edd.link.batches.clear(); edd.start_learn()
+check("L op midi.nrpn stuurt LEARN 2 (alleen NRPN)", proto.FrameParser().feed(edd.link.batches[-1][0])[0][1] == b"")
+edd.link.events.put(("learned", 0, 4, 99)); edd.poll_events()
+check("een losse CC voor een nrpn-box wordt geweigerd, learn blijft wachten",
+      edd.cv.graph.nodes[nr]["args"] == [0, 0, 7] and edd.learn is not None and "NRPN" in edd.note, edd.note)
+check("en de Daisy krijgt opnieuw LEARN 2", proto.FrameParser().feed(edd.link.batches[-1][0])[0][1] == b"")
+edd.link.events.put(("learned", 3, 4, 1000)); edd.poll_events()
+check("NRPN-learn vult kanaal en nummer in, 'bits' blijft", edd.cv.graph.nodes[nr]["args"] == [4, 1000, 7], edd.cv.graph.nodes[nr]["args"])
+check("label en 'geleerd' midi.nrpn", edd.cv.midi_label(nr) == "<- NRPN 1000, kanaal 5" and edd.cv.is_learned(nr), edd.cv.midi_label(nr))
+check("LEARNED met soort 3 wordt als 14-bit nummer gelezen", proto.decode_learned(bytes([3, 4, 7, 104])) == (3, 4, 1000))
+adcb = edd.cv.graph.add_node("adc", [0], (300, 50))
+fake.draws.clear(); edd.draw()
+check("audio-IO krijgt een eigen kleur", any(d[0] == "draw_rectangle" and d[2].get("fill") == editor.IO_FILL["audio"] for d in fake.draws if isinstance(d[2], dict)))
+check("midi-box krijgt een eigen kleur en een label", any(d[0] == "draw_rectangle" and d[2].get("fill") == editor.IO_FILL["midi"] for d in fake.draws if isinstance(d[2], dict))
+      and any(d[0] == "draw_text" and "<- noten, kanaal 8" in str(d[1][1]) for d in fake.draws))
+edd.link.events.put(("stats", {"version": 7, "overruns": 0, "max_load_us": 400, "prog_len": 10, "blocksize": 48}))
+edd.link.events.put(("activity", {"in": [255] + [0] * 9, "out": [128] * 10, "midi_in": 3, "midi_out": 0})); edd.poll_events()
+check("cpu%: 400 us in een blok van 1 ms = 40%", edd.cpu == 40 and edd.blocksize == 48, (edd.cpu, edd.blocksize))
+check("globale info: samplerate, blok, cpu", edd.info_text() == "48 kHz   blok 48   cpu 40%", edd.info_text())
+check("activiteit onthouden", edd.act and edd.act["in"][0] == 1.0 and edd.midi_t["in"] > 0 and edd.midi_t["out"] == 0)
+fake.draws.clear(); edd.draw()
+check("meters en info in de IO-balk bovenin", any(d[0] == "draw_text" and "cpu 40%" in str(d[1][1]) and d[2].get("parent") == "iobar" for d in fake.draws)
+      and any(d[0] == "draw_circle" and d[2].get("parent") == "iobar" for d in fake.draws)
+      and not any(d[2].get("parent") == "canvas" and "cpu" in str(d[1][1:2]) for d in fake.draws))
+check("nog geen MIDI-bericht ontvangen", any(d[0] == "draw_text" and "nog niets ontvangen" in str(d[1][1]) for d in fake.draws))
+edd.link.events.put(("activity", {"in": [0] * 10, "out": [0] * 10, "midi_in": 1, "midi_out": 0, "last": (0xB0, 74, 127), "last_seq": 5})); edd.poll_events()
+edd.link.events.put(("activity", {"in": [0] * 10, "out": [0] * 10, "midi_in": 1, "midi_out": 0, "last": (0x91, 60, 100), "last_seq": 6})); edd.poll_events()
+fake.draws.clear(); edd.draw()
+check("laatste MIDI-bericht in de IO-balk", any(d[0] == "draw_text" and "noot aan 60 aanslag 100, kanaal 2  [91 3C 64]" in str(d[1][1]) for d in fake.draws), [d[1][1] for d in fake.draws if d[0] == "draw_text" and d[2].get("parent") == "iobar"])
+check("MIDI-berichten leesbaar", editor.format_midi(0xB0, 74, 127) == "CC 74 = 127, kanaal 1  [B0 4A 7F]" and editor.format_midi(0xE3, 0, 64).startswith("pitch bend +0, kanaal 4")
+      and editor.format_midi(0x90, 60, 0).startswith("noot uit 60"), editor.format_midi(0xE3, 0, 64))
+check("decode_activity: laatste bericht en volgnummer", proto.decode_activity(bytes(22) + bytes([0xB2, 7, 99, 3])).get("last") == (0xB2, 7, 99))
+check("decode_activity: oude firmware zonder laatste bericht", "last" not in proto.decode_activity(bytes(22)))
+# de complete patch (subpatch met naam) in de meta van de Daisy, en terug bij laden uit de Daisy
+edd.cv.sel = {adcb}
+edd.cv.encapsulate()
+pp = next(iter(edd.cv.sel))
+check("Ctrl+E geeft het subpatch een naam", edd.cv.graph.nodes[pp]["args"] == ["sub1"] and edd.cv.unique_patcher_name() == "sub2", edd.cv.graph.nodes[pp]["args"])
+edd.cv.set_args(pp, ["mijn_ingang"])
+edd.push_program()
+meta7 = edd.meta_bytes()
+check("Daisy-meta bevat de ingepakte patch", meta7[1024:1028] == b"NGP1" and editor.unpack_patch(meta7)["patch"] == edd.cv.root.to_dict())
+prog7, cells7 = edd.compiled.program, [0.0] * _D["cells"]
+for a_, r_ in edd.compiled.writes:
+    cells7[a_] = r_
+edd.cv.set_graph(editor.Graph())                                 # de editor is de patch kwijt, de Daisy niet
+edd.device.reset(); edd.request_dump()
+q7 = edd.link.events
+q7.put(("dump", proto.DUMP_HEAD, (len(prog7), edd.compiled.watch_n)))
+q7.put(("dump", proto.DUMP_PROG, (0, prog7)))
+q7.put(("dump", proto.DUMP_CELLS, (0, cells7)))
+used = len(meta7.rstrip(b"\x00"))
+for o_ in range(0, used, 64):
+    q7.put(("dump", proto.DUMP_META, (o_, meta7[o_:o_ + 64])))
+q7.put(("dump", proto.DUMP_END, None)); edd.poll_events()
+names7 = {editor.TYPES[n["type"]]["name"]: n for n in edd.cv.root.nodes.values()}
+check("laden uit de Daisy: subpatch met naam komt terug", "patcher" in names7 and names7["patcher"]["args"] == ["mijn_ingang"] and "complete patch" in edd.note, (sorted(names7), edd.note))
+check("... met wat erin zat (adc in het subpatch)", any(editor.TYPES[n["type"]]["name"] == "adc" for n in names7["patcher"]["sub"].nodes.values()))
+check("... en de MIDI-learn-markering", any(n.get("learn") for n in edd.cv.root.nodes.values()))
+check("... zonder iets opnieuw te sturen", not edd.dirty and edd.compiled.program == prog7)
+edd.disconnect("test")
+check("na verbreken: tick-veld weer aan", fake.config.get(edd.tick_input, {}).get("enabled") is True)
+proto.set_version(6)
+
+# 15. gebruiksvriendelijkheid: undo/redo-toetsen, uitlijnen, pijltjes, hulp, uitleg bij hover, status, in beeld
+edu = editor.Editor(); edu.build(); edu.link = None; cvu = edu.cv
+def pressk(k, ctrl=False, shift=False):
+    fake.pressed = {k}; fake.keys_down = (set(CTRL) if ctrl else set()) | ({340} if shift else set())
+    edu.handle_input(); fake.pressed, fake.keys_down = set(), set()
+fake.pos = [0, 0]
+for txt, pos in (("abs", (40, 40)), ("neg", (140, 90)), ("clip", (260, 60))):
+    cvu.new_box(*pos); cvu.commit_edit(txt)
+cvu.undo_stack.clear()
+pressk(65, ctrl=True)
+check("Ctrl+A selecteert alles", cvu.sel == set(cvu.graph.nodes))
+pressk(editor.KEY_RIGHT); pressk(editor.KEY_DOWN, shift=True)
+x0 = cvu.graph.nodes[1]["pos"]
+check("pijltjes schuiven de selectie (Shift = 10)", x0 == (41, 50), x0)
+pressk(90, ctrl=True)
+check("Ctrl+Z maakt de laatste verschuiving ongedaan", cvu.graph.nodes[1]["pos"] == (41, 40), cvu.graph.nodes[1]["pos"])
+pressk(89, ctrl=True)
+check("Ctrl+Y doet hem opnieuw", cvu.graph.nodes[1]["pos"] == (41, 50))
+pressk(90, ctrl=True, shift=True)
+check("Ctrl+Shift+Z = opnieuw/ongedaan volgens redo-stapel", cvu.graph.nodes[1]["pos"] == (41, 50))
+edu.on_align(None, "Links uitlijnen")
+check("uitlijnen via het menu; menu springt terug", len({cvu.graph.nodes[u]["pos"][0] for u in cvu.graph.nodes}) == 1 and fake.values[edu.align_combo] == editor.ALIGN_TITLE)
+before = edu.zoom
+edu.fit_view(); frame_u = edu.draw
+check("alles in beeld verandert zoom/scroll", edu.pending_scroll is not None and 0.3 <= edu.zoom <= 1.5)
+edu.toggle_help()
+check("F1 opent het hulpvenster", edu.help_open and fake.config["help_win"]["show"] is True)
+fake.pressed = {editor.KEY_F1}; edu.handle_input(); fake.pressed = set()
+check("F1 sluit hem weer", not edu.help_open)
+check("hulp: zoeken op woord", [h for h, _, _ in edu.help_entries("clip")][0].startswith("clip") and len(edu.help_entries("zzzzzz")) == 0 and len(edu.help_entries("")) == len(proto.SPEC["nodes"]))
+edu.pong = dict(PONG, supported=set(range(53)))
+check("hulp: nodes die deze MCU niet kent zijn gemarkeerd", any(off for _, _, off in edu.help_entries("adc")) and not any(off for hd, _, off in edu.help_entries("clip") if hd.startswith("clip")))
+edu.zoom = 1.0
+x, y, w, h = cvu.rect(1)
+fake.pos = [x + w / 2, y + 10]; fake.hovered = True
+edu.handle_input(); edu.draw(); check("geen uitleg direct bij hoveren", edu._tip is None)
+CLOCK[0] += 1.0
+edu.handle_input(); edu.draw()
+check("uitleg verschijnt na stilhouden boven een box", edu._tip and "abs" in edu._tip[0].lower(), edu._tip)
+check("uitleg wordt getekend", any(d[0] == "draw_text" and "ingangen" in str(d[1][1]).lower() for d in fake.draws))
+fake.pos = [1900, 1100]
+edu.handle_input(); edu.draw()
+check("uitleg weg als de muis wegbeweegt", edu._tip is None)
+ed2 = editor.Editor(); ed2.build(); ed2.set_msg("graph niet gestuurd: lus"); 
+check("foutmelding is rood", ed2.note_err is True)
+ed2.set_msg("opgeslagen: patch.json")
+check("gewone melding is niet rood", ed2.note_err is False)
+ed2.cv.graph.add_node("abs"); ed2.cv.graph.add_node("neg")
+ed2.cv.graph.connect(1, 2, 0)
+ed2.err_until[1] = float("inf")
+ed2.push_program()
+check("rode box verdwijnt bij een geslaagde compilatie", 1 not in ed2.err_until, ed2.err_until)
+fake.hovered = True
+
+
+# 16. IO-uitleg en uitlijngeleiders
+edt = editor.Editor(); edt.build(); edt.link = None
+ct = edt.cv
+cl = ct.graph.add_node("clip", [], (50, 50)); ab = ct.graph.add_node("abs", [], (50, 200)); ct.graph.connect(ab, cl, 0)
+tl = edt.tip_lines(("inlet", cl, 1))
+check("inlet-uitleg: nummer, naam, beschrijving, standaard", "ingang 2/3: lo - ondergrens" == tl[0] and "niet verbonden" in tl[1] and "argument" in tl[2], tl)
+tl = edt.tip_lines(("inlet", cl, 0))
+check("inlet-uitleg: waar de draad vandaan komt", tl[1] == "komt van: abs", tl)
+tl = edt.tip_lines(("outlet", cl, 0))
+check("outlet-uitleg beschrijft de uitkomst", "vastgezet tussen lo en hi" in tl[0], tl)
+mk = ct.graph.add_node("mc.split", [2, 3], (200, 50))
+check("mc.split-uitgang noemt het aantal kanalen", "3" in edt.tip_lines(("outlet", mk, 1))[0] and "overige" in edt.tip_lines(("outlet", mk, 2))[0], edt.tip_lines(("outlet", mk, 1)))
+other_box = ct.graph.add_node("neg", [], (300, 120))
+ct.drag = {"kind": "move", "start": (0, 0), "orig": {other_box: (300, 120)}, "guides": [("v", 50.0, 40, 150)]}
+fake.draws.clear(); edt.draw()
+check("uitlijnlijn getekend (doorzichtig)", any(d[0] == "draw_line" and len(d[2].get("color", ())) == 4 and d[2]["color"][3] < 255 for d in fake.draws if len(d) > 2 and isinstance(d[2], dict)), "")
+ct.drag = None
+ct.sel = {cl, ab}
+edt.do_encapsulate()
+pp = next(u for u, n in ct.graph.nodes.items() if editor.TYPES[n["type"]]["name"] == "patcher")
+check("Ctrl+E maakt een patcher van de selectie", ct.sel == {pp} and cl not in ct.graph.nodes)
+ct.enter(pp); fake.draws.clear(); edt.draw()
+check("in het subpatch: broodkruimel in de werkbalk", "patcher" in fake.values.get(edt.crumb, ""), fake.values.get(edt.crumb))
+edt.do_leave(); edt.draw()
+check("terug: broodkruimel leeg", fake.values.get(edt.crumb, "x") == "" and ct.path == [])
+edt.pong = dict(PONG, supported=set(range(53)))
+check("hulp: patcher/inlet/outlet gelden niet als 'niet beschikbaar'", not any(off for hd, _, off in edt.help_entries("") if hd.split()[0] in ("patcher", "inlet", "outlet")))
+edt.pong = None
+
+# ---- opslaan als, een patchbestand plakken en bestanden op het venster slepen ----
+edt = editor.Editor(); edt.build(); edt.link = None
+ct = edt.cv
+a1 = ct.graph.add_node("adc", [], (10, 10)); s1 = ct.graph.add_node("slider", [], (10, 60)); m1 = ct.graph.add_node("*", [], (10, 110))
+ct.graph.connect(a1, m1, 0); ct.graph.connect(s1, m1, 1); ct.graph.nodes[s1]["val"] = 0.25
+cc = ct.graph.add_node("midi.cc", [2, 74], (200, 10)); ct.graph.nodes[cc]["learn"] = {"kind": "cc", "ch": 2, "cc": 74}
+tmpd = tempfile.mkdtemp()
+edt.on_save_as("saveas_dlg", {"file_path_name": os.path.join(tmpd, "mijn.json.json")})
+saved = os.path.join(tmpd, "mijn.json")
+check("Opslaan als: schrijft het bestand (dubbele .json eraf)", os.path.exists(saved) and fake.values.get(edt.file_name) == saved, os.listdir(tmpd))
+edt.on_save_as("saveas_dlg", {"file_path_name": os.path.join(tmpd, "zonder")})
+check("Opslaan als: .json erbij als die ontbreekt", os.path.exists(os.path.join(tmpd, "zonder.json")), os.listdir(tmpd))
+text = open(saved, encoding="utf-8").read()
+edt2 = editor.Editor(); edt2.build(); edt2.link = None
+fake.clip = text
+edt2.do_paste((300, 300))
+g2 = edt2.cv.graph
+names = sorted(editor.TYPES[n["type"]]["name"] for n in g2.nodes.values())
+check("patchbestand plakken: alle boxes erin", names == sorted(["adc", "slider", "*", "midi.cc"]), names)
+check("patchbestand plakken: draden, waarden en learn mee", len(g2.links) == 2 and any(n.get("val") == 0.25 for n in g2.nodes.values())
+      and any(n.get("learn", {}).get("cc") == 74 for n in g2.nodes.values()), (g2.links,))
+check("patchbestand plakken: melding", "patch geplakt" in edt2.note, edt2.note)
+edt2.do_undo()
+check("patchbestand plakken: Ctrl+Z haalt alles weg", not edt2.cv.graph.nodes)
+fake.clip = "geen json"; edt2.cv.clipboard = None
+before = len(edt2.cv.graph.nodes); edt2.do_paste(None)
+check("onzin op het klembord: er gebeurt niets", len(edt2.cv.graph.nodes) == before)
+ct.sel = {cc}; edt.do_copy(); ct.sel = set()
+edt.do_paste((400, 10))
+check("Ctrl+C/Ctrl+V houdt de MIDI-learn van een box", sum(1 for n in ct.graph.nodes.values() if n.get("learn", {}).get("cc") == 74) == 2)
+edt3 = editor.Editor(); edt3.build(); edt3.link = None
+editor.dropfiles._dropped.append(saved)
+edt3.frame()
+check("bestand op het venster gesleept: geopend", len(edt3.cv.graph.nodes) == 4 and edt3.cur_path == saved, (edt3.note, edt3.cur_path))
+editor.dropfiles._dropped.append(os.path.join(tmpd, "x.txt"))
+edt3.frame()
+check("gesleept bestand dat geen .json is: melding", "geen .json" in edt3.note, edt3.note)
+edt3.cv.graph.add_node("neg", [], (0, 0))
+editor.dropfiles._dropped.append(saved)
+edt3.frame()
+check("slepen met niet-opgeslagen wijzigingen: eerst de vraag", edt3._load_pending and fake.config.get("load_modal", {}).get("show"), "")
+
+print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
+sys.exit(1 if failed else 0)
