@@ -1,5 +1,5 @@
 {
- "protocol_version": 10,
+ "protocol_version": 11,
  "baud": 115200,
  "sample_rate": 48000,
  "report_hz": 1000,
@@ -8,9 +8,9 @@
   "out_cells": 120,
   "prog_bytes": 1024,
   "meta_bytes": 16384,
-  "pool_floats": 1048576,
   "buffers": 16,
-  "dsp_slots": 128
+  "pool_fast_bytes": 65536,
+  "pool_big_bytes": 62914560
  },
  "io": {
   "adc": 10,
@@ -47,8 +47,7 @@
   "BAD_OP": 5,
   "BAD_IMM": 6,
   "TOO_BIG": 7,
-  "BAD_VALUE": 8,
-  "NO_MEM": 9
+  "BAD_VALUE": 8
  },
  "nodes": [
   {
@@ -1676,9 +1675,10 @@
    ],
    "dsp": {
     "class": "Oscillator",
-    "group": "synth"
+    "group": "synth",
+    "size": 72
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "oscillator met acht golfvormen (de polyblep-vormen zijn bandbegrensd) (DaisySP Oscillator)",
    "out": "het signaal (-amp..amp)"
   },
@@ -1708,9 +1708,10 @@
    ],
    "dsp": {
     "class": "Fm2",
-    "group": "synth"
+    "group": "synth",
+    "size": 128
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "FM met twee operators (een sinus moduleert een sinus) (DaisySP Fm2)",
    "out": "het signaal -1..1"
   },
@@ -1740,9 +1741,10 @@
    ],
    "dsp": {
     "class": "FormantOscillator",
-    "group": "synth"
+    "group": "synth",
+    "size": 48
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "formant-oscillator (plaits) (DaisySP FormantOscillator)",
    "out": "het signaal"
   },
@@ -1814,9 +1816,10 @@
    ],
    "dsp": {
     "class": "HarmonicOscillator<8>",
-    "group": "synth"
+    "group": "synth",
+    "size": 128
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "additieve oscillator: acht sinussen op veelvouden van freq (DaisySP HarmonicOscillator<8>)",
    "out": "het signaal"
   },
@@ -1882,9 +1885,10 @@
    ],
    "dsp": {
     "class": "OscillatorBank",
-    "group": "synth"
+    "group": "synth",
+    "size": 144
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "string-machine-achtige bank van zeven zaag- en blokgolven in octaven (DaisySP OscillatorBank)",
    "out": "het signaal"
   },
@@ -1914,9 +1918,10 @@
    ],
    "dsp": {
     "class": "VariableSawOscillator",
-    "group": "synth"
+    "group": "synth",
+    "size": 56
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "zaagtand met variabele vorm (plaits) (DaisySP VariableSawOscillator)",
    "out": "het signaal"
   },
@@ -1958,9 +1963,10 @@
    ],
    "dsp": {
     "class": "VariableShapeOscillator",
-    "group": "synth"
+    "group": "synth",
+    "size": 72
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "oscillator die continu van zaag via driehoek naar blok gaat, met hard sync (plaits) (DaisySP VariableShapeOscillator)",
    "out": "het signaal"
   },
@@ -1996,9 +2002,10 @@
    ],
    "dsp": {
     "class": "VosimOscillator",
-    "group": "synth"
+    "group": "synth",
+    "size": 56
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "VOSIM-formantoscillator (plaits) (DaisySP VosimOscillator)",
    "out": "het signaal"
   },
@@ -2034,9 +2041,10 @@
    ],
    "dsp": {
     "class": "ZOscillator",
-    "group": "synth"
+    "group": "synth",
+    "size": 64
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "Z-oscillator: formant met een sync-achtige klank (plaits) (DaisySP ZOscillator)",
    "out": "het signaal"
   },
@@ -2072,9 +2080,10 @@
    ],
    "dsp": {
     "class": "GrainletOscillator",
-    "group": "synth"
+    "group": "synth",
+    "size": 64
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "grainlet-oscillator (plaits) (DaisySP GrainletOscillator)",
    "out": "het signaal"
   },
@@ -2115,9 +2124,10 @@
    ],
    "dsp": {
     "class": "Adsr",
-    "group": "control"
+    "group": "control",
+    "size": 72
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "ADSR-envelope (DaisySP Adsr)",
    "out": "de envelope 0..1"
   },
@@ -2164,9 +2174,10 @@
    ],
    "dsp": {
     "class": "AdEnv",
-    "group": "control"
+    "group": "control",
+    "size": 88
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "attack/decay-envelope (DaisySP AdEnv)",
    "out": "de envelope min..max"
   },
@@ -2184,9 +2195,10 @@
    ],
    "dsp": {
     "class": "Metro",
-    "group": "control"
+    "group": "control",
+    "size": 24
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "metronoom: geeft regelmatig een tik (DaisySP Metro)",
    "out": "1 in het sample van een tik, anders 0"
   },
@@ -2209,9 +2221,10 @@
    ],
    "dsp": {
     "class": "Maytrig",
-    "group": "control"
+    "group": "control",
+    "size": 16
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "kanstrigger: bij elke stijgende flank wordt (met kans prob) besloten of deze gate/trigger doorkomt (DaisySP Maytrig)",
    "out": "de gate als hij doorgelaten wordt, anders 0"
   },
@@ -2239,9 +2252,10 @@
    ],
    "dsp": {
     "class": "SampleHold",
-    "group": "control"
+    "group": "control",
+    "size": 16
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "sample and hold / track and hold (DaisySP SampleHold)",
    "out": "de vastgehouden waarde"
   },
@@ -2259,9 +2273,10 @@
    ],
    "dsp": {
     "class": "SmoothRandomGenerator",
-    "group": "control"
+    "group": "control",
+    "size": 32
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "vloeiend willekeurig signaal (DaisySP SmoothRandomGenerator)",
    "out": "willekeurige waarde -1..1"
   },
@@ -2319,9 +2334,10 @@
    ],
    "dsp": {
     "class": "AnalogBassDrum",
-    "group": "drums"
+    "group": "drums",
+    "size": 192
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "analoge (808-achtige) basdrum (DaisySP AnalogBassDrum)",
    "out": "het signaal"
   },
@@ -2373,9 +2389,10 @@
    ],
    "dsp": {
     "class": "AnalogSnareDrum",
-    "group": "drums"
+    "group": "drums",
+    "size": 568
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "analoge (808-achtige) snaredrum (DaisySP AnalogSnareDrum)",
    "out": "het signaal"
   },
@@ -2439,9 +2456,10 @@
    ],
    "dsp": {
     "class": "SyntheticBassDrum",
-    "group": "drums"
+    "group": "drums",
+    "size": 224
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "synthetische basdrum (DaisySP SyntheticBassDrum)",
    "out": "het signaal"
   },
@@ -2493,9 +2511,10 @@
    ],
    "dsp": {
     "class": "SyntheticSnareDrum",
-    "group": "drums"
+    "group": "drums",
+    "size": 320
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "synthetische snaredrum (DaisySP SyntheticSnareDrum)",
    "out": "het signaal"
   },
@@ -2547,9 +2566,10 @@
    ],
    "dsp": {
     "class": "HiHat<SquareNoise, LinearVCA>",
-    "group": "drums"
+    "group": "drums",
+    "size": 256
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "hihat (blokgolf-ruis, 808-achtig) (DaisySP HiHat<SquareNoise, LinearVCA>)",
    "out": "het signaal"
   },
@@ -2601,9 +2621,10 @@
    ],
    "dsp": {
     "class": "HiHat<RingModNoise, SwingVCA>",
-    "group": "drums"
+    "group": "drums",
+    "size": 504
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "hihat met ringmodulatie-ruis (metaliger) (DaisySP HiHat<RingModNoise, SwingVCA>)",
    "out": "het signaal"
   },
@@ -2638,9 +2659,10 @@
    ],
    "dsp": {
     "class": "Autowah",
-    "group": "effects"
+    "group": "effects",
+    "size": 104
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "auto-wah (envelope-gestuurd filter) (DaisySP Autowah)",
    "out": "het signaal"
   },
@@ -2687,9 +2709,10 @@
    ],
    "dsp": {
     "class": "Chorus",
-    "group": "effects"
+    "group": "effects",
+    "size": 19320
    },
-   "immlen": 1,
+   "immlen": 3,
    "outs": [
     {
      "name": "l",
@@ -2734,9 +2757,10 @@
    ],
    "dsp": {
     "class": "Decimator",
-    "group": "effects"
+    "group": "effects",
+    "size": 64
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "lo-fi: lagere samplerate en minder bits (DaisySP Decimator)",
    "out": "het signaal"
   },
@@ -2777,9 +2801,10 @@
    ],
    "dsp": {
     "class": "Flanger",
-    "group": "effects"
+    "group": "effects",
+    "size": 3904
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "flanger (DaisySP Flanger)",
    "out": "het signaal"
   },
@@ -2802,9 +2827,10 @@
    ],
    "dsp": {
     "class": "Overdrive",
-    "group": "effects"
+    "group": "effects",
+    "size": 24
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "overdrive / zachte vervorming (DaisySP Overdrive)",
    "out": "het signaal"
   },
@@ -2851,9 +2877,10 @@
    ],
    "dsp": {
     "class": "Phaser",
-    "group": "effects"
+    "group": "effects",
+    "size": 77224
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "phaser (DaisySP Phaser)",
    "out": "het signaal"
   },
@@ -2888,9 +2915,10 @@
    ],
    "dsp": {
     "class": "PitchShifter",
-    "group": "effects"
+    "group": "effects",
+    "size": 131232
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "toonhoogte verschuiven (delay-based) (DaisySP PitchShifter)",
    "out": "het signaal"
   },
@@ -2916,9 +2944,10 @@
    ],
    "dsp": {
     "class": "SampleRateReducer",
-    "group": "effects"
+    "group": "effects",
+    "size": 32
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "samplerate verlagen (zonder interpolatie) (DaisySP SampleRateReducer)",
    "out": "het signaal"
   },
@@ -2953,9 +2982,10 @@
    ],
    "dsp": {
     "class": "Tremolo",
-    "group": "effects"
+    "group": "effects",
+    "size": 72
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "tremolo (DaisySP Tremolo)",
    "out": "het signaal"
   },
@@ -2984,9 +3014,10 @@
    ],
    "dsp": {
     "class": "Wavefolder",
-    "group": "effects"
+    "group": "effects",
+    "size": 24
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "wavefolder (DaisySP Wavefolder)",
    "out": "het signaal"
   },
@@ -3021,9 +3052,10 @@
    ],
    "dsp": {
     "class": "Svf",
-    "group": "filters"
+    "group": "filters",
+    "size": 96
    },
-   "immlen": 1,
+   "immlen": 3,
    "outs": [
     {
      "name": "low",
@@ -3092,9 +3124,10 @@
    ],
    "dsp": {
     "class": "LadderFilter",
-    "group": "filters"
+    "group": "filters",
+    "size": 120
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "ladderfilter (moog-achtig, 4 polen) (DaisySP LadderFilter)",
    "out": "het signaal"
   },
@@ -3123,9 +3156,10 @@
    ],
    "dsp": {
     "class": "OnePole",
-    "group": "filters"
+    "group": "filters",
+    "size": 40
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "eenpolig filter (6 dB/oct) (DaisySP OnePole)",
    "out": "het signaal"
   },
@@ -3154,9 +3188,10 @@
    ],
    "dsp": {
     "class": "Soap",
-    "group": "filters"
+    "group": "filters",
+    "size": 64
    },
-   "immlen": 1,
+   "immlen": 3,
    "outs": [
     {
      "name": "bp",
@@ -3183,9 +3218,10 @@
    ],
    "dsp": {
     "class": "DcBlock",
-    "group": "filters"
+    "group": "filters",
+    "size": 16
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "haalt gelijkspanning (dc) uit een signaal (DaisySP DcBlock)",
    "out": "het signaal zonder dc"
   },
@@ -3208,9 +3244,10 @@
    ],
    "dsp": {
     "class": "ClockedNoise",
-    "group": "noise"
+    "group": "noise",
+    "size": 32
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "ruis die met een klok van waarde wisselt (sample and hold op ruis) (DaisySP ClockedNoise)",
    "out": "willekeurige waarde -1..1"
   },
@@ -3228,9 +3265,10 @@
    ],
    "dsp": {
     "class": "Dust",
-    "group": "noise"
+    "group": "noise",
+    "size": 16
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "willekeurige impulsen (DaisySP Dust)",
    "out": "impulsen"
   },
@@ -3254,9 +3292,10 @@
    ],
    "dsp": {
     "class": "FractalRandomGenerator<ClockedNoise, 5>",
-    "group": "noise"
+    "group": "noise",
+    "size": 128
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "fractale ruis (vijf octaven klokruis) (DaisySP FractalRandomGenerator<ClockedNoise, 5>)",
    "out": "willekeurige waarde"
   },
@@ -3309,9 +3348,10 @@
    ],
    "dsp": {
     "class": "Particle",
-    "group": "noise"
+    "group": "noise",
+    "size": 152
    },
-   "immlen": 1,
+   "immlen": 3,
    "outs": [
     {
      "name": "out",
@@ -3362,9 +3402,10 @@
    ],
    "dsp": {
     "class": "String",
-    "group": "physical"
+    "group": "physical",
+    "size": 5248
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "Karplus-Strong-snaar (heeft een excitatie aan de ingang nodig) (DaisySP String)",
    "out": "het signaal"
   },
@@ -3387,9 +3428,10 @@
    ],
    "dsp": {
     "class": "Drip",
-    "group": "physical"
+    "group": "physical",
+    "size": 200
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "druppelgeluid (DaisySP Drip)",
    "out": "het signaal"
   },
@@ -3441,9 +3483,10 @@
    ],
    "dsp": {
     "class": "ModalVoice",
-    "group": "physical"
+    "group": "physical",
+    "size": 400
    },
-   "immlen": 1,
+   "immlen": 3,
    "outs": [
     {
      "name": "out",
@@ -3500,9 +3543,10 @@
    ],
    "dsp": {
     "class": "Resonator",
-    "group": "physical"
+    "group": "physical",
+    "size": 344
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "resonator met 24 modi (rings) (DaisySP Resonator)",
    "out": "het signaal"
   },
@@ -3554,9 +3598,10 @@
    ],
    "dsp": {
     "class": "StringVoice",
-    "group": "physical"
+    "group": "physical",
+    "size": 5376
    },
-   "immlen": 1,
+   "immlen": 3,
    "outs": [
     {
      "name": "out",
@@ -3598,9 +3643,10 @@
    ],
    "dsp": {
     "class": "DelayLine<float, 96000>",
-    "group": "time"
+    "group": "time",
+    "size": 384024
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "delay tot 2 s bij 48 kHz (lineaire interpolatie) (DaisySP DelayLine<float, 96000>)",
    "out": "het vertraagde signaal"
   },
@@ -3645,9 +3691,10 @@
    ],
    "dsp": {
     "class": "Looper",
-    "group": "time"
+    "group": "time",
+    "size": 88
    },
-   "immlen": 2,
+   "immlen": 4,
    "strs": [
     {
      "name": "naam"
@@ -3682,9 +3729,10 @@
    ],
    "dsp": {
     "class": "GranularPlayer",
-    "group": "time"
+    "group": "time",
+    "size": 1152
    },
-   "immlen": 2,
+   "immlen": 4,
    "strs": [
     {
      "name": "naam"
@@ -3726,9 +3774,10 @@
    ],
    "dsp": {
     "class": "CrossFade",
-    "group": "effects"
+    "group": "effects",
+    "size": 32
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "crossfade tussen twee signalen (DaisySP CrossFade)",
    "out": "de mix"
   },
@@ -3751,9 +3800,10 @@
    ],
    "dsp": {
     "class": "Limiter",
-    "group": "effects"
+    "group": "effects",
+    "size": 8
    },
-   "immlen": 1,
+   "immlen": 3,
    "doc": "limiter (piekvolger, houdt het signaal binnen -1..1) (DaisySP Limiter)",
    "out": "het signaal"
   }

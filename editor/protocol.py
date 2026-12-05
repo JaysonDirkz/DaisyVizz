@@ -1,4 +1,4 @@
-"""Framing en berichten tussen PC en MCU (protocol versie 10).
+"""Framing en berichten tussen PC en MCU (protocol versie 11).
 
 Frame op de draad:  COBS( cmd | payload | crc8 ) + 0x00
 CRC-8: polynoom 0x07, startwaarde 0, over cmd+payload. Alle getallen little-endian.
@@ -209,11 +209,7 @@ def decode_stats(payload: bytes):
     ver, overruns, max_load_us, prog_len = struct.unpack("<BHHH", payload[:7])
     if len(payload) >= 9:
         blocksize = struct.unpack("<H", payload[7:9])[0]
-    dsp_used = dsp_cap = 0                              # DaisySP-geheugen in kB (versie 10)
-    if len(payload) >= 13:
-        dsp_used, dsp_cap = struct.unpack("<HH", payload[9:13])
-    return {"version": ver, "overruns": overruns, "max_load_us": max_load_us, "prog_len": prog_len, "blocksize": blocksize,
-            "dsp_used_kb": dsp_used, "dsp_cap_kb": dsp_cap}
+    return {"version": ver, "overruns": overruns, "max_load_us": max_load_us, "prog_len": prog_len, "blocksize": blocksize}
 
 
 def decode_activity(payload: bytes):
@@ -228,7 +224,8 @@ def decode_activity(payload: bytes):
 
 
 def decode_pong(payload: bytes):
-    """ver, cells, out_cells, ntypes | prog_bytes u16, meta_bytes u16 | bitmap | prog_len u16, report_hz u16, cells_div u16, sample_rate u32, flags.
+    """ver, cells, out_cells, ntypes | prog_bytes u16, meta_bytes u16 | bitmap | prog_len u16, report_hz u16, cells_div u16, sample_rate u32, flags
+    | pool_fast u32, pool_big u32 (bytes) | dsp_first, n | n x u16: grootte van elk DaisySP-object in eenheden van 8 bytes (0 = niet ingebouwd).
     Alleen de versie is zeker: een andere versie geeft alleen {"version": ...} (de editor meldt dat)."""
     ver = payload[0]
     if ver != SPEC["protocol_version"]:
@@ -236,10 +233,15 @@ def decode_pong(payload: bytes):
     cells, out_cells, ntypes, prog_bytes, meta_bytes = struct.unpack_from("<BBBHH", payload, 1)
     nb = (ntypes + 7) // 8
     caps = {i for i in range(ntypes) if payload[8 + i // 8] >> (i % 8) & 1}
-    prog_len, hz, div, sr, flags = struct.unpack_from("<HHHIB", payload, 8 + nb)
+    at = 8 + nb
+    prog_len, hz, div, sr, flags = struct.unpack_from("<HHHIB", payload, at)
+    at += 11
+    fast, big, first, n = struct.unpack_from("<IIBB", payload, at)
+    sizes = struct.unpack_from(f"<{n}H", payload, at + 10)
     return {"version": ver, "cells": cells, "out_cells": out_cells, "prog_bytes": prog_bytes, "meta_bytes": meta_bytes,
             "ntypes": ntypes, "supported": caps, "prog_len": prog_len, "report_hz": hz, "cells_div": div,
-            "sample_rate": sr, "flags": flags}
+            "sample_rate": sr, "flags": flags, "pool_fast": fast, "pool_big": big,
+            "dsp_size": {first + k: 8 * v for k, v in enumerate(sizes) if v}}
 
 
 def decode_learned(payload: bytes):

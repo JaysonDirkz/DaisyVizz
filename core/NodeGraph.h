@@ -68,19 +68,18 @@ class NodeGraph {
   uint16_t progLen() const { return plen_[active_]; }
   void reset();                                              // wist graph en cellen (zoals RESET van de editor)
 
-  // ---- buffers (nodes buffer/read/write) -----------------------------------------------
-  // Standaard een eigen array van NG_POOL_FLOATS floats. Dat is groot (4 MB): zet hem met -DNG_POOL_SDRAM (libDaisy: C_DEFS) in de SDRAM,
-  // of geef met setBufferPool() je eigen geheugen (dan moet `floats` minstens zo groot zijn als de editor aanneemt: NG_POOL_FLOATS).
-  void setBufferPool(float* mem, size_t floats) { pool_ = mem; poolN_ = floats; }
-
-  // ---- geheugen voor de DaisySP-nodes (-DNG_DAISYSP) ----------------------------------------------------
-  // Twee vaste pools waaruit de kern elke DaisySP-instantie uitdeelt: `fast` (intern RAM) voor kleine objecten
-  // (<= NG_DSP_FAST_OBJ bytes), `big` (SDRAM) voor de rest; is er in de ene geen plek, dan de andere. Standaard eigen arrays van
-  // NG_DSP_FAST_BYTES (64 kB) en NG_DSP_POOL_BYTES (met NG_POOL_SDRAM: de SDRAM min de buffers en 4 MB voor jezelf, 56 MB).
-  // Alleen aanroepen voor de eerste PROG_COMMIT / deserialize(). Geheugen moet 8-byte uitgelijnd zijn.
-  void setDspPool(void* fast, size_t fastBytes, void* big, size_t bigBytes);
-  size_t dspUsed() const;                                    // bytes in gebruik door het draaiende programma (beide pools)
-  size_t dspCapacity() const { return dspCap_[0] + dspCap_[1]; }
+  // ---- de geheugenpool ------------------------------------------------------------------------------------
+  // Een pool voor alles: cellen (in- en uitgangen van de boxes, parameters, constanten, toestand), DaisySP-objecten en buffers.
+  // De EDITOR maakt de indeling; de MCU meldt in PONG hoe groot de pool is en hoeveel bytes elk DaisySP-object nodig heeft,
+  // en controleert bij elke PROG_COMMIT alleen of de indeling klopt (binnen de pool, niets overlapt; anders ERROR(BAD_ADDR)).
+  // Adressen zijn woorden van 4 bytes. De pool bestaat uit twee stukken achter elkaar in die adresruimte:
+  //   snel  (intern RAM)  woorden 0 .. fast/4-1: de cellen (0 .. NG_MAX_CELLS-1), daarna kleine objecten
+  //   groot (SDRAM)       woorden fast/4 .. (fast+big)/4-1: grote objecten en buffers
+  // Standaard eigen arrays van NG_POOL_FAST_BYTES (64 kB) en NG_POOL_BIG_BYTES (met -DNG_POOL_SDRAM in de SDRAM: 64 MB min
+  // NG_SDRAM_RESERVE = 4 MB voor je eigen DSY_SDRAM_BSS, dus 60 MB; zonder SDRAM 4 MB). Eigen geheugen: setPool() voor de eerste
+  // PROG_COMMIT / deserialize(); beide 8-byte uitgelijnd, `fast` minstens 4 * NG_MAX_CELLS bytes (anders false en blijft de oude pool).
+  bool setPool(void* fast, size_t fastBytes, void* big, size_t bigBytes);
+  size_t poolBytes(int part) const { return (size_t)memW_[part] * 4; }    // 0: snel, 1: groot
 
   Stats stats;
   uint16_t cellsDivMs = 50;                                  // interval tussen CELLS-stukjes (editor: SETTINGS)
@@ -101,13 +100,15 @@ class NodeGraph {
   bool sendCells();
   void sendStats();
   void trackPeaks(const float* const* in, float* const* out, size_t n);
-  // buffers
+  // de pool
+  struct Region { uint32_t a, n; };                         // woorden [a, a+n)
+  float* word(uint32_t a) const { return a < memW_[0] ? (float*)mem_[0] + a : (float*)mem_[1] + (a - memW_[0]); }
+  bool regionOf(const uint8_t* p, Region* r) const;         // het geheugen van een instructie (buffer of DaisySP-object)
+  bool inPool(const Region& r) const;                       // binnen een stuk van de pool, niet in de cellen
   void buildBufTable(uint8_t slot);
-  void clearChangedBuffers(uint8_t slot);
-  // DaisySP-instanties (NG_DAISYSP)
-  bool dspPrepare(uint8_t slot, bool keep, uint16_t* at);   // geheugen voor programma `slot`; false = pool vol (bij instructie *at)
-  void dspStartNew(uint8_t slot);                            // de nieuwe instanties van `slot` starten
-  bool dspAlloc(uint8_t slot, uint32_t size, uint8_t pref, uint8_t* pool, uint32_t* off) const;
+  bool isNew(uint8_t slot, const uint8_t* p) const;         // object/buffer zit niet (zo) in het draaiende programma
+  bool prepare(uint8_t slot, uint16_t* at);                 // false: een nieuw object/buffer overlapt het draaiende programma
+  void startNew(uint8_t slot);                              // nieuwe buffers wissen, nieuwe DaisySP-objecten starten
   // graph
   void runSample(const uint8_t* prog, uint16_t plen, const float* const* in, float* const* out, size_t s);
   // midi
@@ -132,24 +133,18 @@ class NodeGraph {
   struct NrpnSlot { volatile uint32_t key; volatile uint16_t val; };
   NrpnSlot nrpn_[kNrpnSlots];
 
-  float m_[NG_MAX_CELLS];
+  float* m_;                               // de cellen: het begin van het snelle deel van de pool
   uint8_t prog_[2][NG_MAX_PROG];
   uint16_t plen_[2];
   volatile uint8_t active_;
   bool patching_;
   uint8_t watch_;
   uint8_t meta_[NG_META_BYTES];
-  struct BufDef { uint32_t off, size; };
-  BufDef bufs_[2][NG_NBUF];                // per programma: waar elke buffer ligt
+  struct BufDef { float* mem; uint32_t off, size; };
+  BufDef bufs_[2][NG_NBUF];                // per programma: waar elke buffer ligt (size 0 = geen)
   const BufDef* curBuf_;                   // tabel van het programma dat nu draait (alleen audio-kant)
-  // per programma en instantienummer: waar het DaisySP-object staat (op 0 = geen)
-  struct DspInst { uint32_t off, size; uint8_t op, pool, buf, fresh; };
-  DspInst dsp_[2][NG_DSP_SLOTS];
-  const DspInst* curDsp_;
-  uint8_t* dspMem_[2];                     // 0: intern RAM, 1: SDRAM
-  size_t dspCap_[2];
-  float* pool_;
-  size_t poolN_;
+  uint8_t* mem_[2];                        // de pool: 0 snel (intern RAM), 1 groot (SDRAM)
+  uint32_t memW_[2];                       // grootte in woorden
   volatile float inPk_[kAudioIn], outPk_[kAudioOut];   // piek per kanaal sinds het laatste ACTIVITY-bericht
   volatile uint8_t midiInN_, midiOutN_;                  // aantal MIDI-berichten sinds het laatste ACTIVITY-bericht (verzadigt op 255)
   uint32_t lastAct_;

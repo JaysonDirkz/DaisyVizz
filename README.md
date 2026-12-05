@@ -109,11 +109,11 @@ Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld g
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 
-## Protocol (versie 10)
+## Protocol (versie 11)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`.
-MCU -> PC: `PONG` (versie, limieten, bitmap van ondersteunde nodetypes, lengte van het draaiende programma, samplerate, MIDI-vlag), `SAVED`, `DUMP(soort, ...)` (kop, programma, alle cellen, meta, einde), `ERROR(code, detail)`, `STATS` (1 Hz),
+MCU -> PC: `PONG` (versie, limieten, bitmap van ondersteunde nodetypes, lengte van het draaiende programma, samplerate, MIDI-vlag, grootte van de geheugenpool en van elk DaisySP-object), `SAVED`, `DUMP(soort, ...)` (kop, programma, alle cellen, meta, einde), `ERROR(code, detail)`, `STATS` (1 Hz),
 `CELLS(eerste, n, waarden)` (de eerste `watch_n` uitgangscellen), `COMMITTED`, `LEARNED(soort, kanaal, nummer)`, `ACTIVITY`.
 `LEARN(2)` wacht alleen op een NRPN (CC 99/98 en dan CC 6/38); dat komt terug als `LEARNED(3, kanaal, MSB, LSB)` (4 bytes, nummer = MSB * 128 + LSB).
 `ACTIVITY` (20 keer per seconde): piek van alle audio-in- en uitgangen, aantal MIDI-berichten in/uit, en het laatst ontvangen MIDI-bericht (status, d1, d2) met een volgnummer.
@@ -121,9 +121,13 @@ De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 i
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
 
-Versie 10 voegt de DaisySP-nodes toe (nodetypes 80 en hoger): een instructie `[op][dst][ingangen...][instantie][buffer-id?]`, met instantie < `NG_DSP_SLOTS` (128) en
-uniek in het programma (anders `ERROR(BAD_IMM)`). Het geheugen deelt de MCU zelf uit een pool; past een object niet, dan `ERROR(NO_MEM, offset)` en blijft het oude programma.
-`STATS` heeft daarvoor twee extra `u16`'s: DaisySP-geheugen in gebruik en totaal, in kB. Een firmware zonder `NG_DAISYSP` meldt de nodes niet in de PONG-bitmap en weigert ze (`BAD_OP`).
+Versie 11: **een geheugenpool voor alles, ingedeeld door de editor.** De MCU heeft een pool van woorden (4 bytes) in twee stukken: snel (intern RAM; woord 0..249 zijn
+de cellen: in- en uitgangen, parameters, constanten, toestand) en groot (SDRAM). PONG meldt de grootte van beide en hoeveel bytes elk DaisySP-object op deze firmware
+inneemt; de editor plaatst daarmee de DaisySP-objecten (`[op][dst][ingangen...][adres u24][buffer-id?]`, nodetypes 80 en hoger) en de buffers (`buffer`: `[id][adres u24][grootte u24]`).
+De MCU deelt zelf niets uit: hij controleert alleen of alles binnen de pool ligt, 8-byte uitgelijnd is en niets overlapt, en of een nieuw object of een nieuwe buffer
+niets overlapt wat het draaiende programma nog gebruikt (hij start/wist die voor de wissel); anders `ERROR(BAD_ADDR, offset)` en blijft het oude programma.
+Past iets niet, dan meldt de editor dat zelf bij de box. Een firmware zonder `NG_DAISYSP` meldt de nodes niet in de PONG-bitmap en weigert ze (`BAD_OP`).
+Versie 10 (DaisySP met een pool die de MCU zelf uitdeelde) en 9 zijn niet compatibel.
 Versie 8 verschilde van 7 alleen in de nummering van de nodetypes (de Arduino Nano-nodes zijn eruit). Editor en firmware moeten dezelfde versie hebben;
 een graph die een oudere firmware in het flash bewaarde wordt niet geladen (patchbestanden wel: die gebruiken namen).
 

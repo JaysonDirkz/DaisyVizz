@@ -24,7 +24,8 @@ def main_daisy():
     lim = spec["limits"]
     assert [n["id"] for n in nodes] == list(range(len(nodes)))
     assert lim["cells"] <= 255 and lim["out_cells"] <= 127 and lim["out_cells"] <= lim["cells"], "mc-verwijzingen >= 128 zijn voor virtuele boxes"
-    assert lim["dsp_slots"] <= 255
+    assert lim["pool_fast_bytes"] % 8 == 0 and lim["pool_fast_bytes"] >= 4 * lim["cells"] and lim["pool_big_bytes"] % 8 == 0
+    assert (lim["pool_fast_bytes"] + lim["pool_big_bytes"]) // 4 < 1 << 24, "pooladressen zijn 24 bit (woorden van 4 bytes)"
     assert lim["meta_bytes"] >= 2 * lim["out_cells"] and lim["prog_bytes"] <= 65535 and lim["meta_bytes"] <= 65535   # u16 offsets in het protocol
     L = [
         "// GENERATED door tools/gen_header.py uit shared/nodes.json - niet met de hand bewerken",
@@ -38,7 +39,9 @@ def main_daisy():
         f"#define NG_OUT_CELLS {lim['out_cells']}",
         f"#define NG_MAX_PROG {lim['prog_bytes']}",
         f"#define NG_META_BYTES {lim['meta_bytes']}",
-        f"#define NG_POOL_FLOATS {lim['pool_floats']}",
+        "// standaardgrootte van de geheugenpool (bytes): snel deel (intern RAM, begint met de cellen) en groot deel (SDRAM, met NG_POOL_SDRAM)",
+        f"#define NG_POOL_FAST_DEFAULT {lim['pool_fast_bytes']}u",
+        f"#define NG_POOL_BIG_DEFAULT {lim['pool_big_bytes']}u",
         f"#define NG_NBUF {lim['buffers']}",
         f"#define NG_NADC {spec['io']['adc']}",
         f"#define NG_NDAC {spec['io']['dac']}",
@@ -58,12 +61,10 @@ def main_daisy():
     dsp = [bool(n.get("dsp")) for n in nodes]
     first = next((i for i, d in enumerate(dsp) if d), len(nodes))
     assert all(dsp[first:]), "DaisySP-nodes staan achteraan in nodes.json"
-    assert all(n["immlen"] == 1 + len(n["strs"]) and not n["state"] and not n["imm"] for n in nodes if n.get("dsp"))
-    L.append("// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][instantie][buffer-id?]")
+    assert all(n["immlen"] == 3 + len(n["strs"]) and not n["state"] and not n["imm"] for n in nodes if n.get("dsp"))
+    L.append("// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][adres u24][buffer-id?]")
     L.append(f"#define NG_DSP_FIRST {first}")
     L.append(f"#define NG_DSP_MAXIN {max([len(n['inputs']) for n in nodes if n.get('dsp')] or [1])}")
-    L.append("// aantal DaisySP-instanties per programma (instantienummers 0..NG_DSP_SLOTS-1, de editor deelt ze uit; het geheugen komt uit een pool)")
-    L.append(f"#define NG_DSP_SLOTS {lim['dsp_slots']}")
     nb = (len(nodes) + 7) // 8
 
     def bitmap(sel):

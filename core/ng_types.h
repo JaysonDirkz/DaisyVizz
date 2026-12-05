@@ -2,14 +2,16 @@
 #pragma once
 #include <stdint.h>
 
-#define NG_PROTOCOL_VERSION 10
+#define NG_PROTOCOL_VERSION 11
 #define NG_DEFAULT_SAMPLE_RATE 48000
 #define NG_REPORT_HZ 1000
 #define NG_MAX_CELLS 250
 #define NG_OUT_CELLS 120
 #define NG_MAX_PROG 1024
 #define NG_META_BYTES 16384
-#define NG_POOL_FLOATS 1048576
+// standaardgrootte van de geheugenpool (bytes): snel deel (intern RAM, begint met de cellen) en groot deel (SDRAM, met NG_POOL_SDRAM)
+#define NG_POOL_FAST_DEFAULT 65536u
+#define NG_POOL_BIG_DEFAULT 62914560u
 #define NG_NBUF 16
 #define NG_NADC 10
 #define NG_NDAC 10
@@ -40,7 +42,6 @@
 #define NG_ERR_BAD_IMM 6
 #define NG_ERR_TOO_BIG 7
 #define NG_ERR_BAD_VALUE 8
-#define NG_ERR_NO_MEM 9
 
 enum NgNodeType {
   NG_CONST = 0,
@@ -177,17 +178,15 @@ enum NgNodeType {
 };
 #define NG_NTYPES 131
 
-static const uint8_t NG_ILEN[NG_NTYPES] = {0, 4, 3, 4, 4, 4, 4, 4, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 3, 4, 4, 4, 3, 4, 4, 5, 4, 4, 5, 5, 5, 7, 6, 3, 4, 4, 6, 6, 5, 4, 4, 3, 0, 0, 0, 3, 4, 0, 0, 4, 3, 3, 3, 3, 6, 7, 3, 3, 5, 6, 6, 2, 2, 2, 3, 3, 3, 3, 3, 3, 9, 6, 5, 0, 0, 0, 0, 2, 5, 7, 8, 6, 6, 13, 12, 6, 8, 7, 7, 7, 8, 9, 4, 5, 6, 4, 11, 10, 12, 10, 10, 10, 7, 9, 7, 8, 5, 9, 7, 5, 7, 6, 7, 9, 6, 6, 4, 5, 4, 5, 10, 8, 5, 10, 9, 10, 6, 10, 7, 7, 5};
+static const uint8_t NG_ILEN[NG_NTYPES] = {0, 4, 3, 4, 4, 4, 4, 4, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 3, 4, 4, 4, 3, 4, 4, 5, 4, 4, 5, 5, 5, 7, 6, 3, 4, 4, 6, 6, 5, 4, 4, 3, 0, 0, 0, 3, 4, 0, 0, 4, 3, 3, 3, 3, 6, 7, 3, 3, 5, 6, 6, 2, 2, 2, 3, 3, 3, 3, 3, 3, 9, 6, 5, 0, 0, 0, 0, 2, 5, 7, 10, 8, 8, 15, 14, 8, 10, 9, 9, 9, 10, 11, 6, 7, 8, 6, 13, 12, 14, 12, 12, 12, 9, 11, 9, 10, 7, 11, 9, 7, 9, 8, 9, 11, 8, 8, 6, 7, 6, 7, 12, 10, 7, 12, 11, 12, 8, 12, 9, 9, 7};
 static const uint8_t NG_NSTATE[NG_NTYPES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 static const uint8_t NG_NIN[NG_NTYPES] = {0, 2, 1, 2, 2, 2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 1, 2, 2, 3, 2, 2, 3, 3, 3, 5, 3, 1, 1, 1, 3, 3, 2, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 2, 1, 1, 1, 1, 3, 4, 1, 0, 2, 3, 3, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 2, 1, 0, 0, 0, 0, 0, 3, 4, 5, 3, 3, 10, 9, 3, 5, 4, 4, 4, 5, 6, 1, 2, 3, 1, 8, 7, 9, 7, 7, 7, 4, 6, 4, 5, 2, 6, 4, 2, 4, 3, 4, 6, 3, 3, 1, 2, 1, 2, 7, 5, 2, 7, 6, 7, 3, 6, 3, 4, 2};
 static const uint8_t NG_IMMLIM[NG_NTYPES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NG_NADC, NG_NDAC, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 // aantal uitgangscellen (dst, dst+1, ...): 1, of meer bij een node met meerdere uitgangen (midi.in)
 static const uint8_t NG_NOUT[NG_NTYPES] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 5, 1, 1, 2, 1, 1, 1, 1, 2, 1, 1, 2, 1, 2, 1, 1, 1, 1, 1};
-// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][instantie][buffer-id?]
+// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][adres u24][buffer-id?]
 #define NG_DSP_FIRST 80
 #define NG_DSP_MAXIN 10
-// aantal DaisySP-instanties per programma (instantienummers 0..NG_DSP_SLOTS-1, de editor deelt ze uit; het geheugen komt uit een pool)
-#define NG_DSP_SLOTS 128
 // PONG: welke nodetypes deze firmware kent (bitmap, bit i = type i); de DaisySP-nodes alleen met NG_DAISYSP
 #define NG_BITMAP_BYTES 17
 static const uint8_t NG_SUPPORTED[NG_BITMAP_BYTES] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 227, 0, 0, 0, 0, 0, 0, 0};

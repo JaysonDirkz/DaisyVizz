@@ -4,10 +4,9 @@
 // (libDaisy: C_DEFS += -DNG_DAISYSP). Zonder NG_DAISYSP is dit bestand leeg en meldt de firmware de DaisySP-nodes niet
 // in PONG; de editor weigert ze dan.
 //
-// Geheugen: NodeGraph deelt elke instantie uit een vaste pool uit (zie NG_DSP_POOL_BYTES / setDspPool in NodeGraph.h).
-// De editor geeft elke box een instantienummer (0..NG_DSP_SLOTS-1). Bij een PROG_COMMIT krijgt een instantie die nog niet
-// (met hetzelfde type en dezelfde buffer) in het draaiende programma zat nieuw geheugen en wordt ze in de hoofdlus gestart;
-// de rest houdt geheugen en toestand. Geheugen van verdwenen instanties komt meteen na de wissel vrij.
+// Geheugen: elk object staat in de pool van NodeGraph, op het adres in zijn instructie; de editor maakt die indeling (met de
+// groottes die de MCU in PONG meldt, zie size()). Bij een PROG_COMMIT wordt een object dat nog niet (met hetzelfde type, op
+// hetzelfde adres en met dezelfde buffer) in het draaiende programma zat in de hoofdlus gestart; de rest houdt zijn toestand.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

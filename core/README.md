@@ -66,7 +66,7 @@ filters (`svf` met vijf uitgangen, `ladder`, `onepole`, `soap`), ruis, physical 
 Aanzetten in je firmware (zonder deze stappen meldt de firmware de nodes niet en weigert de editor ze):
 ```make
 CPP_SOURCES += DaisyVizz/core/NodeGraphDaisySP.cpp
-C_DEFS      += -DNG_DAISYSP -DNG_POOL_SDRAM   # optioneel: -DNG_DSP_POOL_BYTES=... -DNG_DSP_FAST_BYTES=...
+C_DEFS      += -DNG_DAISYSP -DNG_POOL_SDRAM   # optioneel: -DNG_POOL_FAST_BYTES=... -DNG_POOL_BIG_BYTES=...
 DAISYSP_DIR ?= pad/naar/DaisySP          # libDaisy-stijl; bouw DaisySP eerst (make in DAISYSP_DIR)
 C_INCLUDES  += -I$(DAISYSP_DIR)/Source
 LIBDIR      += -L$(DAISYSP_DIR)/build
@@ -75,20 +75,22 @@ LIBS        += -ldaisysp
 Zie `examples/seed_basic/Makefile` (`USE_DAISYSP = 0` zet het uit).
 
 Hoe het werkt:
-- DaisySP-objecten hebben te veel toestand voor de float-cellen. Ze staan daarom in een **vaste geheugenpool** die de kern zelf uitdeelt; er is geen vast aantal
-  per type. De editor geeft elke box alleen een instantienummer (0..127); de MCU zoekt bij een PROG_COMMIT plek voor elk nieuw object (first-fit) en geeft het
-  geheugen van verdwenen objecten meteen na de wissel terug. Past iets niet, dan meldt de MCU `NO_MEM`, kleurt de editor die box rood en blijft het oude programma draaien.
-- Twee pools: **snel** (intern RAM, `NG_DSP_FAST_BYTES`, standaard 64 kB) voor objecten tot `NG_DSP_FAST_OBJ` (4 kB: oscillatoren, filters, envelopes, drums, ...) en
-  **groot** (`NG_DSP_POOL_BYTES`) voor de rest; is de ene vol, dan gaat een object naar de andere. Met `-DNG_POOL_SDRAM` staat de grote pool in de SDRAM en krijgt hij
-  standaard **alles wat er van de 64 MB SDRAM van de Seed overblijft**: 64 MB - 4 MB buffers - `NG_DSP_SDRAM_RESERVE` (4 MB voor je eigen `DSY_SDRAM_BSS`) = 56 MB.
-  Zonder SDRAM is de grote pool 0 en past alleen wat in de snelle pool past. Alles is met `-D` aan te passen, of geef je eigen geheugen met `graph.setDspPool(fast, n, big, m)`
-  (voor de eerste commit). Ter indicatie: een `delay` kost 384 kB, `pitchshift` 128 kB, `phaser` 75 kB, `chorus` 19 kB, `string`/`stringvoice` 5 kB, een `osc` 72 bytes.
-- Een object houdt geheugen en toestand zolang het in het programma blijft (zelfde nummer, type en buffer). Patchen houdt dus fase, filter en delay-inhoud vast,
-  en een nieuwe box begint schoon (`Init` in de hoofdlus, voor de wissel). Er valt geen audio weg. Een object vervangen kost even ruimte voor oud en nieuw samen.
-- De statusregel van de editor toont het gebruik (`DaisySP 1.2 MB / 56.1 MB`); de MCU stuurt het mee in `STATS`.
+- **Een geheugenpool voor alles**, ingedeeld door de editor: de cellen (in- en uitgangen van de boxes, parameters, constanten, toestand), de DaisySP-objecten en de buffers.
+  De MCU meldt in PONG hoe groot de pool is en hoeveel bytes elk DaisySP-object op deze firmware inneemt (`sizeof`); de editor kiest het adres van elk object en elke
+  buffer en zet het in de instructie. De MCU deelt zelf niets uit en heeft geen allocator of heap: hij controleert alleen de indeling (binnen de pool, uitgelijnd,
+  niets overlapt; anders `BAD_ADDR` en blijft het oude programma). Past iets niet, dan meldt de editor dat bij de box, voordat er iets verstuurd wordt.
+- De pool heeft twee stukken: **snel** (intern RAM, `NG_POOL_FAST_BYTES`, standaard 64 kB, begint met de 250 cellen) voor kleine objecten (tot 4 kB: oscillatoren,
+  filters, envelopes, drums, ...) en **groot** (`NG_POOL_BIG_BYTES`) voor grote objecten en buffers; is het ene vol, dan kiest de editor het andere. Met `-DNG_POOL_SDRAM`
+  staat het grote stuk in de SDRAM en krijgt het standaard **alles van de 64 MB SDRAM van de Seed** op `NG_SDRAM_RESERVE` na (4 MB voor je eigen `DSY_SDRAM_BSS`) = 60 MB.
+  Eigen geheugen: `graph.setPool(fast, n, big, m)` (voor de eerste commit). Ter indicatie (Cortex-M7): een `delay` kost 384 kB, `pitchshift` 128 kB, `phaser` 75 kB,
+  `chorus` 19 kB, `string`/`stringvoice` 5 kB, een `osc` 72 bytes.
+- Een object houdt zijn plek en toestand zolang het in het programma blijft (zelfde type, adres en buffer). Patchen houdt dus fase, filter en delay-inhoud vast,
+  en een nieuwe box begint schoon (`Init` in de hoofdlus, voor de wissel). Er valt geen audio weg. Omdat het oude programma doorloopt tot de wissel, geeft de editor
+  geheugen dat vrijkomt pas bij de volgende compilatie weer uit: een object vervangen kost even ruimte voor oud en nieuw samen.
+- De statusregel van de editor toont het gebruik (`geheugen 1.2 / 60 MB`); dat rekent de editor zelf uit, want hij maakt de indeling.
 - Setters (`SetFreq`, `SetRes`, ...) worden alleen aangeroepen als hun ingang verandert; trigger-ingangen reageren op de stijgende flank.
 - Geen heap en geen statische constructors: objecten worden met placement-new in de pool gebouwd (de SDRAM is pas na `hw.Init()` bruikbaar).
-- Aanname: `process()` draait in de audio-interrupt op dezelfde kern als de hoofdlus (zoals op de Daisy), zodat het geheugen van een oud object na de wissel meteen vrij is.
+- Aanname: `process()` draait in de audio-interrupt op dezelfde kern als de hoofdlus (zoals op de Daisy), zodat het geheugen van een oud object na de wissel vrij is.
 - `looper naam` en `granular naam` werken op een buffer uit `buffer naam grootte`; een looper wist zijn buffer als hij (opnieuw) start.
 - Rekentijd: elk object kost wat het in DaisySP kost (per sample). Zware objecten zijn `pitchshift`, `phaser` (tot 8 polen), `resonator`/`modal`/`stringvoice` (24 modi)
   en `harmosc`; objecten in de SDRAM zijn iets trager dan in het interne RAM. Meet `process()` en houd de cpu-meter in de editor in de gaten.
@@ -101,9 +103,9 @@ Hoe het werkt:
 - **Buffers:** `buffer naam grootte` declareert een buffer (bijv. `buffer loop 48000`), `write naam [modus]` (inputs `index`, `waarde`; uitgang = grootte) en `read naam [modus]` (input `index`), `mc.read naam [modus] n` leest n indexen tegelijk.
   Modus voor een index buiten de buffer: `clip` (vastzetten, standaard), `wrap` (omlopen), `fold` (heen en weer) of `zero` (niet schrijven / 0 lezen). De index wordt naar beneden afgerond.
   Een buffer houdt zijn inhoud bij patchen zolang zijn naam en grootte gelijk blijven; een nieuwe of van grootte veranderde buffer begint leeg. Na een herstart zijn buffers leeg.
-  Het buffergeheugen is `NG_POOL_FLOATS` floats (4 MB) en staat standaard in een eigen array, dus in het interne RAM, waar het niet past: zet het in de SDRAM met
-  `C_DEFS += -DNG_POOL_SDRAM` in je Makefile (let op: libDaisy's Makefile leest `C_DEFS`, niet `CPP_DEFS`), of geef eigen geheugen met `graph.setBufferPool(mem, floats)`
-  (minstens `NG_POOL_FLOATS`, want de editor deelt het geheugen uit). Laad je de graph uit de Daisy terug in de editor, dan komen buffers met hun naam terug als de editor de patch in de Daisy bewaard had;
+  Buffers staan in de geheugenpool (meestal het grote stuk), op de plek die de editor kiest. Zonder SDRAM is het grote stuk 4 MB en past het niet in het interne RAM:
+  zet het in de SDRAM met `C_DEFS += -DNG_POOL_SDRAM` in je Makefile (let op: libDaisy's Makefile leest `C_DEFS`, niet `CPP_DEFS`), of geef eigen geheugen met
+  `graph.setPool(...)`. Laad je de graph uit de Daisy terug in de editor, dan komen buffers met hun naam terug als de editor de patch in de Daisy bewaard had;
   anders als `b0`, `b1`, ... en `mc.read` als losse `read`-boxes.
 - **Meters in de editor:** de bibliotheek meldt 20 keer per seconde de piek van alle 10 ingangen en uitgangen, het aantal MIDI-berichten in/uit en het laatst ontvangen MIDI-bericht; de editor toont dat bovenin, samen met samplerate, blokgrootte en cpu%.
   Voor het cpu-percentage meet jij de duur van `process()` en zet je `graph.stats.max_load_us` (zie het voorbeeld); zonder meting toont de editor `cpu ?`.
@@ -116,7 +118,7 @@ Alle waarden zijn float32; delen door 0 geeft 0, `%` is `fmodf`, bit-nodes werke
 ## Wat getest is en wat niet
 Getest op de PC (`python3 test/test_daisy.py`): de bibliotheek zelf, tegen de echte Python-compiler en het protocol, inclusief elke node tegen een float-referentie.
 DaisySP (`python3 test/test_daisysp.py`, met DaisySP in `$DAISYSP_DIR` of naast deze repository): elke DaisySP-node draait met echte DaisySP-code (eindig, maakt geluid),
-`osc`/`delay`/`adsr`/`svf`/`metro` tegen een referentie, toestand behouden bij patchen, nieuwe objecten starten opnieuw, een volle pool (`NO_MEM`, oud programma blijft) en geen lek bij vervangen, validatie op de MCU, looper/granular op buffers,
+`osc`/`delay`/`adsr`/`svf`/`metro` tegen een referentie, toestand behouden bij patchen, nieuwe objecten starten opnieuw, een volle pool (de editor weigert, oud programma blijft) en geen lek bij vervangen, de controle van de indeling op de MCU, looper/granular op buffers,
 bewaren + herstarten, terughalen uit de MCU (ook met de complete patch), en of het geheugen op een Daisy Seed past (compileren met `arm-none-eabi-g++`).
 **Niet getest:** een complete firmware linken met libDaisy (de kern en de DaisySP-nodes zijn wel los voor de Cortex-M7 gecompileerd), draaien op een Daisy, de USB-CDC- en QSPI-aanroepen in het voorbeeld (die volgen mijn kennis van de libDaisy-API en kunnen per versie afwijken),
 de werkelijke rekentijd per blok (meet `process()` zelf en zet `graph.stats.max_load_us`; de editor toont het) en de echte Dear PyGui-GUI met de Daisy.

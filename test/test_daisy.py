@@ -313,7 +313,7 @@ def test_buffer_adopt():
     ok("adopt + hercompileren: even lang programma (mc.read komt als losse reads terug)", len(c2.program) == len(c.program), (c.program.hex(), c2.program.hex()))
     # fouten
     for bad, frag in ((lambda g: g.add_node("read", ["nope"]), "bestaat niet"), (lambda g: (g.add_node("buffer", ["x", 5]), g.add_node("buffer", ["x", 6])), "al gedeclareerd"),
-                      (lambda g: g.add_node("buffer", ["big", 2000000]), "grootte")):
+                      (lambda g: g.add_node("buffer", ["big", 2000000]), "past niet")):
         gb = Graph(); bad(gb)
         try:
             dev2.compile(gb, dry=True); msg = ""

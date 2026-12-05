@@ -193,7 +193,8 @@ def test_state_and_slots(h):
     y2 = h.run(64)[0]
     ref = [0.5 * math.sin(2 * math.pi * 440 * i / SR) for i in range(64, 128)]
     ok("patchen: de osc loopt door (fase behouden), nieuwe amplitude geldt meteen", all(abs(a - b) < 1e-3 for a, b in zip(y2, ref)), str(y2[:3]))
-    # box weg en een nieuwe osc: die krijgt een ander slot en begint bij fase 0
+    # box weg en een nieuwe osc: die krijgt een ander adres (het oude is in gebruik tot de wissel) en begint bij fase 0
+    old_at = dev._s.dsp[o][1]
     del g.nodes[o]
     g.links = [l for l in g.links if o not in l[:2]]
     o2 = g.add_node("osc", [440])
@@ -202,9 +203,15 @@ def test_state_and_slots(h):
     h.send_all(dev.frames(c3))
     y3 = h.run(4)[0]
     ok("nieuwe osc begint opnieuw (fase 0)", abs(y3[0]) < 1e-6 and abs(y3[1] - math.sin(2 * math.pi * 440 / SR)) < 1e-4, str(y3))
-    ok("nieuwe osc: ander slot dan de verwijderde", dev._s.dsp[o2][1] != 0, str(dev._s.dsp))
+    ok("nieuwe osc: ander adres dan de verwijderde", dev._s.dsp[o2][1] != old_at, str(dev._s.dsp))
+    ok("adressen: na de cellen, even (8-byte uitgelijnd), osc in het snelle deel",
+       dev.cells <= old_at < dev.pool_fast // 4 and old_at % 2 == 0 and dev._s.dsp[o2][1] % 2 == 0, str((old_at, dev._s.dsp)))
+    # nog een compilatie: het adres van de verwijderde osc is weer vrij
+    o3 = g.add_node("osc", [220])
+    dev.compile(g)
+    ok("vrijgekomen geheugen is een compilatie later weer bruikbaar", dev._s.dsp[o3][1] == old_at, str((old_at, dev._s.dsp)))
 
-    # veel instanties van een type: alleen het aantal nummers (NG_DSP_SLOTS) en het geheugen begrenzen
+    # veel objecten van een type: alleen het geheugen begrenst
     g = Graph()
     for _ in range(40):
         g.add_node("osc")
@@ -213,9 +220,9 @@ def test_state_and_slots(h):
 
 
 def test_pool():
-    """Een kleine pool: wat niet past wordt geweigerd (NO_MEM) en het draaiende programma blijft; geheugen komt terug na verwijderen."""
+    """Een kleine pool: de editor deelt hem in en weigert wat niet past (het draaiende programma blijft); geheugen komt terug na verwijderen."""
     big = 3 * 384024 + 1024                              # drie delays (DelayLine<float, 96000> + wrapper) en wat ruimte
-    h = Harness7(dsp=True, defs=("NG_DSP_FAST_BYTES=2048u", f"NG_DSP_POOL_BYTES={big}u"))
+    h = Harness7(dsp=True, defs=("NG_POOL_FAST_BYTES=2048u", f"NG_POOL_BIG_BYTES={big}u"))
     g = Graph()
     a = g.add_node("adc", [0])
     dl = []
@@ -224,61 +231,83 @@ def test_pool():
         g.connect(d, g.add_node("dac", [k]), 0)
         dl.append(d)
     dev, c = load(h, g)
+    ok("pool: PONG meldt de pool", (dev.pool_fast, dev.pool_big) == (2048, big), str((dev.pool_fast, dev.pool_big)))
     ok("pool: drie delays passen", not h.errors(), str(h.errors()))
     d4 = g.add_node("delay", [9]); g.connect(a, d4, 0)
-    c2 = dev.compile(g); h.events.clear(); h.send_all(dev.frames(c2))
-    errs = h.errors()
-    ok("pool: de vierde delay -> NO_MEM bij die box", errs and errs[0][0] == "NO_MEM" and c2.offsets.get(errs[0][1]) == d4, str((errs, c2.offsets)))
+    try:
+        dev.compile(g); err = None
+    except GraphError as e:
+        err = e
+    ok("pool: de vierde delay past niet: de editor meldt het bij die box", err is not None and err.uid == d4 and "past niet" in str(err), repr(err))
     h.adc(0, [1.0]); y = h.run(1)[0]; h.adc(0, [0.0]); y += h.run(8)[0]
     ok("pool: het oude programma draait door (delay 3)", y[3] == 1.0, str(y))
     # twee delays houden; de eerste steeds vervangen: dat kost tijdelijk ruimte voor oud en nieuw, en mag niet lekken
-    dev.reset()
     g.remove_node(d4); g.remove_node(dl[2])
+    c3 = dev.compile(g); h.events.clear(); h.send_all(dev.frames(c3))   # eerst weghalen: dat geheugen is pas na deze wissel vrij
     d1 = dl[0]
     fails = 0
     for k in range(30):
         g.remove_node(d1)
         d1 = g.add_node("delay", [3]); g.connect(a, d1, 0)
         g.connect(d1, g.add_node("dac", [0]), 0)
-        c4 = dev.compile(g); h.events.clear(); h.send_all(dev.frames(c4)); h.run(1)
+        try:
+            c4 = dev.compile(g)
+        except GraphError:
+            fails += 1
+            continue
+        h.events.clear(); h.send_all(dev.frames(c4)); h.run(1)
         fails += bool(h.errors())
-    ok("pool: 30 keer een delay vervangen zonder NO_MEM (geheugen komt terug)", fails == 0, str(fails))
+    ok("pool: 30 keer een delay vervangen zonder 'past niet' (geheugen komt terug)", fails == 0, str(fails))
     h.adc(0, [1.0]); y = h.run(1)[0]; h.adc(0, [0.0]); y += h.run(8)[0]
     ok("pool: de vervangen delay werkt", y[3] == 1.0, str(y))
-    # kleine objecten: de snelle pool (2 kB) loopt vol, dan gaan ze naar de grote
+    # kleine objecten: het snelle deel (2 kB, waarvan 1 kB cellen) loopt vol, dan gaan ze naar het grote
     g = Graph()
     for _ in range(20):
         g.add_node("svf")
     dev, c = load(h, g)
-    ok("pool: kleine objecten passen ook in de grote pool als de snelle vol is", not h.errors(), str(h.errors()))
-    # STATS meldt het gebruik
-    h.events.clear(); h.poll(100000); h.poll(200000)
-    st = [proto.decode_stats(pl) for pl in h.of("STATS")]
-    ok("STATS: DaisySP-geheugen in kB", st and st[-1]["dsp_cap_kb"] == (2048 + big) // 1024 and st[-1]["dsp_used_kb"] > 0, str(st[-1:]))
+    at = sorted(v[1] for v in dev._s.dsp.values())
+    ok("pool: kleine objecten gaan naar het grote deel als het snelle vol is",
+       not h.errors() and at[0] < 2048 // 4 <= at[-1], str((h.errors(), at)))
+    used, cap = dev.mem_usage()
+    ok("pool: de editor weet hoeveel er bezet is", cap == 2048 + big and used >= 4 * dev.cells + 20 * dev.dsp_size[LOOKUP["svf"]["id"]], str((used, cap)))
     h.close()
 
 
 def test_validation(h):
+    """De MCU deelt niets meer uit, maar controleert de indeling van de editor: binnen de pool, uitgelijnd, niets overlapt."""
     dev, _ = connect(h)
-    op = LOOKUP["osc"]["id"]
-    nin = len(LOOKUP["osc"]["inputs"])
+    osc, adsr = LOOKUP["osc"], LOOKUP["adsr"]
+    f = dev.pool_fast // 4
+    w = dev.dsp_words(osc["id"])
 
-    def prog(*ins):
-        out = bytearray()
-        for dst, slot in ins:
-            out += bytes([op, dst] + [200] * nin + [slot])
-        return bytes(out)
-    slots = proto.SPEC["limits"]["dsp_slots"]
-    for name, p, want in (("instantienummer >= NG_DSP_SLOTS", prog((0, slots)), "BAD_IMM"),
-                          ("twee boxes op een nummer", prog((0, 3), (1, 3)), "BAD_IMM"),
-                          ("osc en adsr op een nummer", prog((0, 3)) + bytes([LOOKUP["adsr"]["id"], 1] + [200] * len(LOOKUP["adsr"]["inputs"]) + [3]), "BAD_IMM"),
-                          ("twee nummers", prog((0, 3), (1, 4)), None)):
-        h.send(proto.msg_reset())
+    def ins(spec, dst, at):
+        return bytes([spec["id"], dst] + [200] * len(spec["inputs"])) + at.to_bytes(3, "big")
+
+    def commit(p, reset=True):
+        if reset:
+            h.send(proto.msg_reset())
         h.events.clear()
         h.send(proto.msg_prog_write(0, p))
         h.send(proto.msg_prog_commit(len(p), 0))
-        errs = [e[0] for e in h.errors()]
+        return [e[0] for e in h.errors()]
+    lo = (dev.cells + 1) & ~1
+    for name, p, want in (("object in de cellen", ins(osc, 0, 100), "BAD_ADDR"),
+                          ("oneven adres", ins(osc, 0, lo + 1), "BAD_ADDR"),
+                          ("buiten de pool", ins(osc, 0, (dev.pool_fast + dev.pool_big) // 4), "BAD_ADDR"),
+                          ("over de grens snel/groot", ins(osc, 0, f - 2), "BAD_ADDR"),
+                          ("twee objecten overlappen", ins(osc, 0, lo) + ins(osc, 1, lo + w - 2), "BAD_ADDR"),
+                          ("osc en adsr op een adres", ins(osc, 0, lo) + ins(adsr, 1, lo), "BAD_ADDR"),
+                          ("twee objecten naast elkaar", ins(osc, 0, lo) + ins(osc, 1, lo + w), None),
+                          ("in het grote deel", ins(osc, 0, f), None)):
+        errs = commit(p)
         ok(f"MCU: {name}", (want in errs) if want else not errs, str(errs))
+    # een nieuw object over een object dat nog draait: geweigerd (de MCU zou het starten terwijl het oude nog loopt)
+    commit(ins(osc, 0, lo))
+    errs = commit(ins(adsr, 0, lo), reset=False)
+    ok("MCU: nieuw object over een draaiend object -> BAD_ADDR", "BAD_ADDR" in errs, str(errs))
+    ok("MCU: het draaiende programma blijft", h.plen == len(ins(osc, 0, lo)), str(h.plen))
+    errs = commit(ins(osc, 0, lo) + ins(adsr, 1, lo + w), reset=False)
+    ok("MCU: hetzelfde object houden en ernaast een nieuw: goed", not errs, str(errs))
 
 
 # ---- buffers: looper en granular ---------------------------------------------------------------------------------
@@ -301,7 +330,8 @@ def test_buffers(h):
     y = []
     for _ in range(20): y += h.run(48)[0]
     ok("looper: speelt de opgenomen lus af (zonder ingang)", max(abs(v) for v in y) > 0.2, str(max(abs(v) for v in y)))
-    ok("looper: slot gebonden aan de buffer", dev._s.dsp[lp][2] == (0, 4800), str(dev._s.dsp[lp]))
+    ok("looper: gebonden aan de buffer, die in het grote deel van de pool staat",
+       dev._s.dsp[lp][2] == dev._s.bufs["lp"] and dev._s.bufs["lp"][0] >= dev.pool_fast // 4, str((dev._s.dsp[lp], dev._s.bufs)))
 
     # granular op een buffer die met write gevuld wordt
     g = Graph()
@@ -389,7 +419,7 @@ def test_recall(h):
     o2 = g2.add_node("osc", [100], (200, 10))
     c3 = dev2.compile(g2)
     slots = [v[1] for v in dev2._s.dsp.values() if v[0] == LOOKUP["osc"]["id"]]
-    ok("recall: een nieuwe osc krijgt een vrij slot", len(slots) == 2 and len(set(slots)) == 2, str(dev2._s.dsp))
+    ok("recall: een nieuwe osc krijgt een eigen adres", len(slots) == 2 and len(set(slots)) == 2, str(dev2._s.dsp))
     h.send_all(dev2.frames(c3))
     ok("recall: nieuwe osc geaccepteerd door de MCU", not h.errors(), str(h.errors()))
 
@@ -412,8 +442,8 @@ def test_memory_budget():
         if len(p) >= 2 and p[1].isdigit():
             sec[p[0]] = int(p[1])
     print(f"(Cortex-M7, met NG_POOL_SDRAM: {sec.get('.bss', 0)} B intern RAM, {sec.get('.sdram_bss', 0)} B SDRAM)")
-    ok("Seed: snelle DaisySP-pool (+ kern) < 128 kB intern RAM", sec.get(".bss", 0) < 128 * 1024, str(sec))
-    ok("Seed: DaisySP-pool + buffers vullen de SDRAM tot op 4 MB na", 60 * 2**20 <= sec.get(".sdram_bss", 0) <= 64 * 2**20 - 4 * 2**20, str(sec))
+    ok("Seed: snel deel van de pool (+ kern) < 128 kB intern RAM", sec.get(".bss", 0) < 128 * 1024, str(sec))
+    ok("Seed: het grote deel vult de SDRAM tot op 4 MB na", sec.get(".sdram_bss", 0) == 64 * 2**20 - 4 * 2**20, str(sec))
 
 
 def main():

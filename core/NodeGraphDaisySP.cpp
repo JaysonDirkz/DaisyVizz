@@ -1,8 +1,8 @@
 // DaisyVizz: de DaisySP-objecten van Electrosmith als nodes. Zie NodeGraphDaisySP.h.
 //
 // Alleen met -DNG_DAISYSP (en DaisySP in het include-pad); anders is dit bestand leeg.
-// Dit bestand kent alleen de typen: grootte, (her)start en een sample rekenen. Het geheugen komt uit de pools van NodeGraph
-// (NG_DSP_FAST_BYTES intern RAM, NG_DSP_POOL_BYTES SDRAM); een instantie wordt daar met placement-new gebouwd als hij (her)start.
+// Dit bestand kent alleen de typen: grootte, (her)start en een sample rekenen. Het geheugen komt uit de pool van NodeGraph, op
+// het adres dat de editor koos (de editor kent de groottes uit PONG); een object wordt daar met placement-new gebouwd als het (her)start.
 //
 // Elke wrapper roept een setter alleen aan als zijn ingang veranderd is (setters als Svf::SetFreq rekenen coefficienten uit),
 // en een trigger-ingang reageert op de stijgende flank (van <= 0 naar > 0).
