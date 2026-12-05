@@ -12,10 +12,11 @@ oriëntatie en verwijst naar de bron.
 | Geheugen | intern RAM (budget voor de kern: 128 kB, zie 3), 64 MB SDRAM, QSPI-flash voor opslag |
 | Audio | 48 kHz, blokgrootte 48 (1 ms per blok); 10 ingangen en 10 uitgangen in de kern (`NG_NADC`/`NG_NDAC`) |
 | Verbinding | USB-CDC of UART naar de PC (115200 baud voor UART) |
-| Bibliotheken | libDaisy (firmware), DaisySP (optioneel, `-DNG_DAISYSP`) |
+| Bibliotheken | de originele libDaisy en DaisySP van Electro-Smith; DaisySP (optioneel, `-DNG_DAISYSP`) vanaf master, niet de tag v1.0.0 (`LadderFilter`, `PitchShifter::Process(const float&)`) |
+| Programma | zonder DaisySP in de interne flash (128 kB, `APP_TYPE = BOOT_NONE`). Met DaisySP is de code ca. 160 kB: via de Daisy-bootloader uit het SRAM (`APP_TYPE = BOOT_SRAM`) met `core/STM32H750IB_sram_bss.lds` (libDaisy's `STM32H750IB_sram.lds` met `.bss` in het SRAM, want de statische data is groter dan het DTCM) |
 | Editor | Python 3 met Dear PyGui (`editor/`); compiler en protocol hebben geen GUI-afhankelijkheden |
 
-Draaien op een echte Daisy en een complete firmware linken met libDaisy zijn **nog niet getest** (zie `core/README.md`).
+Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder DaisySP); draaien op een echte Daisy is **nog niet getest** (zie `core/README.md`).
 
 ## 2. Taakverdeling editor en MCU
 

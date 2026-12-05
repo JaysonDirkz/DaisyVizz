@@ -71,8 +71,23 @@ DAISYSP_DIR ?= pad/naar/DaisySP          # libDaisy-stijl; bouw DaisySP eerst (m
 C_INCLUDES  += -I$(DAISYSP_DIR)/Source
 LIBDIR      += -L$(DAISYSP_DIR)/build
 LIBS        += -ldaisysp
+APP_TYPE     = BOOT_SRAM                 # de code past niet meer in de interne flash, zie hieronder
+LDSCRIPT     = DaisyVizz/core/STM32H750IB_sram_bss.lds
 ```
 Zie `examples/seed_basic/Makefile` (`USE_DAISYSP = 0` zet het uit).
+
+- **DaisySP-versie:** gebruik DaisySP **master** van Electro-Smith. De laatste tag (v1.0.0) is te oud: daar ontbreekt `LadderFilter`
+  en neemt `PitchShifter::Process` een `float&`. Bouw DaisySP na het bijwerken opnieuw (`make` in `DAISYSP_DIR`).
+- **Bootloader:** met de DaisySP-nodes is de code ca. 160 kB (zonder ca. 97 kB), meer dan de 128 kB interne flash. De firmware draait daarom
+  via de [Daisy-bootloader](https://github.com/electro-smith/libDaisy/blob/master/doc/md/_a7_Getting-Started-Daisy-Bootloader.md) uit het SRAM
+  (`APP_TYPE = BOOT_SRAM`, uit de originele libDaisy): flash eenmalig de bootloader met `make program-boot`, daarna je firmware met
+  `make program-dfu` (de bootloader staat bij het opstarten even open voor DFU). `make program` (ST-Link naar de interne flash) werkt dan niet.
+- **Linkerscript:** libDaisy's eigen `STM32H750IB_sram.lds` zet `.bss` in het DTCM (128 kB), maar de statische data van een firmware met
+  DaisyVizz is groter (`sizeof(ng::NodeGraph)` ca. 62 kB, het snelle deel van de pool 48 kB, `PersistentStorage` voor het opslagbeeld
+  2 × 28,7 kB, ...). `core/STM32H750IB_sram_bss.lds` is dezelfde kopie met `.bss` in het SRAM (480 kB, waarvan de code ook een deel gebruikt).
+  Het voorbeeld komt uit op ca. 425 kB SRAM (87%).
+- **QSPI:** de bootloader zet je programma vanaf `0x90040000`; de eerste 256 kB van de QSPI laat hij vrij. `PersistentStorage` op offset 0
+  (het opslagbeeld, ca. 29 kB) past daar.
 
 Hoe het werkt:
 - **Een geheugenpool voor alles**, ingedeeld door de editor: de cellen (in- en uitgangen van de boxes, parameters, constanten, toestand), de DaisySP-objecten en de buffers.
@@ -122,5 +137,6 @@ Getest op de PC (`python3 test/test_daisy.py`): de bibliotheek zelf, tegen de ec
 DaisySP (`python3 test/test_daisysp.py`, met DaisySP in `$DAISYSP_DIR` of naast deze repository): elke DaisySP-node draait met echte DaisySP-code (eindig, maakt geluid),
 `osc`/`delay`/`adsr`/`svf`/`metro` tegen een referentie, toestand behouden bij patchen, nieuwe objecten starten opnieuw, een volle pool (de editor weigert, oud programma blijft) en geen lek bij vervangen, de controle van de indeling op de MCU, looper/granular op buffers,
 bewaren + herstarten, terughalen uit de MCU (ook met de complete patch), en of het geheugen op een Daisy Seed past (compileren met `arm-none-eabi-g++`).
-**Niet getest:** een complete firmware linken met libDaisy (de kern en de DaisySP-nodes zijn wel los voor de Cortex-M7 gecompileerd), draaien op een Daisy, de USB-CDC- en QSPI-aanroepen in het voorbeeld (die volgen mijn kennis van de libDaisy-API en kunnen per versie afwijken),
+Gelinkt met libDaisy en arm-none-eabi-gcc: `examples/seed_basic` met DaisySP (`BOOT_SRAM`, zie boven) en zonder (`USE_DAISYSP = 0`, interne flash).
+**Niet getest:** draaien op een Daisy, de USB-CDC- en QSPI-aanroepen in het voorbeeld (die volgen mijn kennis van de libDaisy-API en kunnen per versie afwijken),
 de werkelijke rekentijd per blok (meet `process()` zelf en zet `graph.stats.max_load_us`; de editor toont het) en de echte Dear PyGui-GUI met de Daisy.
