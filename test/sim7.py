@@ -44,13 +44,14 @@ def build_harness(dsp=False, defs=()):
             raise RuntimeError("DaisySP niet gevonden: zet DAISYSP_DIR of clone DaisySP naast deze repository")
         src = sorted((d / "Source").rglob("*.cpp"))
         objs = []
-        for k, f in enumerate(src):                   # DaisySP los vertalen (zonder -Wall: niet onze waarschuwingen)
+        # DaisySP los vertalen (zonder -Wall: niet onze waarschuwingen). _USE_MATH_DEFINES: MinGW (Windows) geeft M_E/M_PI anders niet bij -std=c++14
+        for k, f in enumerate(src):
             o = tmp / f"dsp{k}.o"
-            subprocess.run(["g++", "-std=c++14", "-O1", "-c", "-I", str(d / "Source"), "-I", str(d / "Source" / "Utility"), "-o", str(o), str(f)], check=True)
+            subprocess.run(["g++", "-std=c++14", "-O1", "-c", "-D_USE_MATH_DEFINES", "-I", str(d / "Source"), "-I", str(d / "Source" / "Utility"), "-o", str(o), str(f)], check=True)
             objs.append(str(o))
         # op de PC is er geen SDRAM: geef het grote deel van de pool 16 MB (veel delays), tenzij de test zelf iets kiest
         defs = list(defs) or ["NG_POOL_BIG_BYTES=16777216u"]
-        cmd = cmd[:-1] + ["-DNG_DAISYSP"] + [f"-D{d}" for d in defs] + ["-isystem", str(d / "Source"), str(lib / "NodeGraph.cpp"), str(lib / "NodeGraphDaisySP.cpp")] + objs
+        cmd = cmd[:-1] + ["-DNG_DAISYSP", "-D_USE_MATH_DEFINES"] + [f"-D{d}" for d in defs] + ["-isystem", str(d / "Source"), str(lib / "NodeGraph.cpp"), str(lib / "NodeGraphDaisySP.cpp")] + objs
     else:
         cmd += [f"-D{d}" for d in defs]
     subprocess.run(cmd, check=True)

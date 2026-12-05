@@ -46,12 +46,21 @@ def from_raw(raw) -> float:
     return float(raw)
 
 
+VALUE_WIDGETS = ("slider", "knob", "toggle", "numbox")      # bedieningsboxen met een stand (`val`) in hun eigen cel
+
+
 def const_value(node, spec) -> float:
-    """Waarde van een const-box (het argument) of van een slider (de ingestelde stand binnen zijn grenzen)."""
+    """Waarde van een const-box (het argument) of van een bedieningsbox (de ingestelde stand, binnen zijn grenzen)."""
     args = node["args"]
-    if spec.get("widget") == "slider":
-        lo, hi = slider_limits(node, spec)
+    widget = spec.get("widget")
+    if widget == "toggle":
+        return 1.0 if node.get("val") else 0.0
+    if widget in VALUE_WIDGETS:
+        lims = widget_limits(node, spec)
         v = node.get("val")
+        if lims is None:                                   # numbox zonder grenzen
+            return 0.0 if v is None else float(v)
+        lo, hi = lims
         return lo if v is None else max(min(lo, hi), min(max(lo, hi), v))
     return args[0] if args else spec["args"][0]["default"]
 
@@ -62,14 +71,27 @@ def slider_limits(node, spec):
             args[1] if len(args) > 1 else spec["inputs"][1]["default"])
 
 
+def widget_limits(node, spec):
+    """(min, max) van een slider, knob of numbox; None voor een numbox zonder grenzen (of een box zonder grenzen)."""
+    widget = spec.get("widget")
+    if widget in ("slider", "knob"):
+        return slider_limits(node, spec)
+    if widget == "numbox":
+        args = node["args"]
+        if not args:
+            return None
+        return (args[0], args[1]) if len(args) > 1 else (args[0], float("inf"))
+    return None
+
+
 def is_dsp(spec) -> bool:
     """DaisySP-node: een object op de MCU, met zijn adres in de pool in de instructie (de editor kiest het)."""
     return bool(spec.get("dsp"))
 
 
 def holds_value(spec) -> bool:
-    """Boxen waarvan de waarde in hun eigen cel staat en door de PC geschreven wordt (const en slider)."""
-    return spec["kind"] == "const" or spec.get("widget") == "slider"
+    """Boxen waarvan de waarde in hun eigen cel staat en door de PC geschreven wordt (const, slider, knob, toggle, numbox)."""
+    return spec["kind"] == "const" or spec.get("widget") in VALUE_WIDGETS
 
 
 BUF_MAX = (1 << 24) - 1                             # grootste buffer (samples): het veld in de instructie is 24 bit
@@ -950,6 +972,15 @@ class Device:
             else:
                 for c in cells_of(uid):
                     s.shadow.pop(c, None)
+            if spec.get("widget") == "trigger" and n.get("hits") is not None:
+                # trigger: de klikteller in toestandscel 0; de MCU geeft een sample lang 1 als hij verandert. Een nieuwe box
+                # krijgt de teller in beide cellen (toestandscel 1 = wat de MCU al gezien heeft), dan komt er geen puls bij het maken.
+                base = s.blocks[uid][0]
+                raw = to_raw(float(n["hits"]))
+                for c in ((base, base + 1) if base in fresh else (base,)):
+                    if s.shadow.get(c) != raw:
+                        writes[c] = raw
+                        s.shadow[c] = raw
 
         prog = bytearray()
         for ins in plan:                                 # celadressen (een box-cel of een gedeelde constante) als u16, de rest als byte
@@ -1179,7 +1210,7 @@ class Device:
                 s.free -= set(s.chs[uid])
             if holds_value(TYPES[n["type"]]):
                 s.shadow[c] = cells[c]
-                if TYPES[n["type"]].get("widget") == "slider":
+                if TYPES[n["type"]].get("widget") in VALUE_WIDGETS:
                     n["val"] = from_raw(cells[c])
         bufdef = {i["raw"][0]: (int.from_bytes(bytes(i["raw"][1:4]), "big"), int.from_bytes(bytes(i["raw"][4:7]), "big"))
                   for i in instrs if i["spec"]["name"] == "buffer"}
@@ -1255,8 +1286,8 @@ class Device:
                 s.out[f], s.chs[f] = (cl[0], n["type"]), cl
             if set(a.out) - used:
                 raise GraphError("op de MCU staan boxes die niet in de opgeslagen patch zitten")
-            for f, n in walk_fids(g):                       # sliders: de stand op de MCU telt
-                if TYPES[n["type"]].get("widget") == "slider" and f in s.out:
+            for f, n in walk_fids(g):                       # bedieningsboxen: de stand op de MCU telt
+                if TYPES[n["type"]].get("widget") in VALUE_WIDGETS and f in s.out:
                     n["val"] = from_raw(cells[s.out[f][0]])
             self._s = s
             c = self.compile(g, dry=True)

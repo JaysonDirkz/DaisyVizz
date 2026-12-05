@@ -5,8 +5,11 @@ de uitgang onderaan, draden zijn rechte lijnen. Alle coordinaten zijn canvas-pix
 De GUI roept mouse_down/move/up en de bewerk-functies aan en tekent de toestand.
 """
 import difflib
+import itertools
 import json
 import math
+import random
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -20,6 +23,13 @@ BOX_H = 20
 MIN_W = 36
 SLIDER_W, SLIDER_H, SLIDER_HEAD = 52, 110, 16     # verticale schuif: breedte, hoogte, hoogte van de kop (waarde, daar sleep je de box)
 NUM_W = 76                                        # getalbox
+KNOB_HEAD = 16                                    # knob: hoogte van de kop (waarde, daar sleep je de box)
+NUMBOX_TRI = 14                                   # numbox: breedte van het driehoekje links (daar sleep je de box)
+# standaard- en minimumgrootte van de bedieningsboxen (breedte, hoogte); een box die hier niet staat is een gewone tekstbox
+WIDGET_SIZE = {"slider": ((52, 110), (24, 50)), "knob": ((52, 70), (36, 50)), "toggle": ((24, 24), (16, 16)),
+               "trigger": ((24, 24), (16, 16)), "meter": ((18, 100), (10, 30))}
+VALUE_DRAG_PX = 150                               # knob/numbox: zoveel pixels slepen = het hele bereik (Shift: tien keer zo fijn)
+NUMBOX_STEP = 0.01                                # numbox zonder grenzen: verandering per pixel
 IO_W = 9          # breedte van een in-/uitgang
 IO_H = 3
 IO_GAP = 3        # minimale ruimte tussen twee ingangen
@@ -31,6 +41,10 @@ SLIDER_MIN_W, SLIDER_MIN_H = 24, 50
 SNAP_D = 6        # bij het slepen van een box: uitlijnen op andere boxes binnen zoveel pixels
 GRAB = 9          # een geselecteerde draad bij zijn uiteinde pakken: raakzone in pixels
 SNAP = 18         # bij loslaten van een draad: dichtstbijzijnde ingang binnen zoveel pixels wordt gekozen
+
+# klikteller van de triggers: elke klik een nieuwe stand (de MCU geeft een puls als de stand verandert). Een willekeurig
+# begin, zodat een klik na het herstarten van de editor niet toevallig dezelfde stand geeft als wat de MCU nog kent.
+_HITS = itertools.count(random.randint(1, 1000000))
 
 NAMES = LOOKUP    # getypte naam (kleine letters, incl. aliassen) -> node-spec
 
@@ -414,6 +428,10 @@ class Canvas:
     def is_slider(self, uid):
         return self.kind_of(uid).get("widget") == "slider"
 
+    def widget(self, uid):
+        """'slider', 'knob', 'toggle', 'trigger', 'numbox', 'meter' of None (een gewone box)."""
+        return self.kind_of(uid).get("widget")
+
     # ---- in-/uitgangen en MIDI-koppeling (voor de kleuren en het label naast een midi-box) -------------------
     def io_kind(self, uid):
         """'audio' (adc/dac/...), 'learned' (midi-box die via MIDI-learn aan een bericht gekoppeld is), 'midi' of None."""
@@ -472,21 +490,24 @@ class Canvas:
         return self.n_outlets(uid) > 0
 
     def resizable_h(self, uid):
-        """Alleen de schuif en de getalbox zijn los van breedte in hoogte te schalen."""
-        return self.is_slider(uid) or bool(self.kind_of(uid).get("viewer"))
+        """De bedieningsboxen (behalve numbox) en de getalbox zijn los van breedte in hoogte te schalen."""
+        return self.widget(uid) in WIDGET_SIZE or bool(self.kind_of(uid).get("viewer"))
 
     def min_size(self, uid):
-        if self.is_slider(uid):
-            return (SLIDER_MIN_W, SLIDER_MIN_H)
+        if self.widget(uid) in WIDGET_SIZE:
+            return WIDGET_SIZE[self.widget(uid)][1]
         w = box_width(self.text_of(uid), max(self.n_inputs(uid), self.n_outlets(uid)))
+        if self.widget(uid) == "numbox":
+            return (max(NUM_W, w), BOX_H)
         return (max(NUM_W, w) if self.kind_of(uid).get("viewer") else w, BOX_H)
 
     def rect(self, uid):
         n = self.graph.nodes[uid]
         x, y = n["pos"]
         mw, mh = self.min_size(uid)
-        if self.is_slider(uid):
-            return (x, y, max(mw, n.get("w") or SLIDER_W), max(mh, n.get("h") or SLIDER_H))
+        if self.widget(uid) in WIDGET_SIZE:
+            dw, dh = WIDGET_SIZE[self.widget(uid)][0]
+            return (x, y, max(mw, n.get("w") or dw), max(mh, n.get("h") or dh))
         return (x, y, max(mw, n.get("w") or 0), max(mh, n.get("h") or 0) if self.resizable_h(uid) else BOX_H)
 
     def extent(self):
@@ -509,6 +530,50 @@ class Canvas:
         from compiler import slider_limits
         n = self.graph.nodes[uid]
         return slider_limits(n, TYPES[n["type"]])
+
+    def widget_value(self, uid):
+        """De stand van een slider, knob, toggle of numbox (binnen zijn grenzen)."""
+        return self.slider_value(uid)
+
+    def widget_limits(self, uid):
+        """(min, max) van een slider, knob of numbox; None bij een numbox zonder grenzen."""
+        from compiler import widget_limits
+        n = self.graph.nodes[uid]
+        return widget_limits(n, TYPES[n["type"]])
+
+    def set_value(self, uid, v):
+        """Nieuwe stand van een bedieningsbox: alleen die cel gaat naar de MCU."""
+        if self.graph.nodes[uid].get("val") != v:
+            self.graph.nodes[uid]["val"] = v
+            self.events.append(("param", uid))
+
+    def drag_value(self, d, py, shift):
+        """knob/numbox: verticaal slepen verandert de stand (omhoog = meer); Shift maakt het tien keer zo fijn.
+        Een wissel van Shift tijdens het slepen begint opnieuw vanaf de huidige stand, zodat de waarde niet springt."""
+        if shift != d.get("fine"):
+            d["fine"], d["y0"], d["v0"] = shift, py, self.widget_value(d["uid"])
+        lims = self.widget_limits(d["uid"])
+        fine = 0.1 if shift else 1.0
+        if lims is None or not math.isfinite(lims[1] - lims[0]):
+            v = d["v0"] + (d["y0"] - py) * NUMBOX_STEP * fine
+            if lims is not None:
+                v = max(lims[0], v)
+        else:
+            lo, hi = lims
+            v = d["v0"] + (d["y0"] - py) * (hi - lo) / VALUE_DRAG_PX * fine
+            v = max(min(lo, hi), min(max(lo, hi), v))
+        self.set_value(d["uid"], v)
+
+    def click_widget(self, uid):
+        """Een klik (zonder slepen) op een toggle zet hem om; op een trigger geeft hij een puls."""
+        w = self.widget(uid)
+        if w == "toggle":
+            self.set_value(uid, 0.0 if self.widget_value(uid) else 1.0)
+        elif w == "trigger":
+            n = self.graph.nodes[uid]
+            n["hits"] = next(_HITS)                 # niet bewaard: elke klik een nieuwe stand van de teller
+            n["flash"] = time.time()                # de editor laat de knop even oplichten
+            self.events.append(("param", uid))
 
     def set_slider_from_y(self, uid, py):
         _, top, bot = self.slider_track(uid)
@@ -567,6 +632,10 @@ class Canvas:
                     return ("resize", uid, ("w" if right else "") + ("h" if bottom else ""))
                 if self.is_slider(uid) and py > y + SLIDER_HEAD:
                     return ("slider", uid, 0)
+                if self.widget(uid) == "knob" and py > y + KNOB_HEAD:
+                    return ("value", uid, 0)
+                if self.widget(uid) == "numbox" and px > x + NUMBOX_TRI:
+                    return ("value", uid, 0)
                 return ("box", uid, 0)
         for link in self.graph.links:
             pts = self.link_points(link)
@@ -615,6 +684,9 @@ class Canvas:
             self.sel = {a}
             self.drag = {"kind": "slider", "uid": a}
             self.set_slider_from_y(a, py)
+        elif kind == "value" and not double:   # knob/numbox: verticaal slepen verandert de stand
+            self.sel = {a}
+            self.drag = {"kind": "value", "uid": a, "fine": shift, "y0": py, "v0": self.widget_value(a)}
         else:                           # box of inlet-zone: selecteren en verslepen, dubbelklik = bewerken
             if double:
                 if not shift and TYPES[self.graph.nodes[a]["type"]]["kind"] == "sub":
@@ -636,7 +708,7 @@ class Canvas:
                     return
                 self.sel = set(self._instantiate(self._snapshot(self.sel), 0, 0))
                 self.events.append(("structure",))
-            self.drag = {"kind": "move", "start": (px, py), "toggle": toggle,
+            self.drag = {"kind": "move", "start": (px, py), "toggle": toggle, "click": a if not shift and not alt else None,
                          "orig": {u: tuple(self.graph.nodes[u]["pos"]) for u in self.sel}}
 
     def _start_rewire(self, link, end, cur):
@@ -678,6 +750,8 @@ class Canvas:
             d["shift_seen"] = True      # Shift tijdens het slepen telt ook als je hem bij het loslaten net niet meer vasthoudt
         if d["kind"] == "slider":
             self.set_slider_from_y(d["uid"], py)
+        elif d["kind"] == "value":
+            self.drag_value(d, py, shift)
         elif d["kind"] == "move":
             dx, dy = px - d["start"][0], py - d["start"][1]
             if dx or dy:
@@ -810,6 +884,9 @@ class Canvas:
                     self._connect(d["src"], h[1], h, px, d.get("outlet", 0))
         elif d and d["kind"] == "slider":
             self.set_slider_from_y(d["uid"], py)
+        elif d and d["kind"] == "move" and not d.get("moved") and d.get("click") is not None \
+                and self.widget(d["click"]) in ("toggle", "trigger") and d["click"] in self.graph.nodes:
+            self.click_widget(d["click"])             # klikken zonder slepen bedient de toggle of trigger
         elif d and d["kind"] == "move" and not d.get("moved") and d.get("toggle") is not None:
             self.sel ^= {d["toggle"]}
         elif d and d["kind"] == "move" and (shift or d.get("shift_seen")) and d.get("moved"):

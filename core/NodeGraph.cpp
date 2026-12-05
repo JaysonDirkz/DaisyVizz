@@ -132,6 +132,7 @@ NodeGraph::NodeGraph()
 void NodeGraph::init(float sampleRate) {
   sr_ = sampleRate > 1.0f ? sampleRate : (float)NG_DEFAULT_SAMPLE_RATE;
   invSr_ = 1.0f / sr_;
+  meterK_ = expf(-1.0f / (0.3f * sr_));
 }
 
 // ---- DaisySP-instanties --------------------------------------------------------------------
@@ -828,6 +829,14 @@ void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* c
       case NG_Z: v = IN(0); break;
       case NG_NUM: v = IN(0); break;
       case NG_SLIDER: v = *dst; break;
+      case NG_KNOB: case NG_TOGGLE: case NG_NUMBOX: v = *dst; break;   // de pc schrijft de stand in de eigen cel
+      case NG_TRIGGER: {                                  // de pc telt per klik ST(0) op; een nieuwe stand geeft een sample lang 1
+        float c = ST(0);
+        v = c != ST(1) ? 1.0f : 0.0f;
+        ST(1) = c;
+        break;
+      }
+      case NG_METER: { float a = fabsf(IN(0)), d = *dst * meterK_; v = a > d ? a : d; break; }   // piek met verval
       case NG_DELTA: { float x = IN(0); v = x - ST(0); ST(0) = x; break; }
       case NG_CHANGE: { float x = IN(0), o = ST(0); v = x > o ? 1.0f : (x < o ? -1.0f : 0.0f); ST(0) = x; break; }
       case NG_COUNTER: {

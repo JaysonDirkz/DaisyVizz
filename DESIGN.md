@@ -56,7 +56,8 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
 ## 5. Bytecode en protocol
 
 - **Een bron:** `shared/nodes.json`. `core/ng_types.h` (`python3 tools/gen_header.py`) en `NODES.md` (`python3 tools/gen_docs.py`) worden
-  daaruit gegenereerd en **niet met de hand bewerkt**. Nieuwe DaisySP-nodes staan achteraan, in dezelfde volgorde als `NG_DSP_LIST`.
+  daaruit gegenereerd en **niet met de hand bewerkt**. Nieuwe DaisySP-nodes staan achteraan, in dezelfde volgorde als `NG_DSP_LIST`;
+  de DaisySP-nodes zijn het laatste blok (de MCU herkent ze aan `op >= NG_DSP_FIRST`), dus een nieuwe gewone node komt ervoor en de nummers erna schuiven op.
 - **Instructie:** `[op][dst u16][toestand u16?][ingangen u16...][imm u8?][ruwe bytes]`; DaisySP: ruwe bytes `[adres u24][buffer-id?]`;
   `buffer`: `[id][adres u24][grootte u24]`. Lengte per type in `NG_ILEN` (≤ 255).
 - **Frames:** `COBS(cmd | payload | crc8) 0x00`, CRC-8 poly 0x07, little-endian, payload ≤ 200 bytes.

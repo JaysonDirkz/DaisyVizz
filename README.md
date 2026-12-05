@@ -52,6 +52,14 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   de muispositie. Bij een groep gaan de draden tussen de gekopieerde boxes mee.
 - **Getalbox** (`num`): sluit een draad aan en de box toont de waarde die hij van de MCU terugkrijgt (hij kopieert zijn ingang naar een eigen cel; 3 bytes programma). Alleen cellen met een getalbox worden teruggestuurd; hoe vaak staat bij *waarden/s* in de werkbalk. Een box wordt 3 s rood bij een foutmelding.
 - **Slider** (`slider lo hi`): verticale schuif met eigen grenzen; is een echt nodetype met de stand in zijn eigen cel: een constante die je met de muis instelt (verslepen stuurt alleen die waarde). Stand en grenzen worden bewaard en komen terug bij laden uit de MCU. De kop van de box sleept de box zelf.
+- **Draaiknop** (`knob lo hi`, ook `potmeter`): net als de slider, maar rond; sleep verticaal over de knop (omhoog = meer, 150 px = het hele bereik, Shift = tien keer zo fijn). De kop sleept de box.
+- **Toggle** (`toggle`): een klik zet hem aan (1, met een kruis) of uit (0). **Trigger** (`trigger`, ook `bang`): een klik geeft een puls van een sample (0, 1, 0) en de knop licht even op.
+  Bij beide verplaatst slepen de box; alleen een klik zonder slepen bedient hem.
+- **Getalbox als invoer** (`numbox`, of `numbox min max` met grenzen): sleep verticaal over het getal (0,01 per pixel zonder grenzen, anders 150 px = het hele bereik; Shift = fijn).
+  Het driehoekje links sleept de box. `num` blijft de getalbox die alleen een waarde toont.
+- **VU-meter** (`meter`, ook `vu`): verticale balk met de piek van het aangesloten signaal, van -60 dB (leeg) tot 0 dB (vol), rood vanaf 0 dB. De MCU houdt de piek bij en laat hem
+  in ongeveer 0,3 s terugvallen; de editor leest hem net als een getalbox (zo vaak als *waarden/s* in de werkbalk).
+- De stand van slider, knob, toggle en numbox wordt bewaard (in het patchbestand en in de Daisy) en komt terug bij laden uit de MCU; een trigger heeft geen stand.
 - **Zoomen** met het scrollwiel (rond de muis). De schuifbalken groeien mee met de boxes.
 - **Tekstveld**: cursor en selectie met de muis (ook na opnieuw klikken in het veld), Ctrl+A selecteert alles; het veld groeit mee met wat je typt en elke keer dat je opnieuw bewerkt werkt het weer.
 - **COM-poort**: precies een poort wordt automatisch gekozen en na 100 ms verbonden; bij meerdere kies je er een in het uitklapmenu, dat verbindt meteen. *Ververs* leest de poorten opnieuw.
@@ -107,7 +115,7 @@ Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld g
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 
-## Protocol (versie 12)
+## Protocol (versie 13)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`; celadressen, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`.
@@ -118,6 +126,10 @@ MCU -> PC: `PONG` (versie, limieten, bitmap van ondersteunde nodetypes, lengte v
 De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 is. Een instructie mag meer dan een uitgangscel hebben (`midi.in`: `dst` t/m `dst+3`, tabel `NG_NOUT`).
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
+
+Versie 13: **bedieningsboxen.** Nieuwe nodetypes `knob`, `toggle`, `trigger`, `numbox` en `meter` (nummers 80 t/m 84); de DaisySP-nodes schuiven
+daardoor vijf nummers op en beginnen nu bij 85 (ze moeten het laatste blok zijn: de MCU herkent ze aan `NG_DSP_FIRST`). Een `trigger` heeft twee
+toestandscellen: de editor schrijft bij elke klik een nieuwe stand van een teller in de eerste, de MCU geeft een sample lang 1 als die verandert.
 
 Versie 12: **celadressen zijn 2 bytes.** Een instructie is `[op][dst u16][toestand u16?][ingangen u16...][imm?][ruwe bytes]`; ook `MEM_WRITE`, `CELLS`, de `watch_n`
 van `PROG_COMMIT` en `DUMP` gebruiken `u16`-adressen, `ERROR` heeft een `u16`-detail (de offset in het programma) en `PONG` meldt cellen en boxcellen als `u16`.
@@ -148,6 +160,8 @@ Zie ook [SPEC.md](SPEC.md) (wat DaisyVizz moet kunnen) en [DESIGN.md](DESIGN.md)
 1. Regel in `shared/nodes.json` (naam, aliassen, ingangen met standaardwaarde en `arg`, `state`, `imm`, `"targets": ["daisy"]`)
 2. `python3 tools/gen_header.py` en `python3 tools/gen_docs.py`
 3. `case` in `runSample()` in `core/NodeGraph.cpp` en `ref_op7()` in `test/sim7.py`
+4. Een nieuw nodetype dat geen DaisySP-node is, komt vóór de DaisySP-nodes (die moeten het laatste blok zijn); de nummers erna schuiven op. Patchbestanden
+   gebruiken namen, dus die blijven werken, maar het is een protocolwijziging (versie ophogen).
 De editor en de tests pakken het nieuwe type automatisch op.
 
 ## Let op

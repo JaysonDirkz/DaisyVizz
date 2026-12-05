@@ -89,6 +89,11 @@ Nodes met *(editor)* bestaan alleen in de editor; de MCU ziet hun inhoud als gew
 | `midi.in` | `midiin`, `midi.raw` |  | ruwe MIDI-ingang: elk ontvangen kanaalbericht (alle soorten, alle kanalen) komt in een eigen sample binnen, ook als er meerdere in een blok zitten. Uitgangen: 1 `status`: statusbyte van het laatste bericht (128..239: soort + kanaal, bijv. 176 = CC op kanaal 1); 2 `d1`: eerste databyte (0..127: nootnummer, cc-nummer, ...); 3 `d2`: tweede databyte (0..127: aanslag, cc-waarde, ...; 0 bij berichten met een databyte); 4 `nieuw`: 1 in het sample waarin een bericht binnenkomt, anders 0 |
 | `midi.nrpn` |  | ch = 0, num = 0, bits = 14 | NRPN-parameter num op kanaal ch: laatste waarde, 0..1 (0 voor de eerste ontvangst). Herkent CC 99/98 (parameter), CC 6/38 (waarde); CC 101/100 (RPN) zet NRPN uit. Onthoudt tot 256 verschillende parameters. |
 | `midi.nrpnout` |  | v, ch = 0, num = 0, bits = 14 | stuurt NRPN num op kanaal ch als de waarde verandert (CC 99/98 parameter, CC 6/38 waarde); geeft v door. Bij een volle MIDI-uitgang wacht hij tot er ruimte is (de groep wordt nooit half verstuurd). |
+| `knob` | `potmeter`, `dial` | min = 0, max = 1 | draaiknop (potmeter) met eigen grenzen: een constante die je instelt door verticaal over de knop te slepen (Shift = fijn); de kop verplaatst de box |
+| `toggle` |  |  | schakelaar: een klik zet hem aan (1) of uit (0); slepen verplaatst de box |
+| `trigger` | `bang`, `button` |  | knop: een klik geeft een puls van een sample (0, 1, 0); slepen verplaatst de box |
+| `numbox` |  |  | getalbox als invoer: sleep verticaal over het getal om de waarde te veranderen (Shift = fijn); het driehoekje links verplaatst de box |
+| `meter` | `vu` | in | VU-meter: verticale balk met de piek van het signaal (valt in ongeveer 0,3 s terug); geen uitgang |
 
 Alle waarden zijn float32; de graph draait per sample (samplerate, standaard 48 kHz), dus `z` is een sample vertraging en `phasor`/`lfo`/`sin` werken in Hz van het audiosignaal. Audio-ingangen `adc` en -uitgangen `dac` zijn -1..1. Waar = 1, onwaar = 0; elke waarde ongelijk aan 0 is waar. MIDI-kanalen zijn 0..15, `midi.pitch` is een nootnummer (gebruik `mtof` voor Hz), `midi.cc`/`midi.vel` zijn 0..1, `midi.bend` is -1..1.
 

@@ -14,6 +14,8 @@ Bediening
   Ctrl+C / Ctrl+V   selectie kopieren en plakken op de muispositie (zonder muis: iets verschoven)
   scrollwiel        zoomen (rond de muis); de schuifbalken groeien mee met de boxes
   een getal typen   maakt een constante (bijv. "0.5"); "slider 0 10" is een verticale schuif, "num" een getalbox
+  bedieningsboxen   "knob 0 1", "toggle", "trigger", "numbox" (sleep over het getal), "meter" (VU-meter); een klik
+                    bedient toggle/trigger, slepen verplaatst ze; bij knob/numbox sleep je de box aan de kop/het driehoekje
   tekstveld         muis (cursor, selectie), Ctrl+A = alles selecteren; de box houdt zijn grootte
 De vernieuwsnelheid van de getalboxen staat in de werkbalk (hij gaat als SETTINGS naar de MCU).
 Bij het verbinden vraagt de editor, als er zowel in de MCU als hier een graph staat, welke je wilt houden. De graph
@@ -32,7 +34,7 @@ import dearpygui.dearpygui as dpg
 
 import canvas as canvas_mod
 import dropfiles
-from canvas import (CHAR_W, IO_H, IO_W, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions)
+from canvas import (CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions)
 from compiler import Device, Graph, GraphError, TYPES, arg_names, build_mc_table, flatten, pack_patch, patch_offset, unpack_patch
 from link import SerialLink, list_port_names, list_port_labels
 import protocol as proto
@@ -56,6 +58,8 @@ HELP_KEYS = [
     ("Alt + slepen", "kopieren"),
     ("Ctrl+C / Ctrl+V", "kopieren en plakken; de selectie staat als JSON op het klembord en is te plakken in een andere editor"),
     ("Ctrl+E", "de selectie samennemen in een subpatch (patcher) met in- en uitgangen; dubbelklik opent hem, Backspace of de knop gaat terug"),
+    ("knob / numbox", "verticaal slepen verandert de waarde (Shift = fijn); de kop van de knob en het driehoekje van de numbox slepen de box"),
+    ("toggle / trigger", "klikken zet de toggle om of geeft een puls van een sample; slepen verplaatst de box"),
     ("rand van een box slepen", "box breder maken (schuif en getalbox ook hoger); de ingangen verdelen zich over de breedte"),
     ("draadeinde slepen", "klik een draad en sleep zijn uiteinde naar een andere ingang/uitgang (Alt + sleep vanaf een aangesloten ingang kan ook)"),
     ("Ctrl+Z / Ctrl+Y", "ongedaan maken / opnieuw (ook Ctrl+Shift+Z)"),
@@ -516,10 +520,14 @@ class Editor:
                           (p[0] + dx * e / length, p[1] + dy * e / length), color=col, thickness=thick, parent="canvas")
             t += (on + off) * z
 
+    def view_value(self, uid):
+        """De waarde die een getalbox of meter van de MCU terugkreeg (None als er nog niets bekend is)."""
+        cell = self.compiled.views.get(self.cv.fid(uid)) if self.compiled else None
+        return self.cellvals.get(cell) if cell is not None else None
+
     def view_text(self, uid):
         """Tekst van een getalbox: de waarde van de cel waar hij naar kijkt (leeg als er nog niets bekend is)."""
-        cell = self.compiled.views.get(self.cv.fid(uid)) if self.compiled else None
-        v = self.cellvals.get(cell) if cell is not None else None
+        v = self.view_value(uid)
         return "-" if v is None else f"{v:.3f}"
 
     # ---- tekenen -----------------------------------------------------------------------
@@ -572,8 +580,9 @@ class Editor:
                 dpg.draw_text(P((x, y - 15)), "MIDI-learn: " + self.learn_wait_text(uid), color=IO_LINE["learned"],
                               size=11 * z, parent="canvas")
             editing = bool(cv.edit and cv.edit.uid == uid)
-            if cv.is_slider(uid):
-                self.draw_slider(uid, (x, y, w, h), col, z, editing)
+            widget = cv.widget(uid)
+            if widget in ("slider", "knob", "toggle", "trigger", "numbox", "meter"):
+                getattr(self, "draw_" + widget)(uid, (x, y, w, h), col, z, editing)
             elif not editing:                                 # tijdens het bewerken staat het tekstveld erover
                 txt = cv.text_of(uid)
                 if cv.kind_of(uid).get("viewer"):
@@ -695,6 +704,70 @@ class Editor:
         dpg.draw_rectangle(((cx - 9) * z, (ky - 4) * z), ((cx + 9) * z, (ky + 4) * z), color=col if col != TEXT else BOX_LINE, fill=WHITE, parent="canvas")
         dpg.draw_text(((x + 3) * z, (top - 6) * z), f"{hi:.3g}", color=GRAY, size=11 * z, parent="canvas")
         dpg.draw_text(((x + 3) * z, (bot - 4) * z), f"{lo:.3g}", color=GRAY, size=11 * z, parent="canvas")
+
+    def draw_knob(self, uid, rect, col, z, editing):
+        """Draaiknop: kop met de waarde, daaronder een boog van 270 graden met een wijzer; de limieten staan onderaan."""
+        cv = self.cv
+        x, y, w, h = rect
+        lo, hi = cv.slider_limits(uid)
+        v = cv.widget_value(uid)
+        if not editing:
+            dpg.draw_text(((x + TEXT_PAD) * z, (y + 1) * z), f"{v:.4g}", color=col, size=13 * z, parent="canvas")
+        dpg.draw_line((x * z, (y + KNOB_HEAD) * z), ((x + w) * z, (y + KNOB_HEAD) * z), color=BOX_LINE, parent="canvas")
+        cx, cy = x + w / 2, y + KNOB_HEAD + (h - KNOB_HEAD) / 2 - 3
+        r = max(6.0, min(w, h - KNOB_HEAD) / 2 - 8)
+        t = 0.0 if hi == lo else max(0.0, min(1.0, (v - lo) / (hi - lo)))
+
+        def at(f, rr=r):                                    # f = 0 (min, linksonder) .. 1 (max, rechtsonder)
+            a = math.radians(225 - 270 * f)
+            return ((cx + rr * math.cos(a)) * z, (cy - rr * math.sin(a)) * z)
+        steps = 36
+        dpg.draw_polyline([at(k / steps) for k in range(steps + 1)], color=GRAY, thickness=2 * z, parent="canvas")
+        if t > 0:
+            n_ = max(1, int(steps * t))
+            dpg.draw_polyline([at(t * k / n_) for k in range(n_ + 1)], color=SEL, thickness=3 * z, parent="canvas")
+        dpg.draw_line((cx * z, cy * z), at(t, r - 2), color=col if col != TEXT else WIRE, thickness=2 * z, parent="canvas")
+        dpg.draw_text(((x + 3) * z, (y + h - 13) * z), f"{lo:.3g}", color=GRAY, size=11 * z, parent="canvas")
+        hs = f"{hi:.3g}"
+        dpg.draw_text(((x + w - 3 - CHAR_W * 11 / 13 * len(hs)) * z, (y + h - 13) * z), hs, color=GRAY, size=11 * z, parent="canvas")
+
+    def draw_toggle(self, uid, rect, col, z, editing):
+        """Schakelaar: een kruis als hij aan staat (zoals in Max)."""
+        x, y, w, h = rect
+        if self.cv.widget_value(uid):
+            m = max(3.0, min(w, h) * 0.2)
+            c = col if col != TEXT else WIRE
+            dpg.draw_line(((x + m) * z, (y + m) * z), ((x + w - m) * z, (y + h - m) * z), color=c, thickness=2 * z, parent="canvas")
+            dpg.draw_line(((x + w - m) * z, (y + m) * z), ((x + m) * z, (y + h - m) * z), color=c, thickness=2 * z, parent="canvas")
+
+    def draw_trigger(self, uid, rect, col, z, editing):
+        """Knop: een cirkel die na een klik even oplicht."""
+        x, y, w, h = rect
+        r = max(3.0, min(w, h) / 2 - 4)
+        lit = time.time() - self.cv.graph.nodes[uid].get("flash", 0) < 0.15
+        dpg.draw_circle(((x + w / 2) * z, (y + h / 2) * z), r * z, color=col if col != TEXT else WIRE,
+                        fill=SEL if lit else WHITE, thickness=1.5 * z, parent="canvas")
+
+    def draw_numbox(self, uid, rect, col, z, editing):
+        """Getalbox als invoer: driehoekje links (daar sleep je de box), daarnaast de waarde."""
+        x, y, w, h = rect
+        c = col if col != TEXT else WIRE
+        dpg.draw_triangle(((x + 4) * z, (y + 5) * z), ((x + 4) * z, (y + h - 5) * z), ((x + NUMBOX_TRI - 3) * z, (y + h / 2) * z),
+                          color=c, fill=c, parent="canvas")
+        if not editing:
+            v = self.cv.widget_value(uid)
+            dpg.draw_text(((x + NUMBOX_TRI + 2) * z, (y + (h - 13) / 2) * z), f"{v:.6g}", color=col, size=13 * z, parent="canvas")
+
+    def draw_meter(self, uid, rect, col, z, editing):
+        """VU-meter: een balk van onder naar boven, -60 dB (leeg) tot 0 dB (vol); rood vanaf 0 dB (clippen)."""
+        x, y, w, h = rect
+        v = self.view_value(uid)
+        if v is None or v <= 1e-6:
+            return
+        t = max(0.0, min(1.0, (20 * math.log10(v) + 60) / 60))
+        if t > 0:
+            dpg.draw_rectangle(((x + 2) * z, (y + h - 2 - (h - 4) * t) * z), ((x + w - 2) * z, (y + h - 2) * z),
+                               color=RED if v >= 1.0 else GREEN, fill=RED if v >= 1.0 else GREEN, parent="canvas")
 
     # ---- opslaan / laden ------------------------------------------------------------------
     def _snapshot(self):

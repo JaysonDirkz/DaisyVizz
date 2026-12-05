@@ -882,8 +882,57 @@ def test_cells_report():
     h.close()
 
 
+def test_gui_widgets():
+    """knob, toggle, numbox, trigger en meter: de echte kern met de echte compiler."""
+    g = Graph()
+    kn = g.add_node("knob", [0, 10], (0, 0)); g.nodes[kn]["val"] = 7.5
+    tg = g.add_node("toggle", [], (60, 0)); g.nodes[tg]["val"] = 1.0
+    nb = g.add_node("numbox", [], (120, 0)); g.nodes[nb]["val"] = -3.25
+    nl_ = g.add_node("numbox", [0, 1], (180, 0)); g.nodes[nl_]["val"] = 5.0
+    tr = g.add_node("trigger", [], (240, 0))
+    ad = g.add_node("adc", [0], (300, 0)); me = g.add_node("meter", [], (300, 60)); g.connect(ad, me, 0)
+    for k, u in enumerate((kn, tg, nb, nl_, tr)):
+        g.connect(u, g.add_node("dac", [k], (60 * k, 200)), 0)
+    h, dev, c = setup(g)
+    h.adc(0, [0.5, -0.8, 0.0, 0.0])
+    out = h.run(4)
+    ok("knob: stand 7.5", out[0] == [7.5] * 4, str(out[0]))
+    ok("toggle aan: 1", out[1] == [1.0] * 4, str(out[1]))
+    ok("numbox zonder grenzen: -3.25", out[2] == [-3.25] * 4, str(out[2]))
+    ok("numbox 0 1: stand 5 wordt 1", out[3] == [1.0] * 4, str(out[3]))
+    ok("trigger zonder klik: 0", out[4] == [0.0] * 4, str(out[4]))
+    k = math.exp(-1.0 / (0.3 * SR))
+    d = get_dump(h)
+    mv = d["cells"][c.views[me]]
+    ok("meter: piek 0.8 met verval", close(mv, 0.8 * k * k, 1e-5), str(mv))
+    g.nodes[tr]["hits"] = 12345                                   # een klik
+    h.send_all(dev.frames(dev.compile(g)))
+    out = h.run(5)
+    ok("trigger: een sample 1, daarna 0", out[4] == [1.0, 0.0, 0.0, 0.0, 0.0], str(out[4]))
+    h.send_all(dev.frames(dev.compile(g)))
+    out = h.run(3)
+    ok("trigger: zelfde stand geeft geen nieuwe puls", out[4] == [0.0] * 3, str(out[4]))
+    g.nodes[tr]["hits"] = 12346
+    h.send_all(dev.frames(dev.compile(g)))
+    out = h.run(2)
+    ok("trigger: volgende klik weer een puls", out[4] == [1.0, 0.0], str(out[4]))
+    t2 = g.add_node("trigger", [], (400, 0)); g.nodes[t2]["hits"] = 777       # nieuwe box met een teller: geen puls bij het maken
+    g.connect(t2, g.add_node("dac", [5], (400, 200)), 0)
+    g.nodes[tg]["val"] = 0.0
+    h.send_all(dev.frames(dev.compile(g)))
+    out = h.run(3)
+    ok("trigger: nieuwe box geeft geen puls", out[5] == [0.0] * 3, str(out[5]))
+    ok("toggle uit: 0", out[1] == [0.0] * 3, str(out[1]))
+    d = get_dump(h)
+    dev2, _ = connect(h)
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    vals = {TYPES[n["type"]]["name"]: n.get("val") for n in g2.nodes.values() if TYPES[n["type"]]["name"] in ("knob", "numbox")}
+    ok("adopt: knob en numbox komen terug met hun stand", vals.get("knob") == 7.5 and "numbox" in vals, str(vals))
+    h.close()
+
+
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta):
+    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

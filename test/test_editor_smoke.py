@@ -887,5 +887,24 @@ editor.dropfiles._dropped.append(saved)
 edt3.frame()
 check("slepen met niet-opgeslagen wijzigingen: eerst de vraag", edt3._load_pending and fake.config.get("load_modal", {}).get("show"), "")
 
+# ---- bedieningsboxen tekenen: knob, toggle, trigger, numbox, meter -------------------------------------------
+edw = editor.Editor(); edw.build(); edw.link = FakeLink(); edw.pong = PONG; edw.device.configure(PONG); cw = edw.cv
+kn = cw.graph.add_node("knob", [0, 10], (10, 10)); cw.graph.nodes[kn]["val"] = 5.0
+tg = cw.graph.add_node("toggle", [], (100, 10)); cw.graph.nodes[tg]["val"] = 1.0
+tr = cw.graph.add_node("trigger", [], (150, 10))
+nbx = cw.graph.add_node("numbox", [], (200, 10)); cw.graph.nodes[nbx]["val"] = 2.5
+adw = cw.graph.add_node("adc", [0], (300, 10)); mew = cw.graph.add_node("meter", [], (300, 60)); cw.graph.connect(adw, mew, 0)
+edw.dirty = True; edw.push_program()
+check("bedieningsboxen compileren", edw.compiled is not None and mew in edw.compiled.views, edw.note)
+edw.cellvals[edw.compiled.views[mew]] = 0.5
+cw.click_widget(tr)
+fake.draws.clear(); edw.draw()
+cd = [d for d in fake.draws if isinstance(d[2], dict) and d[2].get("parent") == "canvas"]
+check("knob: boog en waarde", any(d[0] == "draw_polyline" for d in cd) and any(d[0] == "draw_text" and d[1][1] == "5" for d in cd))
+check("toggle aan: een kruis", sum(1 for d in cd if d[0] == "draw_line" and d[2].get("thickness") == 2) >= 2)
+check("trigger licht op na een klik", any(d[0] == "draw_circle" and d[2].get("fill") == editor.SEL for d in cd))
+check("numbox: driehoekje en waarde", any(d[0] == "draw_triangle" for d in cd) and any(d[0] == "draw_text" and d[1][1] == "2.5" for d in cd))
+check("meter: groene balk", any(d[0] == "draw_rectangle" and d[2].get("fill") == editor.GREEN for d in cd))
+
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

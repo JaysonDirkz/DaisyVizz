@@ -154,6 +154,7 @@ class NodeGraph {
   uint32_t lastAct_;
   float invSr_;
   float sr_;
+  float meterK_ = 0.99993f;          // meter: verval per sample (ca. 0,3 s tot 1/e bij 48 kHz); init() rekent het uit
   uint32_t blk_ = 0, ticks_ = 0;     // blokgrootte van de laatste process(); samples sinds de start (24 bit)
 
   Chan chan_[16];
