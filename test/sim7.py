@@ -17,12 +17,45 @@ def f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
+def daisysp_dir():
+    """De DaisySP-bron (map met Source/daisysp.h): $DAISYSP_DIR, of DaisySP naast deze repository; None als hij er niet is."""
+    import os
+    for d in (os.environ.get("DAISYSP_DIR"), ROOT.parent / "DaisySP", ROOT / "DaisySP"):
+        if d and (Path(d) / "Source" / "daisysp.h").is_file():
+            return Path(d)
+    return None
+
+
+_EXE = {}
+
+
+def build_harness(dsp=False):
+    """Bouwt de harnas (een keer per proces); dsp=True: met DaisySP (-DNG_DAISYSP)."""
+    if dsp in _EXE:
+        return _EXE[dsp]
+    tmp = Path(tempfile.mkdtemp())
+    exe = tmp / "harness7"
+    lib = ROOT / "core"
+    cmd = ["g++", "-std=c++14", "-O1", "-Wall", "-I", str(lib), "-o", str(exe), str(ROOT / "test" / "harness7.cpp"), str(lib / "NodeGraph.cpp")]
+    if dsp:
+        d = daisysp_dir()
+        if d is None:
+            raise RuntimeError("DaisySP niet gevonden: zet DAISYSP_DIR of clone DaisySP naast deze repository")
+        src = sorted((d / "Source").rglob("*.cpp"))
+        objs = []
+        for k, f in enumerate(src):                   # DaisySP los vertalen (zonder -Wall: niet onze waarschuwingen)
+            o = tmp / f"dsp{k}.o"
+            subprocess.run(["g++", "-std=c++14", "-O1", "-c", "-I", str(d / "Source"), "-I", str(d / "Source" / "Utility"), "-o", str(o), str(f)], check=True)
+            objs.append(str(o))
+        cmd = cmd[:-1] + ["-DNG_DAISYSP", "-isystem", str(d / "Source"), str(lib / "NodeGraph.cpp"), str(lib / "NodeGraphDaisySP.cpp")] + objs
+    subprocess.run(cmd, check=True)
+    _EXE[dsp] = exe
+    return exe
+
+
 class Harness7:
-    def __init__(self):
-        exe = Path(tempfile.mkdtemp()) / "harness7"
-        lib = ROOT / "core"
-        subprocess.run(["g++", "-std=c++14", "-O1", "-Wall", "-I", str(lib), "-o", str(exe),
-                        str(ROOT / "test" / "harness7.cpp"), str(lib / "NodeGraph.cpp")], check=True)
+    def __init__(self, dsp=False):
+        exe = build_harness(dsp)
         self.p = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.parser = proto.FrameParser()
         self.events, self.out, self.midi_out = [], [[] for _ in range(10)], []

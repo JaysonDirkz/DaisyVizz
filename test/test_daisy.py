@@ -91,7 +91,7 @@ def rand_val(r):
 def test_nodes():
     h = Harness7()
     for spec in proto.SPEC["nodes"]:
-        if spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "pc" in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "ticks") or spec["strs"]:
+        if spec.get("dsp") or spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "pc" in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "ticks") or spec["strs"]:
             continue
         cname, nin = spec["cname"], len(spec["inputs"])
         for seed in range(3):

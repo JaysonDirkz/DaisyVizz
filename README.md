@@ -4,7 +4,8 @@ Live-patchbare node-graph voor microcontrollers (geoptimaliseerd voor de Daisy S
 en een kleine float-interpreter per sample op de MCU, verbonden via USB-CDC of UART. De kern (`core/`) is een `.h`/`.cpp` zonder
 afhankelijkheden (geen libDaisy, geen heap, geen exceptions, C++11) en draait dus in elk C++-project; zie [core/README.md](core/README.md).
 Alle operatoren en DSP-nodes (`change`, `delta`, `counter`, `min`, `max`, `clip`, `wrap`, `fold`, `slide`, `map`, ...) staan in
-[NODES.md](NODES.md). Feedback (lussen) werkt.
+[NODES.md](NODES.md). Feedback (lussen) werkt. De objecten uit Electrosmiths **DaisySP** (oscillatoren, envelopes, drums, filters, effecten, physical modeling,
+delay/looper/granular) zijn ook nodes als je firmware met `-DNG_DAISYSP` gebouwd is: zie [core/README.md](core/README.md#daisysp-nodes) en [NODES.md](NODES.md#daisysp).
 
 ## Mappen
 - `core/`: de bibliotheek (`NodeGraph.h/.cpp`; `ng_types.h` is gegenereerd). Integratie: [core/README.md](core/README.md)
@@ -15,7 +16,8 @@ Alle operatoren en DSP-nodes (`change`, `delta`, `counter`, `min`, `max`, `clip`
 - `editor/canvas.py`: alle canvas-logica zonder GUI (boxes, hit-testing, slepen, verbinden, tekst parsen)
 - `editor/compiler.py`: graph, volgorde en feedback-analyse, celindeling (`Device`) en de berichten naar de MCU
 - `editor/protocol.py` (framing en berichten), `editor/link.py` (serieel)
-- `test/`: de kern op de PC getest tegen een Python-referentie, canvas-logica en een smoketest van de editor
+- `core/NodeGraphDaisySP.cpp/.h`: de DaisySP-objecten als nodes (alleen met `-DNG_DAISYSP`)
+- `test/`: de kern op de PC getest tegen een Python-referentie (`test_daisysp.py`: de DaisySP-nodes), canvas-logica en een smoketest van de editor
 
 DaisyVizz heeft zelf geen submodules: je project levert libDaisy (en eventueel DaisySP) en verwijst naar `core/`.
 
@@ -107,7 +109,7 @@ Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld g
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 
-## Protocol (versie 8)
+## Protocol (versie 9)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`.
@@ -119,10 +121,13 @@ De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 i
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
 
-Versie 8 verschilt van 7 alleen in de nummering van de nodetypes (de Arduino Nano-nodes zijn eruit). Editor en firmware moeten dezelfde versie hebben;
-een graph die een firmware met versie 7 in het flash bewaarde wordt door versie 8 niet geladen (patchbestanden wel: die gebruiken namen).
+Versie 9 voegt de DaisySP-nodes toe (nodetypes 80 en hoger): een instructie `[op][dst][ingangen...][slot][buffer-id?]`, met `slot` < `NG_DSP_MAX[op]` en
+nooit twee keer hetzelfde slot van een type in een programma (anders `ERROR(BAD_IMM)`). Een firmware zonder `NG_DAISYSP` meldt ze niet in de PONG-bitmap en weigert ze (`BAD_OP`).
+Versie 8 verschilde van 7 alleen in de nummering van de nodetypes (de Arduino Nano-nodes zijn eruit). Editor en firmware moeten dezelfde versie hebben;
+een graph die een oudere firmware in het flash bewaarde wordt niet geladen (patchbestanden wel: die gebruiken namen).
 
 ## Tests
+- `python3 test/test_daisysp.py`: de DaisySP-nodes met echte DaisySP-code (DaisySP in `$DAISYSP_DIR` of naast deze repository), plus een geheugencheck voor de Seed met `arm-none-eabi-g++` als die er is
 - `python3 test/test_daisy.py`: de bibliotheek (`test/harness7.cpp`, per sample, `test/sim7.py` met float-referenties): elke node tegen de referentie, audio in/uit, mc.adc/mc.dac, MIDI in/uit, learn,
   hot-patch, ongeldige programma's, programma > 255 bytes, opslaan/herstarten, dump -> adopt, CELLS bij een volle buffer. Vereist een `g++` voor de PC (niet de ARM-g++).
 - `python3 test/test_patchstore.py` (zonder C++): `midi.in` met vier uitgangen (cellen, draden, adopt) en de complete patch in de meta: inpakken, terughalen met subpatches/namen/formaten/learn/buffernamen, zelfde programma en toestandscellen, weigeren bij een oudere patch.

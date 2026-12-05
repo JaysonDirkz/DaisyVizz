@@ -57,6 +57,37 @@ De box knippert zolang learn loopt (nog eens L of Esc stopt) en wordt daarna ora
 De bibliotheek vangt het eerstvolgende controller-/noot-/bend-bericht op uit wat jij met `midiIn` aanbiedt en meldt het als `LEARNED`. Voor `midi.nrpn`/`midi.nrpnout` wacht hij in plaats daarvan op een complete NRPN (CC 99/98, dan CC 6 of 38).
 `midiIn` neemt alleen kanaalberichten (0x80..0xEF) aan; het laatste bericht gaat met `ACTIVITY` mee naar de editor, die het bovenin toont.
 
+## DaisySP-nodes
+De objecten uit [DaisySP](https://github.com/electro-smith/DaisySP) (Electrosmith) zijn nodes: oscillatoren (`osc`, `fm2`, `varshape`, `zosc`, ...),
+envelopes (`adsr`, `adenv`), drums (`bassdrum`, `snare`, `hihat`, ...), effecten (`chorus`, `flanger`, `phaser`, `pitchshift`, `overdrive`, ...),
+filters (`svf` met vijf uitgangen, `ladder`, `onepole`, `soap`), ruis, physical modeling (`string`, `modal`, `stringvoice`, `resonator`),
+`delay`, `looper` en `granular` (die laatste twee op een `buffer`). De volledige lijst met ingangen staat in [NODES.md](../NODES.md#daisysp).
+
+Aanzetten in je firmware (zonder deze stappen meldt de firmware de nodes niet en weigert de editor ze):
+```make
+CPP_SOURCES += DaisyVizz/core/NodeGraphDaisySP.cpp
+C_DEFS      += -DNG_DAISYSP -DNG_POOL_SDRAM
+DAISYSP_DIR ?= pad/naar/DaisySP          # libDaisy-stijl; bouw DaisySP eerst (make in DAISYSP_DIR)
+C_INCLUDES  += -I$(DAISYSP_DIR)/Source
+LIBDIR      += -L$(DAISYSP_DIR)/build
+LIBS        += -ldaisysp
+```
+Zie `examples/seed_basic/Makefile` (`USE_DAISYSP = 0` zet het uit).
+
+Hoe het werkt:
+- DaisySP-objecten hebben te veel toestand voor de float-cellen. Elk type heeft daarom een **vast aantal instanties** op de MCU (`dsp.max` in `shared/nodes.json`,
+  bijv. 16 `osc`, 16 `svf`, 4 `chorus`, 2 `phaser`); de editor geeft elke box een eigen slot en meldt het als je er meer gebruikt.
+  Meer of minder nodig? Pas `dsp.max` aan en draai `python3 tools/gen_header.py`.
+- Een instantie start (`Init`) in de hoofdlus bij een PROG_COMMIT, alleen als haar slot nog niet in het draaiende programma zat. Patchen houdt dus de toestand
+  vast (fase, filter, delay-inhoud), en een nieuwe box begint schoon. Er valt geen audio weg.
+- Setters (`SetFreq`, `SetRes`, ...) worden alleen aangeroepen als hun ingang verandert; trigger-ingangen reageren op de stijgende flank.
+- Geen heap en geen statische constructors: de objecten worden met placement-new in vaste opslag gebouwd. De kleine objecten kosten samen ca. 29 kB intern RAM;
+  de grote (`delay` 4 x 384 kB, `pitchshift`, `phaser`, `chorus`, `flanger`, `string`, `stringvoice`, `granular`, samen ca. 2,1 MB) staan met `-DNG_POOL_SDRAM` in de SDRAM
+  (of zelf te kiezen met `NG_DSP_BIG_ATTR` / `NG_DSP_SMALL_ATTR`). Gemeten met `arm-none-eabi-g++` voor de Cortex-M7 (`test/test_daisysp.py` doet dat ook).
+- `looper naam` en `granular naam` werken op een buffer uit `buffer naam grootte`; een looper wist zijn buffer als hij (opnieuw) start.
+- Rekentijd: elk object kost wat het in DaisySP kost (per sample). Zware objecten zijn `pitchshift`, `phaser` (tot 8 polen), `resonator`/`modal`/`stringvoice` (24 modi)
+  en `harmosc`; meet `process()` en houd de cpu-meter in de editor in de gaten.
+
 ## Meer nodes, buffers en meters
 - **Signaal/besturing:** `noise` (ruis -1..1), `sah ctrl sig` (sample and hold: bij `ctrl` niet 0 volgt hij `sig`), `counter inc min max` (telt `inc` per sample, `max` exclusief, begint dan weer bij `min`),
   `posdelta in min max` / `negdelta in min max` (verschil met de vorige waarde; een negatief (posdelta) of positief (negdelta) verschil telt om het bereik heen, handig voor fases).
@@ -78,6 +109,9 @@ Opslagbeeld `ng::kBlobMax` (ca. 18,4 kB): maak de kopie die je aan `PersistentSt
 Alle waarden zijn float32; delen door 0 geeft 0, `%` is `fmodf`, bit-nodes werken op het gehele deel (naar beneden afgerond).
 
 ## Wat getest is en wat niet
-Getest op de PC (`python3 test/test_daisy.py`, 265 controles): de bibliotheek zelf, tegen de echte Python-compiler en het v7-protocol, inclusief elke node tegen een float-referentie.
-**Niet getest:** compileren met libDaisy/arm-gcc, draaien op een Daisy, de USB-CDC- en QSPI-aanroepen in het voorbeeld (die volgen mijn kennis van de libDaisy-API en kunnen per versie afwijken),
+Getest op de PC (`python3 test/test_daisy.py`): de bibliotheek zelf, tegen de echte Python-compiler en het protocol, inclusief elke node tegen een float-referentie.
+DaisySP (`python3 test/test_daisysp.py`, met DaisySP in `$DAISYSP_DIR` of naast deze repository): elke DaisySP-node draait met echte DaisySP-code (eindig, maakt geluid),
+`osc`/`delay`/`adsr`/`svf`/`metro` tegen een referentie, toestand behouden bij patchen, nieuwe slots starten opnieuw, limieten en validatie op de MCU, looper/granular op buffers,
+bewaren + herstarten, terughalen uit de MCU (ook met de complete patch), en of het geheugen op een Daisy Seed past (compileren met `arm-none-eabi-g++`).
+**Niet getest:** een complete firmware linken met libDaisy (de kern en de DaisySP-nodes zijn wel los voor de Cortex-M7 gecompileerd), draaien op een Daisy, de USB-CDC- en QSPI-aanroepen in het voorbeeld (die volgen mijn kennis van de libDaisy-API en kunnen per versie afwijken),
 de werkelijke rekentijd per blok (meet `process()` zelf en zet `graph.stats.max_load_us`; de editor toont het) en de echte Dear PyGui-GUI met de Daisy.

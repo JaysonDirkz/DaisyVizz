@@ -1,4 +1,4 @@
-"""Framing en berichten tussen PC en MCU (protocol versie 8).
+"""Framing en berichten tussen PC en MCU (protocol versie 9).
 
 Frame op de draad:  COBS( cmd | payload | crc8 ) + 0x00
 CRC-8: polynoom 0x07, startwaarde 0, over cmd+payload. Alle getallen little-endian.

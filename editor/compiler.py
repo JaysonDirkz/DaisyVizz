@@ -60,6 +60,11 @@ def slider_limits(node, spec):
             args[1] if len(args) > 1 else spec["inputs"][1]["default"])
 
 
+def is_dsp(spec) -> bool:
+    """DaisySP-node: een object op de MCU met een vast aantal instanties (slot in de instructie)."""
+    return bool(spec.get("dsp"))
+
+
 def holds_value(spec) -> bool:
     """Boxen waarvan de waarde in hun eigen cel staat en door de PC geschreven wordt (const en slider)."""
     return spec["kind"] == "const" or spec.get("widget") == "slider"
@@ -557,6 +562,7 @@ class _State:
         self.pend = set()
         self.shadow = {}         # cel -> raw voor cellen die de PC zelf beheert (constanten)
         self.bufs = {}           # buffernaam -> (begin, grootte) in het buffergeheugen van de MCU; blijft staan zolang de grootte gelijk is
+        self.dsp = {}            # uid -> (type, slot, buffer) van een DaisySP-box: de instantie op de MCU (buffer = (begin, grootte) of None)
 
 
 class Device:
@@ -673,10 +679,42 @@ class Device:
         resolved = {uid: g.resolve_args(uid) for uid in real}
         bufid, bufs = self._buffers(g, real, spec_of, s)
 
+        def dsp_buffer(uid):
+            """(begin, grootte) van de buffer van een DaisySP-box (looper, granular), of None."""
+            if not spec_of[uid]["strs"]:
+                return None
+            name = split_args(nodes[uid]["args"])[0][0]
+            if name not in bufid:
+                raise GraphError(f"buffer '{name}' bestaat niet: maak hem met 'buffer {name} grootte'", uid)
+            return tuple(bufs[name])
+
+        # DaisySP-instanties: een box houdt zijn slot (en dus de toestand op de MCU) zolang type en buffer gelijk blijven.
+        # De MCU start een instantie opnieuw als haar slot niet in het draaiende programma zat; een slot dat nu vrijkomt
+        # wordt daarom pas bij een volgende compilatie weer uitgedeeld (behalve als er geen ander vrij is).
+        freed = set()
+        for uid in list(s.dsp):
+            t, sl, b = s.dsp[uid]
+            if uid not in nodes or uid in virtual or nodes[uid]["type"] != t or dsp_buffer(uid) != b:
+                del s.dsp[uid]
+                freed.add((t, sl))
+        for uid in real:
+            sp = spec_of[uid]
+            if not is_dsp(sp) or uid in s.dsp:
+                continue
+            t = nodes[uid]["type"]
+            taken = {sl for (tt, sl, _b) in s.dsp.values() if tt == t}
+            free = [sl for sl in range(sp["dsp"]["max"]) if sl not in taken]
+            if not free:
+                raise GraphError(f"maximaal {sp['dsp']['max']} '{sp['name']}'-boxes (DaisySP-instanties op de MCU)", uid)
+            # liefst een slot dat niet in het vorige programma zat; is er geen ander, dan neemt de nieuwe box de toestand van de oude over
+            s.dsp[uid] = (t, min(free, key=lambda sl: ((t, sl) in freed, sl)), dsp_buffer(uid))
+
         def bufbytes(uid):
-            """Ruwe bytes achter een buffer/read/write-instructie: id (en begin+grootte, of modus)."""
+            """Ruwe bytes achter een buffer/read/write-instructie: id (en begin+grootte, of modus); bij DaisySP: slot (en buffer-id)."""
             n, sp = nodes[uid], spec_of[uid]
             strs, nums = split_args(n["args"])
+            if is_dsp(sp):
+                return [s.dsp[uid][1]] + ([bufid[strs[0]]] if sp["strs"] else [])
             name = strs[0]
             if sp["name"] == "buffer":
                 off, size = bufs[name]
@@ -1062,7 +1100,9 @@ class Device:
                     out.append(from_raw(defaults[k]) if k < len(arg_slots(spec)) else defaults[k])
                 else:
                     out.append(from_raw(a) if k < len(arg_slots(spec)) else a)
-            if spec["immlen"]:                       # buffers: de namen zijn niet op de MCU bewaard, b<id> neemt hun plaats in
+            if is_dsp(spec):                         # DaisySP: [slot][buffer-id?]; de buffernaam wordt b<id>
+                out = ([f"b{ins['raw'][1]}"] if spec["strs"] else []) + out
+            elif spec["immlen"]:                     # buffers: de namen zijn niet op de MCU bewaard, b<id> neemt hun plaats in
                 raw = ins["raw"]
                 out = [f"b{raw[0]}"]
                 if spec["name"] == "buffer":
@@ -1098,6 +1138,13 @@ class Device:
                 s.shadow[c] = cells[c]
                 if TYPES[n["type"]].get("widget") == "slider":
                     n["val"] = from_raw(cells[c])
+        bufdef = {i["raw"][0]: (int.from_bytes(bytes(i["raw"][1:4]), "big"), int.from_bytes(bytes(i["raw"][4:7]), "big"))
+                  for i in instrs if i["spec"]["name"] == "buffer"}
+        s.bufs = {f"b{k}": v for k, v in bufdef.items()}   # de buffers houden hun plek (en inhoud) bij de volgende compilatie
+        for ins in instrs:
+            sp = ins["spec"]
+            if is_dsp(sp):                            # de DaisySP-instanties die op de MCU draaien
+                s.dsp[ins["uid"]] = (sp["id"], ins["raw"][0], bufdef.get(ins["raw"][1]) if sp["strs"] else None)
         for ins in instrs:
             if ins["st"] is not None:
                 n = ins["spec"]["state"]
@@ -1154,6 +1201,8 @@ class Device:
                         raise GraphError("opgeslagen patch klopt niet met het programma op de MCU")
                     if au in a.blocks:
                         s.blocks[f] = a.blocks[au]
+                    if au in a.dsp:
+                        s.dsp[f] = a.dsp[au]
                     used.add(au)
                 else:                                       # een const-box die nergens op aangesloten is (staat niet in het programma)
                     if any(c not in s.free for c in cl) or not holds_value(TYPES[n["type"]]):

@@ -54,15 +54,28 @@ def main_daisy():
     L.append("static const uint8_t NG_IMMLIM[NG_NTYPES] = {" + ", ".join(IO_LIMIT[n["imm"]["io"]] if (n["imm"] and on[i]) else "0" for i, n in enumerate(nodes)) + "};")
     L.append("// aantal uitgangscellen (dst, dst+1, ...): 1, of meer bij een node met meerdere uitgangen (midi.in)")
     L.append("static const uint8_t NG_NOUT[NG_NTYPES] = {" + ", ".join(str(max(1, len(n["outs"]))) for n in nodes) + "};")
+    dsp = [bool(n.get("dsp")) for n in nodes]
+    first = next((i for i, d in enumerate(dsp) if d), len(nodes))
+    assert all(dsp[first:]), "DaisySP-nodes staan achteraan in nodes.json"
+    assert all(n["immlen"] == 1 + len(n["strs"]) and not n["state"] and not n["imm"] for n in nodes if n.get("dsp"))
+    L.append("// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][slot][buffer-id?]")
+    L.append(f"#define NG_DSP_FIRST {first}")
+    L.append(f"#define NG_DSP_MAXIN {max([len(n['inputs']) for n in nodes if n.get('dsp')] or [1])}")
+    L.append("// aantal instanties per DaisySP-type (de editor deelt de slots uit; 0 = geen DaisySP-node)")
+    L.append("static const uint8_t NG_DSP_MAX[NG_NTYPES] = {" + ", ".join(str(n["dsp"]["max"]) if n.get("dsp") else "0" for n in nodes) + "};")
+    L += [f"#define NG_MAX_{n['cname']} {n['dsp']['max']}" for n in nodes if n.get("dsp")]
     nb = (len(nodes) + 7) // 8
-    bm = [sum(1 << k for k in range(8) if 8 * b + k < len(nodes) and on[8 * b + k]) for b in range(nb)]
-    L.append("// PONG: welke nodetypes deze firmware kent (bitmap, bit i = type i)")
+
+    def bitmap(sel):
+        return [sum(1 << k for k in range(8) if 8 * b + k < len(nodes) and sel[8 * b + k]) for b in range(nb)]
+    L.append("// PONG: welke nodetypes deze firmware kent (bitmap, bit i = type i); de DaisySP-nodes alleen met NG_DAISYSP")
     L.append(f"#define NG_BITMAP_BYTES {nb}")
-    L.append("static const uint8_t NG_SUPPORTED[NG_BITMAP_BYTES] = {" + ", ".join(str(b) for b in bm) + "};")
+    L.append("static const uint8_t NG_SUPPORTED[NG_BITMAP_BYTES] = {" + ", ".join(str(b) for b in bitmap([o and not d for o, d in zip(on, dsp)])) + "};")
+    L.append("static const uint8_t NG_SUPPORTED_DSP[NG_BITMAP_BYTES] = {" + ", ".join(str(b) for b in bitmap([o and d for o, d in zip(on, dsp)])) + "};")
     out = ROOT / "core" / "ng_types.h"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(L) + "\n", encoding="utf-8")
-    print("geschreven:", out, f"({len(nodes)} nodetypes, {sum(on)} op de MCU)")
+    print("geschreven:", out, f"({len(nodes)} nodetypes, {sum(on)} op de MCU, waarvan {sum(dsp)} DaisySP)")
 
 def main():
     main_daisy()

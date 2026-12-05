@@ -95,6 +95,7 @@ class NodeGraph {
   // buffers
   void buildBufTable(uint8_t slot);
   void clearChangedBuffers(uint8_t slot);
+  void dspStartNew(uint8_t slot, bool all);  // DaisySP-instanties (NG_DAISYSP): starten wat nieuw is in programma `slot`
   // graph
   void runSample(const uint8_t* prog, uint16_t plen, const float* const* in, float* const* out, size_t s);
   // midi

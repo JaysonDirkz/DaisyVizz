@@ -1,5 +1,5 @@
 {
- "protocol_version": 8,
+ "protocol_version": 9,
  "baud": 115200,
  "sample_rate": 48000,
  "report_hz": 1000,
@@ -1633,6 +1633,2186 @@
    "id": 79,
    "state": 1,
    "out": "v (en stuurt MIDI)"
+  },
+  {
+   "id": 80,
+   "cname": "DSP_OSC",
+   "name": "osc",
+   "aliases": [
+    "oscillator"
+   ],
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 440,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "amp",
+     "default": 1,
+     "arg": true,
+     "doc": "amplitude"
+    },
+    {
+     "name": "wave",
+     "default": 0,
+     "arg": true,
+     "doc": "golfvorm: 0 sinus, 1 driehoek, 2 zaag, 3 ramp, 4 blok, 5 driehoek (polyblep), 6 zaag (polyblep), 7 blok (polyblep)"
+    },
+    {
+     "name": "pw",
+     "default": 0.5,
+     "arg": true,
+     "doc": "pulsbreedte 0..1 (blok)"
+    },
+    {
+     "name": "sync",
+     "default": 0,
+     "doc": "stijgende flank zet de fase op 0"
+    }
+   ],
+   "dsp": {
+    "class": "Oscillator",
+    "max": 16,
+    "group": "synth"
+   },
+   "immlen": 1,
+   "doc": "oscillator met acht golfvormen (de polyblep-vormen zijn bandbegrensd) (DaisySP Oscillator, max 16)",
+   "out": "het signaal (-amp..amp)"
+  },
+  {
+   "id": 81,
+   "cname": "DSP_FM2",
+   "name": "fm2",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 440,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "ratio",
+     "default": 2,
+     "arg": true,
+     "doc": "frequentieverhouding modulator / draaggolf"
+    },
+    {
+     "name": "index",
+     "default": 1,
+     "arg": true,
+     "doc": "modulatie-index (0..)"
+    }
+   ],
+   "dsp": {
+    "class": "Fm2",
+    "max": 8,
+    "group": "synth"
+   },
+   "immlen": 1,
+   "doc": "FM met twee operators (een sinus moduleert een sinus) (DaisySP Fm2, max 8)",
+   "out": "het signaal -1..1"
+  },
+  {
+   "id": 82,
+   "cname": "DSP_FORMANT",
+   "name": "formantosc",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 220,
+     "arg": true,
+     "doc": "draaggolf in Hz"
+    },
+    {
+     "name": "formant",
+     "default": 880,
+     "arg": true,
+     "doc": "formantfrequentie in Hz"
+    },
+    {
+     "name": "phase",
+     "default": 0,
+     "arg": true,
+     "doc": "faseverschuiving"
+    }
+   ],
+   "dsp": {
+    "class": "FormantOscillator",
+    "max": 8,
+    "group": "synth"
+   },
+   "immlen": 1,
+   "doc": "formant-oscillator (plaits) (DaisySP FormantOscillator, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 83,
+   "cname": "DSP_HARM",
+   "name": "harmosc",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 220,
+     "arg": true,
+     "doc": "grondtoon in Hz"
+    },
+    {
+     "name": "first",
+     "default": 1,
+     "arg": true,
+     "doc": "nummer van de eerste harmonische (1 = grondtoon)"
+    },
+    {
+     "name": "a1",
+     "default": 1,
+     "arg": false,
+     "doc": "amplitude van harmonische 1 (vanaf first)"
+    },
+    {
+     "name": "a2",
+     "default": 0,
+     "arg": false,
+     "doc": "amplitude van harmonische 2 (vanaf first)"
+    },
+    {
+     "name": "a3",
+     "default": 0,
+     "arg": false,
+     "doc": "amplitude van harmonische 3 (vanaf first)"
+    },
+    {
+     "name": "a4",
+     "default": 0,
+     "arg": false,
+     "doc": "amplitude van harmonische 4 (vanaf first)"
+    },
+    {
+     "name": "a5",
+     "default": 0,
+     "arg": false,
+     "doc": "amplitude van harmonische 5 (vanaf first)"
+    },
+    {
+     "name": "a6",
+     "default": 0,
+     "arg": false,
+     "doc": "amplitude van harmonische 6 (vanaf first)"
+    },
+    {
+     "name": "a7",
+     "default": 0,
+     "arg": false,
+     "doc": "amplitude van harmonische 7 (vanaf first)"
+    },
+    {
+     "name": "a8",
+     "default": 0,
+     "arg": false,
+     "doc": "amplitude van harmonische 8 (vanaf first)"
+    }
+   ],
+   "dsp": {
+    "class": "HarmonicOscillator<8>",
+    "max": 4,
+    "group": "synth"
+   },
+   "immlen": 1,
+   "doc": "additieve oscillator: acht sinussen op veelvouden van freq (DaisySP HarmonicOscillator<8>, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 84,
+   "cname": "DSP_OSCBANK",
+   "name": "oscbank",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 110,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "gain",
+     "default": 1,
+     "arg": true,
+     "doc": "totaalvolume 0..1"
+    },
+    {
+     "name": "a0",
+     "default": 1,
+     "arg": false,
+     "doc": "zaag 8'"
+    },
+    {
+     "name": "a1",
+     "default": 0,
+     "arg": false,
+     "doc": "blok 8'"
+    },
+    {
+     "name": "a2",
+     "default": 0,
+     "arg": false,
+     "doc": "zaag 4'"
+    },
+    {
+     "name": "a3",
+     "default": 0,
+     "arg": false,
+     "doc": "blok 4'"
+    },
+    {
+     "name": "a4",
+     "default": 0,
+     "arg": false,
+     "doc": "zaag 2'"
+    },
+    {
+     "name": "a5",
+     "default": 0,
+     "arg": false,
+     "doc": "blok 2'"
+    },
+    {
+     "name": "a6",
+     "default": 0,
+     "arg": false,
+     "doc": "zaag 1'"
+    }
+   ],
+   "dsp": {
+    "class": "OscillatorBank",
+    "max": 4,
+    "group": "synth"
+   },
+   "immlen": 1,
+   "doc": "string-machine-achtige bank van zeven zaag- en blokgolven in octaven (DaisySP OscillatorBank, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 85,
+   "cname": "DSP_VARSAW",
+   "name": "varsaw",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 220,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "pw",
+     "default": 0,
+     "arg": true,
+     "doc": "pulsbreedte -1..1"
+    },
+    {
+     "name": "shape",
+     "default": 0,
+     "arg": true,
+     "doc": "0 = notch, 1 = zaag met een slope"
+    }
+   ],
+   "dsp": {
+    "class": "VariableSawOscillator",
+    "max": 8,
+    "group": "synth"
+   },
+   "immlen": 1,
+   "doc": "zaagtand met variabele vorm (plaits) (DaisySP VariableSawOscillator, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 86,
+   "cname": "DSP_VARSHAPE",
+   "name": "varshape",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 220,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "pw",
+     "default": 0.5,
+     "arg": true,
+     "doc": "pulsbreedte 0..1"
+    },
+    {
+     "name": "shape",
+     "default": 0,
+     "arg": true,
+     "doc": "0 = zaag/ramp/driehoek, 1 = blok"
+    },
+    {
+     "name": "syncfreq",
+     "default": 440,
+     "arg": true,
+     "doc": "frequentie van de sync-oscillator in Hz"
+    },
+    {
+     "name": "sync",
+     "default": 0,
+     "arg": true,
+     "doc": "niet 0: hard sync aan"
+    }
+   ],
+   "dsp": {
+    "class": "VariableShapeOscillator",
+    "max": 8,
+    "group": "synth"
+   },
+   "immlen": 1,
+   "doc": "oscillator die continu van zaag via driehoek naar blok gaat, met hard sync (plaits) (DaisySP VariableShapeOscillator, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 87,
+   "cname": "DSP_VOSIM",
+   "name": "vosim",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 110,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "form1",
+     "default": 1000,
+     "arg": true,
+     "doc": "eerste formant in Hz"
+    },
+    {
+     "name": "form2",
+     "default": 2000,
+     "arg": true,
+     "doc": "tweede formant in Hz"
+    },
+    {
+     "name": "shape",
+     "default": 0,
+     "arg": true,
+     "doc": "vorm -1..1"
+    }
+   ],
+   "dsp": {
+    "class": "VosimOscillator",
+    "max": 8,
+    "group": "synth"
+   },
+   "immlen": 1,
+   "doc": "VOSIM-formantoscillator (plaits) (DaisySP VosimOscillator, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 88,
+   "cname": "DSP_ZOSC",
+   "name": "zosc",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 110,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "formant",
+     "default": 440,
+     "arg": true,
+     "doc": "formant in Hz"
+    },
+    {
+     "name": "shape",
+     "default": 0.5,
+     "arg": true,
+     "doc": "vorm 0..1"
+    },
+    {
+     "name": "mode",
+     "default": 0,
+     "arg": true,
+     "doc": "modus -1..1"
+    }
+   ],
+   "dsp": {
+    "class": "ZOscillator",
+    "max": 8,
+    "group": "synth"
+   },
+   "immlen": 1,
+   "doc": "Z-oscillator: formant met een sync-achtige klank (plaits) (DaisySP ZOscillator, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 89,
+   "cname": "DSP_GRAINLET",
+   "name": "grainlet",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 220,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "formant",
+     "default": 1000,
+     "arg": true,
+     "doc": "formant in Hz"
+    },
+    {
+     "name": "shape",
+     "default": 0.5,
+     "arg": true,
+     "doc": "vorm 0..1"
+    },
+    {
+     "name": "bleed",
+     "default": 0.5,
+     "arg": true,
+     "doc": "hoeveel van de draaggolf doorkomt 0..1"
+    }
+   ],
+   "dsp": {
+    "class": "GrainletOscillator",
+    "max": 8,
+    "group": "synth"
+   },
+   "immlen": 1,
+   "doc": "grainlet-oscillator (plaits) (DaisySP GrainletOscillator, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 90,
+   "cname": "DSP_ADSR",
+   "name": "adsr",
+   "inputs": [
+    {
+     "name": "gate",
+     "default": 0,
+     "doc": "niet 0 = ingedrukt"
+    },
+    {
+     "name": "attack",
+     "default": 0.1,
+     "arg": true,
+     "doc": "attack in seconden"
+    },
+    {
+     "name": "decay",
+     "default": 0.1,
+     "arg": true,
+     "doc": "decay in seconden"
+    },
+    {
+     "name": "sustain",
+     "default": 0.7,
+     "arg": true,
+     "doc": "sustainniveau 0..1"
+    },
+    {
+     "name": "release",
+     "default": 0.3,
+     "arg": true,
+     "doc": "release in seconden"
+    }
+   ],
+   "dsp": {
+    "class": "Adsr",
+    "max": 16,
+    "group": "control"
+   },
+   "immlen": 1,
+   "doc": "ADSR-envelope (DaisySP Adsr, max 16)",
+   "out": "de envelope 0..1"
+  },
+  {
+   "id": 91,
+   "cname": "DSP_ADENV",
+   "name": "adenv",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "stijgende flank start de envelope opnieuw"
+    },
+    {
+     "name": "attack",
+     "default": 0.01,
+     "arg": true,
+     "doc": "attack in seconden"
+    },
+    {
+     "name": "decay",
+     "default": 0.5,
+     "arg": true,
+     "doc": "decay in seconden"
+    },
+    {
+     "name": "curve",
+     "default": 0,
+     "arg": true,
+     "doc": "kromming (-100..100; 0 = lineair)"
+    },
+    {
+     "name": "min",
+     "default": 0,
+     "arg": true,
+     "doc": "laagste waarde"
+    },
+    {
+     "name": "max",
+     "default": 1,
+     "arg": true,
+     "doc": "hoogste waarde"
+    }
+   ],
+   "dsp": {
+    "class": "AdEnv",
+    "max": 16,
+    "group": "control"
+   },
+   "immlen": 1,
+   "doc": "attack/decay-envelope (DaisySP AdEnv, max 16)",
+   "out": "de envelope min..max"
+  },
+  {
+   "id": 92,
+   "cname": "DSP_METRO",
+   "name": "metro",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 2,
+     "arg": true,
+     "doc": "tikken per seconde"
+    }
+   ],
+   "dsp": {
+    "class": "Metro",
+    "max": 16,
+    "group": "control"
+   },
+   "immlen": 1,
+   "doc": "metronoom: geeft regelmatig een tik (DaisySP Metro, max 16)",
+   "out": "1 in het sample van een tik, anders 0"
+  },
+  {
+   "id": 93,
+   "cname": "DSP_MAYTRIG",
+   "name": "maytrig",
+   "inputs": [
+    {
+     "name": "gate",
+     "default": 0,
+     "doc": "trigger of gate die (misschien) doorgelaten wordt"
+    },
+    {
+     "name": "prob",
+     "default": 0.5,
+     "arg": true,
+     "doc": "kans 0..1 dat hij doorkomt"
+    }
+   ],
+   "dsp": {
+    "class": "Maytrig",
+    "max": 16,
+    "group": "control"
+   },
+   "immlen": 1,
+   "doc": "kanstrigger: bij elke stijgende flank wordt (met kans prob) besloten of deze gate/trigger doorkomt (DaisySP Maytrig, max 16)",
+   "out": "de gate als hij doorgelaten wordt, anders 0"
+  },
+  {
+   "id": 94,
+   "cname": "DSP_SAMPLEHOLD",
+   "name": "samplehold",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "niet 0: sample (bij de stijgende flank) / volg (zolang hij aan is)"
+    },
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "signaal dat vastgehouden wordt"
+    },
+    {
+     "name": "mode",
+     "default": 0,
+     "arg": true,
+     "doc": "0 = sample and hold, 1 = track and hold"
+    }
+   ],
+   "dsp": {
+    "class": "SampleHold",
+    "max": 16,
+    "group": "control"
+   },
+   "immlen": 1,
+   "doc": "sample and hold / track and hold (DaisySP SampleHold, max 16)",
+   "out": "de vastgehouden waarde"
+  },
+  {
+   "id": 95,
+   "cname": "DSP_SMOOTHRAND",
+   "name": "smoothrand",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 1,
+     "arg": true,
+     "doc": "snelheid in Hz"
+    }
+   ],
+   "dsp": {
+    "class": "SmoothRandomGenerator",
+    "max": 8,
+    "group": "control"
+   },
+   "immlen": 1,
+   "doc": "vloeiend willekeurig signaal (DaisySP SmoothRandomGenerator, max 8)",
+   "out": "willekeurige waarde -1..1"
+  },
+  {
+   "id": 96,
+   "cname": "DSP_BASSDRUM",
+   "name": "bassdrum",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "stijgende flank (van <= 0 naar > 0) start de klank"
+    },
+    {
+     "name": "freq",
+     "default": 60,
+     "arg": true,
+     "doc": "toonhoogte in Hz"
+    },
+    {
+     "name": "tone",
+     "default": 0.5,
+     "arg": true,
+     "doc": "klankkleur 0..1"
+    },
+    {
+     "name": "decay",
+     "default": 0.5,
+     "arg": true,
+     "doc": "uitklinktijd 0..1"
+    },
+    {
+     "name": "accent",
+     "default": 0.8,
+     "arg": true,
+     "doc": "aanslag 0..1"
+    },
+    {
+     "name": "attackfm",
+     "default": 0.5,
+     "arg": true,
+     "doc": "FM bij de aanslag 0..1"
+    },
+    {
+     "name": "selffm",
+     "default": 0.5,
+     "arg": true,
+     "doc": "zelf-FM 0..1"
+    },
+    {
+     "name": "sustain",
+     "default": 0,
+     "doc": "niet 0: houdt de klank aan zolang hij niet 0 is (sustain-modus)"
+    }
+   ],
+   "dsp": {
+    "class": "AnalogBassDrum",
+    "max": 4,
+    "group": "drums"
+   },
+   "immlen": 1,
+   "doc": "analoge (808-achtige) basdrum (DaisySP AnalogBassDrum, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 97,
+   "cname": "DSP_SNARE",
+   "name": "snare",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "stijgende flank (van <= 0 naar > 0) start de klank"
+    },
+    {
+     "name": "freq",
+     "default": 200,
+     "arg": true,
+     "doc": "toonhoogte in Hz"
+    },
+    {
+     "name": "tone",
+     "default": 0.5,
+     "arg": true,
+     "doc": "klankkleur 0..1"
+    },
+    {
+     "name": "decay",
+     "default": 0.5,
+     "arg": true,
+     "doc": "uitklinktijd 0..1"
+    },
+    {
+     "name": "accent",
+     "default": 0.8,
+     "arg": true,
+     "doc": "aanslag 0..1"
+    },
+    {
+     "name": "snappy",
+     "default": 0.5,
+     "arg": true,
+     "doc": "hoeveelheid snaarruis 0..1"
+    },
+    {
+     "name": "sustain",
+     "default": 0,
+     "doc": "niet 0: houdt de klank aan zolang hij niet 0 is (sustain-modus)"
+    }
+   ],
+   "dsp": {
+    "class": "AnalogSnareDrum",
+    "max": 4,
+    "group": "drums"
+   },
+   "immlen": 1,
+   "doc": "analoge (808-achtige) snaredrum (DaisySP AnalogSnareDrum, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 98,
+   "cname": "DSP_SYNTHBD",
+   "name": "synthbd",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "stijgende flank (van <= 0 naar > 0) start de klank"
+    },
+    {
+     "name": "freq",
+     "default": 60,
+     "arg": true,
+     "doc": "toonhoogte in Hz"
+    },
+    {
+     "name": "tone",
+     "default": 0.5,
+     "arg": true,
+     "doc": "klankkleur 0..1"
+    },
+    {
+     "name": "decay",
+     "default": 0.5,
+     "arg": true,
+     "doc": "uitklinktijd 0..1"
+    },
+    {
+     "name": "accent",
+     "default": 0.8,
+     "arg": true,
+     "doc": "aanslag 0..1"
+    },
+    {
+     "name": "dirt",
+     "default": 0,
+     "arg": true,
+     "doc": "vervorming 0..1"
+    },
+    {
+     "name": "fmamount",
+     "default": 0.5,
+     "arg": true,
+     "doc": "FM-envelope 0..1"
+    },
+    {
+     "name": "fmdecay",
+     "default": 0.5,
+     "arg": true,
+     "doc": "duur van de FM-envelope 0..1"
+    },
+    {
+     "name": "sustain",
+     "default": 0,
+     "doc": "niet 0: houdt de klank aan zolang hij niet 0 is (sustain-modus)"
+    }
+   ],
+   "dsp": {
+    "class": "SyntheticBassDrum",
+    "max": 4,
+    "group": "drums"
+   },
+   "immlen": 1,
+   "doc": "synthetische basdrum (DaisySP SyntheticBassDrum, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 99,
+   "cname": "DSP_SYNTHSD",
+   "name": "synthsd",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "stijgende flank (van <= 0 naar > 0) start de klank"
+    },
+    {
+     "name": "freq",
+     "default": 200,
+     "arg": true,
+     "doc": "toonhoogte in Hz"
+    },
+    {
+     "name": "fmamount",
+     "default": 0.5,
+     "arg": true,
+     "doc": "FM 0..1"
+    },
+    {
+     "name": "decay",
+     "default": 0.5,
+     "arg": true,
+     "doc": "uitklinktijd 0..1"
+    },
+    {
+     "name": "accent",
+     "default": 0.8,
+     "arg": true,
+     "doc": "aanslag 0..1"
+    },
+    {
+     "name": "snappy",
+     "default": 0.5,
+     "arg": true,
+     "doc": "hoeveelheid snaarruis 0..1"
+    },
+    {
+     "name": "sustain",
+     "default": 0,
+     "doc": "niet 0: houdt de klank aan zolang hij niet 0 is (sustain-modus)"
+    }
+   ],
+   "dsp": {
+    "class": "SyntheticSnareDrum",
+    "max": 4,
+    "group": "drums"
+   },
+   "immlen": 1,
+   "doc": "synthetische snaredrum (DaisySP SyntheticSnareDrum, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 100,
+   "cname": "DSP_HIHAT",
+   "name": "hihat",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "stijgende flank (van <= 0 naar > 0) start de klank"
+    },
+    {
+     "name": "freq",
+     "default": 3000,
+     "arg": true,
+     "doc": "toonhoogte in Hz"
+    },
+    {
+     "name": "tone",
+     "default": 0.5,
+     "arg": true,
+     "doc": "klankkleur 0..1"
+    },
+    {
+     "name": "decay",
+     "default": 0.2,
+     "arg": true,
+     "doc": "uitklinktijd 0..1"
+    },
+    {
+     "name": "accent",
+     "default": 0.8,
+     "arg": true,
+     "doc": "aanslag 0..1"
+    },
+    {
+     "name": "noise",
+     "default": 0.8,
+     "arg": true,
+     "doc": "ruis 0..1"
+    },
+    {
+     "name": "sustain",
+     "default": 0,
+     "doc": "niet 0: houdt de klank aan zolang hij niet 0 is (sustain-modus)"
+    }
+   ],
+   "dsp": {
+    "class": "HiHat<SquareNoise, LinearVCA>",
+    "max": 4,
+    "group": "drums"
+   },
+   "immlen": 1,
+   "doc": "hihat (blokgolf-ruis, 808-achtig) (DaisySP HiHat<SquareNoise, LinearVCA>, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 101,
+   "cname": "DSP_HIHAT_RING",
+   "name": "hihat.ring",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "stijgende flank (van <= 0 naar > 0) start de klank"
+    },
+    {
+     "name": "freq",
+     "default": 3000,
+     "arg": true,
+     "doc": "toonhoogte in Hz"
+    },
+    {
+     "name": "tone",
+     "default": 0.5,
+     "arg": true,
+     "doc": "klankkleur 0..1"
+    },
+    {
+     "name": "decay",
+     "default": 0.2,
+     "arg": true,
+     "doc": "uitklinktijd 0..1"
+    },
+    {
+     "name": "accent",
+     "default": 0.8,
+     "arg": true,
+     "doc": "aanslag 0..1"
+    },
+    {
+     "name": "noise",
+     "default": 0.8,
+     "arg": true,
+     "doc": "ruis 0..1"
+    },
+    {
+     "name": "sustain",
+     "default": 0,
+     "doc": "niet 0: houdt de klank aan zolang hij niet 0 is (sustain-modus)"
+    }
+   ],
+   "dsp": {
+    "class": "HiHat<RingModNoise, SwingVCA>",
+    "max": 4,
+    "group": "drums"
+   },
+   "immlen": 1,
+   "doc": "hihat met ringmodulatie-ruis (metaliger) (DaisySP HiHat<RingModNoise, SwingVCA>, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 102,
+   "cname": "DSP_AUTOWAH",
+   "name": "autowah",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "wah",
+     "default": 0.5,
+     "arg": true,
+     "doc": "hoeveelheid wah 0..1"
+    },
+    {
+     "name": "level",
+     "default": 0.5,
+     "arg": true,
+     "doc": "niveau 0..1"
+    },
+    {
+     "name": "drywet",
+     "default": 100,
+     "arg": true,
+     "doc": "droog/nat 0..100"
+    }
+   ],
+   "dsp": {
+    "class": "Autowah",
+    "max": 4,
+    "group": "effects"
+   },
+   "immlen": 1,
+   "doc": "auto-wah (envelope-gestuurd filter) (DaisySP Autowah, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 103,
+   "cname": "DSP_CHORUS",
+   "name": "chorus",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "rate",
+     "default": 0.3,
+     "arg": true,
+     "doc": "lfo-snelheid in Hz"
+    },
+    {
+     "name": "depth",
+     "default": 0.9,
+     "arg": true,
+     "doc": "lfo-diepte 0..1"
+    },
+    {
+     "name": "delay",
+     "default": 0.75,
+     "arg": true,
+     "doc": "vertraging 0..1 (0,1..50 ms)"
+    },
+    {
+     "name": "feedback",
+     "default": 0.2,
+     "arg": true,
+     "doc": "terugkoppeling 0..1"
+    },
+    {
+     "name": "spread",
+     "default": 0.5,
+     "arg": true,
+     "doc": "stereobreedte 0..1 (0 = mono, 1 = helemaal links en rechts)"
+    }
+   ],
+   "dsp": {
+    "class": "Chorus",
+    "max": 4,
+    "group": "effects",
+    "big": true
+   },
+   "immlen": 1,
+   "outs": [
+    {
+     "name": "l",
+     "doc": "linkerkanaal"
+    },
+    {
+     "name": "r",
+     "doc": "rechterkanaal"
+    }
+   ],
+   "doc": "stereo-chorus (DaisySP Chorus, max 4)",
+   "out": "linkerkanaal"
+  },
+  {
+   "id": 104,
+   "cname": "DSP_DECIMATOR",
+   "name": "decimator",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "down",
+     "default": 0.5,
+     "arg": true,
+     "doc": "samplerate verlagen 0..1"
+    },
+    {
+     "name": "crush",
+     "default": 0.5,
+     "arg": true,
+     "doc": "bits weghalen 0..1"
+    },
+    {
+     "name": "smooth",
+     "default": 0,
+     "arg": true,
+     "doc": "niet 0: zachte bitcrush"
+    }
+   ],
+   "dsp": {
+    "class": "Decimator",
+    "max": 8,
+    "group": "effects"
+   },
+   "immlen": 1,
+   "doc": "lo-fi: lagere samplerate en minder bits (DaisySP Decimator, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 105,
+   "cname": "DSP_FLANGER",
+   "name": "flanger",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "rate",
+     "default": 0.3,
+     "arg": true,
+     "doc": "lfo-snelheid in Hz"
+    },
+    {
+     "name": "depth",
+     "default": 0.5,
+     "arg": true,
+     "doc": "lfo-diepte 0..1"
+    },
+    {
+     "name": "delay",
+     "default": 0.75,
+     "arg": true,
+     "doc": "vertraging 0..1"
+    },
+    {
+     "name": "feedback",
+     "default": 0.2,
+     "arg": true,
+     "doc": "terugkoppeling 0..1"
+    }
+   ],
+   "dsp": {
+    "class": "Flanger",
+    "max": 4,
+    "group": "effects",
+    "big": true
+   },
+   "immlen": 1,
+   "doc": "flanger (DaisySP Flanger, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 106,
+   "cname": "DSP_OVERDRIVE",
+   "name": "overdrive",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "drive",
+     "default": 0.5,
+     "arg": true,
+     "doc": "vervorming 0..1"
+    }
+   ],
+   "dsp": {
+    "class": "Overdrive",
+    "max": 8,
+    "group": "effects"
+   },
+   "immlen": 1,
+   "doc": "overdrive / zachte vervorming (DaisySP Overdrive, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 107,
+   "cname": "DSP_PHASER",
+   "name": "phaser",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "rate",
+     "default": 0.3,
+     "arg": true,
+     "doc": "lfo-snelheid in Hz"
+    },
+    {
+     "name": "depth",
+     "default": 0.9,
+     "arg": true,
+     "doc": "lfo-diepte 0..1"
+    },
+    {
+     "name": "freq",
+     "default": 300,
+     "arg": true,
+     "doc": "allpass-frequentie in Hz"
+    },
+    {
+     "name": "feedback",
+     "default": 0.2,
+     "arg": true,
+     "doc": "terugkoppeling 0..1"
+    },
+    {
+     "name": "poles",
+     "default": 4,
+     "arg": true,
+     "doc": "aantal polen 1..8"
+    }
+   ],
+   "dsp": {
+    "class": "Phaser",
+    "max": 2,
+    "group": "effects",
+    "big": true
+   },
+   "immlen": 1,
+   "doc": "phaser (DaisySP Phaser, max 2)",
+   "out": "het signaal"
+  },
+  {
+   "id": 108,
+   "cname": "DSP_PITCHSHIFT",
+   "name": "pitchshift",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "semitones",
+     "default": 7,
+     "arg": true,
+     "doc": "transpositie in halve tonen"
+    },
+    {
+     "name": "size",
+     "default": 16384,
+     "arg": true,
+     "doc": "venster in samples (64..16384)"
+    },
+    {
+     "name": "fun",
+     "default": 0,
+     "arg": true,
+     "doc": "willekeurige modulatie 0..1 (tape-achtig)"
+    }
+   ],
+   "dsp": {
+    "class": "PitchShifter",
+    "max": 2,
+    "group": "effects",
+    "big": true
+   },
+   "immlen": 1,
+   "doc": "toonhoogte verschuiven (delay-based) (DaisySP PitchShifter, max 2)",
+   "out": "het signaal"
+  },
+  {
+   "id": 109,
+   "cname": "DSP_SRR",
+   "name": "srr",
+   "aliases": [
+    "sampleratereducer"
+   ],
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "freq",
+     "default": 0.5,
+     "arg": true,
+     "doc": "nieuwe samplerate als deel van de samplerate 0..1"
+    }
+   ],
+   "dsp": {
+    "class": "SampleRateReducer",
+    "max": 8,
+    "group": "effects"
+   },
+   "immlen": 1,
+   "doc": "samplerate verlagen (zonder interpolatie) (DaisySP SampleRateReducer, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 110,
+   "cname": "DSP_TREMOLO",
+   "name": "tremolo",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "freq",
+     "default": 5,
+     "arg": true,
+     "doc": "snelheid in Hz"
+    },
+    {
+     "name": "depth",
+     "default": 1,
+     "arg": true,
+     "doc": "diepte 0..1"
+    },
+    {
+     "name": "wave",
+     "default": 0,
+     "arg": true,
+     "doc": "golfvorm (als osc: 0 sinus .. 7)"
+    }
+   ],
+   "dsp": {
+    "class": "Tremolo",
+    "max": 8,
+    "group": "effects"
+   },
+   "immlen": 1,
+   "doc": "tremolo (DaisySP Tremolo, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 111,
+   "cname": "DSP_WAVEFOLDER",
+   "name": "wavefolder",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "gain",
+     "default": 1,
+     "arg": true,
+     "doc": "versterking voor het vouwen"
+    },
+    {
+     "name": "offset",
+     "default": 0,
+     "arg": true,
+     "doc": "dc-verschuiving voor het vouwen"
+    }
+   ],
+   "dsp": {
+    "class": "Wavefolder",
+    "max": 8,
+    "group": "effects"
+   },
+   "immlen": 1,
+   "doc": "wavefolder (DaisySP Wavefolder, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 112,
+   "cname": "DSP_SVF",
+   "name": "svf",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "freq",
+     "default": 1000,
+     "arg": true,
+     "doc": "kantelfrequentie in Hz"
+    },
+    {
+     "name": "res",
+     "default": 0.5,
+     "arg": true,
+     "doc": "resonantie 0..1"
+    },
+    {
+     "name": "drive",
+     "default": 0.5,
+     "arg": true,
+     "doc": "drive 0..1"
+    }
+   ],
+   "dsp": {
+    "class": "Svf",
+    "max": 16,
+    "group": "filters"
+   },
+   "immlen": 1,
+   "outs": [
+    {
+     "name": "low",
+     "doc": "laagdoorlaat"
+    },
+    {
+     "name": "high",
+     "doc": "hoogdoorlaat"
+    },
+    {
+     "name": "band",
+     "doc": "banddoorlaat"
+    },
+    {
+     "name": "notch",
+     "doc": "bandstop"
+    },
+    {
+     "name": "peak",
+     "doc": "piek"
+    }
+   ],
+   "doc": "state-variable filter met vijf uitgangen (DaisySP Svf, max 16)",
+   "out": "laagdoorlaat"
+  },
+  {
+   "id": 113,
+   "cname": "DSP_LADDER",
+   "name": "ladder",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "freq",
+     "default": 1000,
+     "arg": true,
+     "doc": "kantelfrequentie in Hz"
+    },
+    {
+     "name": "res",
+     "default": 0.4,
+     "arg": true,
+     "doc": "resonantie 0..1"
+    },
+    {
+     "name": "mode",
+     "default": 0,
+     "arg": true,
+     "doc": "0 LP24, 1 LP12, 2 BP24, 3 BP12, 4 HP24, 5 HP12"
+    },
+    {
+     "name": "drive",
+     "default": 0.5,
+     "arg": true,
+     "doc": "ingangsversterking"
+    },
+    {
+     "name": "pbg",
+     "default": 0.5,
+     "arg": true,
+     "doc": "doorlaatversterking 0..1"
+    }
+   ],
+   "dsp": {
+    "class": "LadderFilter",
+    "max": 8,
+    "group": "filters"
+   },
+   "immlen": 1,
+   "doc": "ladderfilter (moog-achtig, 4 polen) (DaisySP LadderFilter, max 8)",
+   "out": "het signaal"
+  },
+  {
+   "id": 114,
+   "cname": "DSP_ONEPOLE",
+   "name": "onepole",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "freq",
+     "default": 1000,
+     "arg": true,
+     "doc": "kantelfrequentie in Hz"
+    },
+    {
+     "name": "mode",
+     "default": 0,
+     "arg": true,
+     "doc": "0 = laagdoorlaat, 1 = hoogdoorlaat"
+    }
+   ],
+   "dsp": {
+    "class": "OnePole",
+    "max": 16,
+    "group": "filters"
+   },
+   "immlen": 1,
+   "doc": "eenpolig filter (6 dB/oct) (DaisySP OnePole, max 16)",
+   "out": "het signaal"
+  },
+  {
+   "id": 115,
+   "cname": "DSP_SOAP",
+   "name": "soap",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "freq",
+     "default": 1000,
+     "arg": true,
+     "doc": "middenfrequentie in Hz"
+    },
+    {
+     "name": "bw",
+     "default": 100,
+     "arg": true,
+     "doc": "bandbreedte in Hz"
+    }
+   ],
+   "dsp": {
+    "class": "Soap",
+    "max": 8,
+    "group": "filters"
+   },
+   "immlen": 1,
+   "outs": [
+    {
+     "name": "bp",
+     "doc": "banddoorlaat"
+    },
+    {
+     "name": "br",
+     "doc": "bandstop"
+    }
+   ],
+   "doc": "tweede-orde allpass-gebaseerd band-/stopfilter (DaisySP Soap, max 8)",
+   "out": "banddoorlaat"
+  },
+  {
+   "id": 116,
+   "cname": "DSP_DCBLOCK",
+   "name": "dcblock",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    }
+   ],
+   "dsp": {
+    "class": "DcBlock",
+    "max": 16,
+    "group": "filters"
+   },
+   "immlen": 1,
+   "doc": "haalt gelijkspanning (dc) uit een signaal (DaisySP DcBlock, max 16)",
+   "out": "het signaal zonder dc"
+  },
+  {
+   "id": 117,
+   "cname": "DSP_CLOCKEDNOISE",
+   "name": "clockednoise",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 1000,
+     "arg": true,
+     "doc": "kloksnelheid in Hz"
+    },
+    {
+     "name": "sync",
+     "default": 0,
+     "doc": "stijgende flank: meteen een nieuwe waarde"
+    }
+   ],
+   "dsp": {
+    "class": "ClockedNoise",
+    "max": 8,
+    "group": "noise"
+   },
+   "immlen": 1,
+   "doc": "ruis die met een klok van waarde wisselt (sample and hold op ruis) (DaisySP ClockedNoise, max 8)",
+   "out": "willekeurige waarde -1..1"
+  },
+  {
+   "id": 118,
+   "cname": "DSP_DUST",
+   "name": "dust",
+   "inputs": [
+    {
+     "name": "density",
+     "default": 0.5,
+     "arg": true,
+     "doc": "dichtheid 0..1"
+    }
+   ],
+   "dsp": {
+    "class": "Dust",
+    "max": 8,
+    "group": "noise"
+   },
+   "immlen": 1,
+   "doc": "willekeurige impulsen (DaisySP Dust, max 8)",
+   "out": "impulsen"
+  },
+  {
+   "id": 119,
+   "cname": "DSP_FRACTAL",
+   "name": "fractal",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 10,
+     "arg": true,
+     "doc": "snelheid in Hz"
+    },
+    {
+     "name": "color",
+     "default": 0.5,
+     "arg": true,
+     "doc": "kleur 0..1 (hoe sterk de hogere octaven)"
+    }
+   ],
+   "dsp": {
+    "class": "FractalRandomGenerator<ClockedNoise, 5>",
+    "max": 4,
+    "group": "noise"
+   },
+   "immlen": 1,
+   "doc": "fractale ruis (vijf octaven klokruis) (DaisySP FractalRandomGenerator<ClockedNoise, 5>, max 4)",
+   "out": "willekeurige waarde"
+  },
+  {
+   "id": 120,
+   "cname": "DSP_PARTICLE",
+   "name": "particle",
+   "inputs": [
+    {
+     "name": "freq",
+     "default": 440,
+     "arg": true,
+     "doc": "middenfrequentie van het filter in Hz"
+    },
+    {
+     "name": "res",
+     "default": 0.9,
+     "arg": true,
+     "doc": "resonantie 0..1"
+    },
+    {
+     "name": "randfreq",
+     "default": 1000,
+     "arg": true,
+     "doc": "spreiding van de filterfrequentie in Hz"
+    },
+    {
+     "name": "density",
+     "default": 0.5,
+     "arg": true,
+     "doc": "dichtheid 0..1"
+    },
+    {
+     "name": "gain",
+     "default": 1,
+     "arg": true,
+     "doc": "volume 0..1"
+    },
+    {
+     "name": "spread",
+     "default": 1,
+     "arg": true,
+     "doc": "spreiding 0..1"
+    },
+    {
+     "name": "sync",
+     "default": 0,
+     "doc": "stijgende flank: sync"
+    }
+   ],
+   "dsp": {
+    "class": "Particle",
+    "max": 4,
+    "group": "noise"
+   },
+   "immlen": 1,
+   "outs": [
+    {
+     "name": "out",
+     "doc": "het gefilterde signaal"
+    },
+    {
+     "name": "noise",
+     "doc": "de ruwe ruis"
+    }
+   ],
+   "doc": "gefilterde stof-deeltjes (plaits) (DaisySP Particle, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 121,
+   "cname": "DSP_STRING",
+   "name": "string",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "excitatie (bijv. een korte ruisstoot)"
+    },
+    {
+     "name": "freq",
+     "default": 110,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "nonlin",
+     "default": 0,
+     "arg": true,
+     "doc": "-1..0 kromming, 0..1 dispersie"
+    },
+    {
+     "name": "brightness",
+     "default": 0.5,
+     "arg": true,
+     "doc": "helderheid 0..1"
+    },
+    {
+     "name": "damping",
+     "default": 0.5,
+     "arg": true,
+     "doc": "demping 0..1"
+    }
+   ],
+   "dsp": {
+    "class": "String",
+    "max": 4,
+    "group": "physical",
+    "big": true
+   },
+   "immlen": 1,
+   "doc": "Karplus-Strong-snaar (heeft een excitatie aan de ingang nodig) (DaisySP String, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 122,
+   "cname": "DSP_DRIP",
+   "name": "drip",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "stijgende flank (van <= 0 naar > 0) start de klank"
+    },
+    {
+     "name": "dettack",
+     "default": 0.01,
+     "arg": true,
+     "doc": "attack-tijd in seconden (verandert: de drip begint opnieuw)"
+    }
+   ],
+   "dsp": {
+    "class": "Drip",
+    "max": 4,
+    "group": "physical"
+   },
+   "immlen": 1,
+   "doc": "druppelgeluid (DaisySP Drip, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 123,
+   "cname": "DSP_MODAL",
+   "name": "modal",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "stijgende flank (van <= 0 naar > 0) start de klank"
+    },
+    {
+     "name": "freq",
+     "default": 220,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "accent",
+     "default": 0.5,
+     "arg": true,
+     "doc": "aanslag 0..1"
+    },
+    {
+     "name": "structure",
+     "default": 0.5,
+     "arg": true,
+     "doc": "structuur 0..1"
+    },
+    {
+     "name": "brightness",
+     "default": 0.5,
+     "arg": true,
+     "doc": "helderheid 0..1"
+    },
+    {
+     "name": "damping",
+     "default": 0.5,
+     "arg": true,
+     "doc": "demping 0..1"
+    },
+    {
+     "name": "sustain",
+     "default": 0,
+     "doc": "niet 0: houdt de klank aan zolang hij niet 0 is (sustain-modus)"
+    }
+   ],
+   "dsp": {
+    "class": "ModalVoice",
+    "max": 4,
+    "group": "physical"
+   },
+   "immlen": 1,
+   "outs": [
+    {
+     "name": "out",
+     "doc": "het signaal"
+    },
+    {
+     "name": "aux",
+     "doc": "de excitatie"
+    }
+   ],
+   "doc": "modale stem (plaits): metaal, hout, glas (DaisySP ModalVoice, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 124,
+   "cname": "DSP_RESONATOR",
+   "name": "resonator",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "excitatie"
+    },
+    {
+     "name": "freq",
+     "default": 220,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "structure",
+     "default": 0.5,
+     "arg": true,
+     "doc": "structuur 0..1"
+    },
+    {
+     "name": "brightness",
+     "default": 0.5,
+     "arg": true,
+     "doc": "helderheid 0..1"
+    },
+    {
+     "name": "damping",
+     "default": 0.5,
+     "arg": true,
+     "doc": "demping 0..1"
+    },
+    {
+     "name": "position",
+     "default": 0.5,
+     "arg": true,
+     "doc": "positie 0..1 (verandert: de resonator begint opnieuw)"
+    }
+   ],
+   "dsp": {
+    "class": "Resonator",
+    "max": 4,
+    "group": "physical"
+   },
+   "immlen": 1,
+   "doc": "resonator met 24 modi (rings) (DaisySP Resonator, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 125,
+   "cname": "DSP_STRINGVOICE",
+   "name": "stringvoice",
+   "inputs": [
+    {
+     "name": "trig",
+     "default": 0,
+     "doc": "stijgende flank (van <= 0 naar > 0) start de klank"
+    },
+    {
+     "name": "freq",
+     "default": 220,
+     "arg": true,
+     "doc": "frequentie in Hz"
+    },
+    {
+     "name": "accent",
+     "default": 0.5,
+     "arg": true,
+     "doc": "aanslag 0..1"
+    },
+    {
+     "name": "structure",
+     "default": 0.5,
+     "arg": true,
+     "doc": "structuur 0..1"
+    },
+    {
+     "name": "brightness",
+     "default": 0.5,
+     "arg": true,
+     "doc": "helderheid 0..1"
+    },
+    {
+     "name": "damping",
+     "default": 0.5,
+     "arg": true,
+     "doc": "demping 0..1"
+    },
+    {
+     "name": "sustain",
+     "default": 0,
+     "doc": "niet 0: houdt de klank aan zolang hij niet 0 is (sustain-modus)"
+    }
+   ],
+   "dsp": {
+    "class": "StringVoice",
+    "max": 4,
+    "group": "physical",
+    "big": true
+   },
+   "immlen": 1,
+   "outs": [
+    {
+     "name": "out",
+     "doc": "het signaal"
+    },
+    {
+     "name": "aux",
+     "doc": "de excitatie"
+    }
+   ],
+   "doc": "snaarstem met eigen excitatie (plaits) (DaisySP StringVoice, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 126,
+   "cname": "DSP_DELAY",
+   "name": "delay",
+   "aliases": [
+    "delayline"
+   ],
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "time",
+     "default": 4800,
+     "arg": true,
+     "doc": "vertraging in samples (1..95999; ms2s rekent ms om)"
+    },
+    {
+     "name": "feedback",
+     "default": 0,
+     "arg": true,
+     "doc": "terugkoppeling 0..1"
+    }
+   ],
+   "dsp": {
+    "class": "DelayLine<float, 96000>",
+    "max": 4,
+    "group": "time",
+    "big": true
+   },
+   "immlen": 1,
+   "doc": "delay tot 2 s bij 48 kHz (lineaire interpolatie) (DaisySP DelayLine<float, 96000>, max 4)",
+   "out": "het vertraagde signaal"
+  },
+  {
+   "id": 127,
+   "cname": "DSP_LOOPER",
+   "name": "looper",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "rec",
+     "default": 0,
+     "doc": "stijgende flank: opname aan/uit (de eerste opname bepaalt de lengte)"
+    },
+    {
+     "name": "mode",
+     "default": 0,
+     "arg": true,
+     "doc": "0 normaal, 1 eenmalig overdubben, 2 vervangen, 3 frippertronics"
+    },
+    {
+     "name": "reverse",
+     "default": 0,
+     "arg": true,
+     "doc": "niet 0: achteruit"
+    },
+    {
+     "name": "half",
+     "default": 0,
+     "arg": true,
+     "doc": "niet 0: halve snelheid"
+    },
+    {
+     "name": "clear",
+     "default": 0,
+     "doc": "stijgende flank: wist de lus"
+    }
+   ],
+   "dsp": {
+    "class": "Looper",
+    "max": 2,
+    "group": "time"
+   },
+   "immlen": 2,
+   "strs": [
+    {
+     "name": "naam"
+    }
+   ],
+   "doc": "looper op een buffer: looper naam (maak de buffer met buffer naam grootte) (DaisySP Looper, max 2)",
+   "out": "het signaal (lus + ingang)"
+  },
+  {
+   "id": 128,
+   "cname": "DSP_GRANULAR",
+   "name": "granular",
+   "inputs": [
+    {
+     "name": "speed",
+     "default": 1,
+     "arg": true,
+     "doc": "afspeelsnelheid (negatief = achteruit)"
+    },
+    {
+     "name": "cents",
+     "default": 0,
+     "arg": true,
+     "doc": "transpositie in cent"
+    },
+    {
+     "name": "grain",
+     "default": 100,
+     "arg": true,
+     "doc": "korrelgrootte in ms (minstens 1)"
+    }
+   ],
+   "dsp": {
+    "class": "GranularPlayer",
+    "max": 4,
+    "group": "time",
+    "big": true
+   },
+   "immlen": 2,
+   "strs": [
+    {
+     "name": "naam"
+    }
+   ],
+   "doc": "granulaire speler van een buffer: granular naam (vul de buffer met write of looper) (DaisySP GranularPlayer, max 4)",
+   "out": "het signaal"
+  },
+  {
+   "id": 129,
+   "cname": "DSP_XFADE",
+   "name": "xfade",
+   "aliases": [
+    "crossfade"
+   ],
+   "inputs": [
+    {
+     "name": "a",
+     "default": 0,
+     "doc": "eerste signaal"
+    },
+    {
+     "name": "b",
+     "default": 0,
+     "doc": "tweede signaal"
+    },
+    {
+     "name": "pos",
+     "default": 0.5,
+     "arg": true,
+     "doc": "0 = alleen a, 1 = alleen b"
+    },
+    {
+     "name": "curve",
+     "default": 0,
+     "arg": true,
+     "doc": "0 lineair, 1 constant vermogen, 2 logaritmisch, 3 exponentieel"
+    }
+   ],
+   "dsp": {
+    "class": "CrossFade",
+    "max": 16,
+    "group": "effects"
+   },
+   "immlen": 1,
+   "doc": "crossfade tussen twee signalen (DaisySP CrossFade, max 16)",
+   "out": "de mix"
+  },
+  {
+   "id": 130,
+   "cname": "DSP_LIMITER",
+   "name": "limiter",
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "audiosignaal"
+    },
+    {
+     "name": "pregain",
+     "default": 1,
+     "arg": true,
+     "doc": "versterking voor de limiter"
+    }
+   ],
+   "dsp": {
+    "class": "Limiter",
+    "max": 8,
+    "group": "effects"
+   },
+   "immlen": 1,
+   "doc": "limiter (piekvolger, houdt het signaal binnen -1..1) (DaisySP Limiter, max 8)",
+   "out": "het signaal"
   }
  ]
 }

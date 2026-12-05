@@ -3,6 +3,10 @@
 #include <math.h>
 #include <string.h>
 
+#ifdef NG_DAISYSP
+#include "NodeGraphDaisySP.h"
+#endif
+
 namespace ng {
 
 // ---- hulpfuncties ---------------------------------------------------------
@@ -101,6 +105,49 @@ void NodeGraph::init(float sampleRate) {
   invSr_ = 1.0f / sr_;
 }
 
+// ---- DaisySP-instanties --------------------------------------------------------------------
+static inline bool isDsp(uint8_t op) { return op >= NG_DSP_FIRST && op < NG_NTYPES; }
+
+static inline bool supported(uint8_t op) {
+#ifdef NG_DAISYSP
+  if (NG_SUPPORTED_DSP[op >> 3] & (1u << (op & 7))) return true;
+#endif
+  return (NG_SUPPORTED[op >> 3] & (1u << (op & 7))) != 0;
+}
+
+// Start de DaisySP-instanties van programma `slot` die niet al (met dezelfde buffer) in het draaiende programma zitten.
+// Alleen vanuit de hoofdlus, voor de wissel: process() gebruikt die instanties dan nog niet. `all`: alle (deserialize, voor de audio start).
+void NodeGraph::dspStartNew(uint8_t slot, bool all) {
+#ifdef NG_DAISYSP
+  const uint8_t a = active_;
+  const uint8_t* p = prog_[slot];
+  for (uint16_t pc = 0; pc < plen_[slot]; pc += NG_ILEN[p[pc]]) {
+    const uint8_t op = p[pc];
+    if (!isDsp(op)) continue;
+    const uint8_t* q = p + pc + 2 + NG_NIN[op];          // [slot][buffer-id?]
+    const bool hasBuf = NG_ILEN[op] - 2 - NG_NIN[op] > 1;
+    BufDef nb = {0, 0};
+    if (hasBuf) nb = bufs_[slot][q[1]];
+    bool running = false;
+    if (!all && slot != a) {
+      const uint8_t* r = prog_[a];
+      for (uint16_t rc = 0; rc < plen_[a] && !running; rc += NG_ILEN[r[rc]]) {
+        if (r[rc] != op || r[rc + 2 + NG_NIN[op]] != q[0]) continue;
+        if (!hasBuf) { running = true; break; }
+        const BufDef& ob = bufs_[a][r[rc + 3 + NG_NIN[op]]];
+        running = ob.off == nb.off && ob.size == nb.size;
+      }
+    }
+    if (running) continue;
+    dsp::Buf b = {nullptr, 0};
+    if (hasBuf && nb.size) { b.mem = pool_ + nb.off; b.size = nb.size; }
+    dsp::init(op, q[0], sr_, b);
+  }
+#else
+  (void)slot; (void)all;
+#endif
+}
+
 void NodeGraph::reset() {
   uint8_t other = active_ ^ 1;
   plen_[other] = 0;
@@ -160,7 +207,12 @@ void NodeGraph::cmdPing() {
   uint8_t b[8 + NG_BITMAP_BYTES + 11];
   b[0] = NG_PROTOCOL_VERSION; b[1] = NG_MAX_CELLS; b[2] = NG_OUT_CELLS; b[3] = NG_NTYPES;
   wr16(b + 4, NG_MAX_PROG); wr16(b + 6, NG_META_BYTES);
-  memcpy(b + 8, NG_SUPPORTED, NG_BITMAP_BYTES);
+  for (int i = 0; i < NG_BITMAP_BYTES; i++) {
+    b[8 + i] = NG_SUPPORTED[i];
+#ifdef NG_DAISYSP
+    b[8 + i] |= NG_SUPPORTED_DSP[i];
+#endif
+  }
   uint8_t* q = b + 8 + NG_BITMAP_BYTES;
   wr16(q, plen_[active_]); wr16(q + 2, NG_REPORT_HZ); wr16(q + 4, cellsDivMs);
   uint32_t sr = (uint32_t)(sr_ + 0.5f);
@@ -220,7 +272,7 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* co
     uint8_t op = p[pc];
     if (op >= NG_NTYPES) { *code = NG_ERR_BAD_OP; return false; }
     uint8_t il = NG_ILEN[op];
-    if (il == 0 || pc + il > len) { *code = NG_ERR_BAD_OP; return false; }
+    if (il == 0 || pc + il > len || !supported(op)) { *code = NG_ERR_BAD_OP; return false; }
     if ((unsigned)p[pc + 1] + NG_NOUT[op] > NG_OUT_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }   // alle uitgangscellen (midi.in: 4)
     uint8_t nst = NG_NSTATE[op], ib = 2;
     if (nst) {
@@ -239,6 +291,12 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* co
         uint32_t off = ((uint32_t)q[1] << 16) | ((uint32_t)q[2] << 8) | q[3], size = ((uint32_t)q[4] << 16) | ((uint32_t)q[5] << 8) | q[6];
         if (size == 0 || (uint64_t)off + size > poolN_) { *code = NG_ERR_BAD_IMM; return false; }
       } else if (q[1] > 3) { *code = NG_ERR_BAD_IMM; return false; }
+    }
+    if (isDsp(op)) {                                     // [slot][buffer-id?]: slot binnen het aantal instanties, en geen twee boxes op een slot
+      const uint8_t* q = p + pc + ib + nin;
+      if (q[0] >= NG_DSP_MAX[op] || (il - ib - nin > 1 && q[1] >= NG_NBUF)) { *code = NG_ERR_BAD_IMM; return false; }
+      for (size_t rc = 0; rc < pc; rc += NG_ILEN[p[rc]])
+        if (p[rc] == op && p[rc + ib + nin] == q[0]) { *code = NG_ERR_BAD_IMM; return false; }
     }
     pc += il;
   }
@@ -265,6 +323,7 @@ void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
   plen_[other] = (uint16_t)n;
   buildBufTable(other);
   clearChangedBuffers(other);
+  dspStartNew(other, false);                             // nieuwe DaisySP-instanties starten (de draaiende behouden hun toestand)
   watch_ = watch;
   if (sweep_ >= watch_) sweep_ = 0;
   active_ = other;                                       // de wissel: een enkele schrijfactie, het audioblok erna draait het nieuwe programma
@@ -435,6 +494,7 @@ bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
   memcpy(prog_[other], buf + 16, plen);
   plen_[other] = (uint16_t)plen;
   buildBufTable(other);
+  dspStartNew(other, true);
   const uint8_t* q = buf + 16 + plen;
   for (int i = 0; i < NG_MAX_CELLS; i++, q += 4) m_[i] = rdf(q);
   memcpy(meta_, q, NG_META_BYTES);
@@ -823,7 +883,17 @@ void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const
         }
         break;
       }
-      default: break;
+      default:
+#ifdef NG_DAISYSP
+        if (isDsp(op)) {                                   // [op][dst][ingangen...][slot]: uitgangen in dst, dst+1, ...
+          float x[NG_DSP_MAXIN];
+          const uint8_t nin = NG_NIN[op];
+          for (uint8_t k = 0; k < nin; k++) x[k] = IN(k);
+          dsp::process(op, p[ib + nin], x, &m[p[1]]);
+          v = m[p[1]];
+        }
+#endif
+        break;
     }
     m[p[1]] = v;
 #undef IN

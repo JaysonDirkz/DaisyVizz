@@ -423,7 +423,7 @@ check("zelfdraad komt in de graph en is vertraagd", (p, p, 0) in cv.graph.links 
 sent = program_of(ed.link.batches[-1]) if ed.link.batches else None
 check("lus-programma is naar de MCU gegaan", any(program_of(b) for b in ed.link.batches))
 ed.pong = None
-ed.link.events.put(("pong", dict(PONG, version=9)))
+ed.link.events.put(("pong", dict(PONG, version=99)))
 frame(2)
 check("onjuiste protocolversie wordt gemeld", "protocol" in ed.note, ed.note)
 
@@ -431,7 +431,7 @@ check("onjuiste protocolversie wordt gemeld", "protocol" in ed.note, ed.note)
 # 12. keuzelijst bij het typen
 ed = editor.Editor(); ed.build(); ed.link = FakeLink(); ed.pong = PONG; ed.device.configure(PONG); cv = ed.cv
 ctrl_n(100, 100)
-fake.values["edit_input"] = "cl"
+fake.values["edit_input"] = "cli"
 frame()
 check("dropdown verschijnt bij typen", [x[0] for x in ed.sugg] == ["clip"], ed.sugg)
 check("dropdown wordt getekend", any(d[0] == "draw_text" and d[1][1].startswith("clip") for d in fake.draws))
