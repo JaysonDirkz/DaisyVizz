@@ -17,16 +17,54 @@ def f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
+def daisysp_dir():
+    """De DaisySP-bron (map met Source/daisysp.h): $DAISYSP_DIR, of DaisySP naast deze repository; None als hij er niet is."""
+    import os
+    for d in (os.environ.get("DAISYSP_DIR"), ROOT.parent / "DaisySP", ROOT / "DaisySP"):
+        if d and (Path(d) / "Source" / "daisysp.h").is_file():
+            return Path(d)
+    return None
+
+
+_EXE = {}
+
+
+def build_harness(dsp=False, defs=()):
+    """Bouwt de harnas (een keer per proces en variant); dsp=True: met DaisySP (-DNG_DAISYSP); defs: extra -D's (bijv. poolgroottes)."""
+    key = (dsp, tuple(defs))
+    if key in _EXE:
+        return _EXE[key]
+    tmp = Path(tempfile.mkdtemp())
+    exe = tmp / "harness7"
+    lib = ROOT / "core"
+    cmd = ["g++", "-std=c++14", "-O1", "-Wall", "-I", str(lib), "-o", str(exe), str(ROOT / "test" / "harness7.cpp"), str(lib / "NodeGraph.cpp")]
+    if dsp:
+        d = daisysp_dir()
+        if d is None:
+            raise RuntimeError("DaisySP niet gevonden: zet DAISYSP_DIR of clone DaisySP naast deze repository")
+        src = sorted((d / "Source").rglob("*.cpp"))
+        objs = []
+        for k, f in enumerate(src):                   # DaisySP los vertalen (zonder -Wall: niet onze waarschuwingen)
+            o = tmp / f"dsp{k}.o"
+            subprocess.run(["g++", "-std=c++14", "-O1", "-c", "-I", str(d / "Source"), "-I", str(d / "Source" / "Utility"), "-o", str(o), str(f)], check=True)
+            objs.append(str(o))
+        # op de PC is er geen SDRAM: geef het grote deel van de pool 16 MB (veel delays), tenzij de test zelf iets kiest
+        defs = list(defs) or ["NG_POOL_BIG_BYTES=16777216u"]
+        cmd = cmd[:-1] + ["-DNG_DAISYSP"] + [f"-D{d}" for d in defs] + ["-isystem", str(d / "Source"), str(lib / "NodeGraph.cpp"), str(lib / "NodeGraphDaisySP.cpp")] + objs
+    else:
+        cmd += [f"-D{d}" for d in defs]
+    subprocess.run(cmd, check=True)
+    _EXE[key] = exe
+    return exe
+
+
 class Harness7:
-    def __init__(self):
-        exe = Path(tempfile.mkdtemp()) / "harness7"
-        lib = ROOT / "core"
-        subprocess.run(["g++", "-std=c++14", "-O1", "-Wall", "-I", str(lib), "-o", str(exe),
-                        str(ROOT / "test" / "harness7.cpp"), str(lib / "NodeGraph.cpp")], check=True)
+    def __init__(self, dsp=False, defs=()):
+        exe = build_harness(dsp, defs)
         self.p = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.parser = proto.FrameParser()
         self.events, self.out, self.midi_out = [], [[] for _ in range(10)], []
-        self.cells, self.plen, self.booted, self.flash, self.learning = [0.0] * 250, 0, None, 0, None
+        self.cells, self.plen, self.booted, self.flash, self.learning = [0.0] * proto.SPEC["limits"]["cells"], 0, None, 0, None
 
     def cmd(self, line):
         self.p.stdin.write(line + "\nV\n")

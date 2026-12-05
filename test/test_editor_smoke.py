@@ -233,9 +233,9 @@ frame(3)
 check("na PONG gaat het programma erheen", len(ed.link.batches) >= 1)
 first = decode(ed.link.batches[0])
 check("eerste bericht van een sessie is RESET", first[0][0] == proto.CMD["RESET"], first[:1])
-want = bytes([[n["id"] for n in proto.SPEC["nodes"] if n["cname"] == "MUL"][0], 1, PONG["cells"] - 1, 0])   # MUL, uitgang 1, ingang 0 = constante 0 (hoogste vrije cel), ingang 1 = cel van de const-box
+want = bytes([[n["id"] for n in proto.SPEC["nodes"] if n["cname"] == "MUL"][0]]) + proto.struct.pack("<HHH", 1, PONG["cells"] - 1, 0)   # MUL, uitgang 1, ingang 0 = constante 0 (hoogste vrije cel), ingang 1 = cel van de const-box
 check("programma met de juiste bytes gestuurd", program_of(ed.link.batches[0]) == want, program_of(ed.link.batches[0]))
-mw = [proto.struct.unpack_from("<BB", pl) + proto.struct.unpack_from("<f", pl, 2) for c, pl in first if c == proto.CMD["MEM_WRITE"]]
+mw = [proto.struct.unpack_from("<HB", pl) + proto.struct.unpack_from("<f", pl, 3) for c, pl in first if c == proto.CMD["MEM_WRITE"]]
 check("const-waarde 0.8 staat in de MEM_WRITE's", any(x[0] == 0 and x[2] == to_raw(0.8) for x in mw), mw)
 n_batches = len(ed.link.batches)
 
@@ -248,7 +248,7 @@ frame(3)
 check("er komt een nieuwe batch", len(ed.link.batches) == n_batches + 1)
 fr = decode(ed.link.batches[-1])
 check("die batch bevat alleen MEM_WRITE (geen programmawissel)", [c for c, _ in fr] == [proto.CMD["MEM_WRITE"]], fr)
-check("met de nieuwe waarde", proto.struct.unpack_from("<f", fr[0][1], 2)[0] == to_raw(0.9))
+check("met de nieuwe waarde", proto.struct.unpack_from("<f", fr[0][1], 3)[0] == to_raw(0.9))
 n_batches = len(ed.link.batches)
 
 # 5. Escape, ongeldige tekst, klik in/buiten het tekstveld
@@ -423,7 +423,7 @@ check("zelfdraad komt in de graph en is vertraagd", (p, p, 0) in cv.graph.links 
 sent = program_of(ed.link.batches[-1]) if ed.link.batches else None
 check("lus-programma is naar de MCU gegaan", any(program_of(b) for b in ed.link.batches))
 ed.pong = None
-ed.link.events.put(("pong", dict(PONG, version=9)))
+ed.link.events.put(("pong", dict(PONG, version=99)))
 frame(2)
 check("onjuiste protocolversie wordt gemeld", "protocol" in ed.note, ed.note)
 
@@ -431,7 +431,7 @@ check("onjuiste protocolversie wordt gemeld", "protocol" in ed.note, ed.note)
 # 12. keuzelijst bij het typen
 ed = editor.Editor(); ed.build(); ed.link = FakeLink(); ed.pong = PONG; ed.device.configure(PONG); cv = ed.cv
 ctrl_n(100, 100)
-fake.values["edit_input"] = "cl"
+fake.values["edit_input"] = "cli"
 frame()
 check("dropdown verschijnt bij typen", [x[0] for x in ed.sugg] == ["clip"], ed.sugg)
 check("dropdown wordt getekend", any(d[0] == "draw_text" and d[1][1].startswith("clip") for d in fake.draws))
@@ -739,7 +739,7 @@ check("Ctrl+E geeft het subpatch een naam", edd.cv.graph.nodes[pp]["args"] == ["
 edd.cv.set_args(pp, ["mijn_ingang"])
 edd.push_program()
 meta7 = edd.meta_bytes()
-check("Daisy-meta bevat de ingepakte patch", meta7[1024:1028] == b"NGP1" and editor.unpack_patch(meta7)["patch"] == edd.cv.root.to_dict())
+check("Daisy-meta bevat de ingepakte patch", meta7[editor.patch_offset(len(meta7)):editor.patch_offset(len(meta7)) + 4] == b"NGP1" and editor.unpack_patch(meta7)["patch"] == edd.cv.root.to_dict())
 prog7, cells7 = edd.compiled.program, [0.0] * _D["cells"]
 for a_, r_ in edd.compiled.writes:
     cells7[a_] = r_

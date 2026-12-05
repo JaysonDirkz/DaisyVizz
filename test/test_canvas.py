@@ -556,7 +556,7 @@ g.fixed_delays.add((q, p, 0)); g.remove_node(q)
 check("verwijderen van een node ruimt op", g.fixed_delays == set())
 
 # ---- keuzelijst ---------------------------------------------------------------------------------
-check("suggesties: prefix", [x[0] for x in suggestions("cl")] == ["clip"])
+check("suggesties: prefix", [x[0] for x in suggestions("cli")] == ["clip"])
 check("suggesties: leeg en na spatie niets", suggestions("") == [] and suggestions("clip ") == [] and suggestions("clip 0") == [])
 check("suggesties: symbolen", [x[0] for x in suggestions("<")] == ["<", "<<", "<="], suggestions("<"))
 check("suggesties: alias", any(x[0] == "xor" for x in suggestions("xo")))

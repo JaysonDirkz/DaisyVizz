@@ -2,14 +2,16 @@
 #pragma once
 #include <stdint.h>
 
-#define NG_PROTOCOL_VERSION 8
+#define NG_PROTOCOL_VERSION 12
 #define NG_DEFAULT_SAMPLE_RATE 48000
 #define NG_REPORT_HZ 1000
-#define NG_MAX_CELLS 250
-#define NG_OUT_CELLS 120
-#define NG_MAX_PROG 1024
+#define NG_MAX_CELLS 2048
+#define NG_OUT_CELLS 1024
+#define NG_MAX_PROG 4096
 #define NG_META_BYTES 16384
-#define NG_POOL_FLOATS 1048576
+// standaardgrootte van de geheugenpool (bytes): snel deel (intern RAM, begint met de cellen) en groot deel (SDRAM, met NG_POOL_SDRAM)
+#define NG_POOL_FAST_DEFAULT 49152u
+#define NG_POOL_BIG_DEFAULT 62885864u
 #define NG_NBUF 16
 #define NG_NADC 10
 #define NG_NDAC 10
@@ -122,15 +124,70 @@ enum NgNodeType {
   NG_MIDI_IN = 77,
   NG_MIDI_NRPN = 78,
   NG_MIDI_NRPNOUT = 79,
+  NG_DSP_OSC = 80,
+  NG_DSP_FM2 = 81,
+  NG_DSP_FORMANT = 82,
+  NG_DSP_HARM = 83,
+  NG_DSP_OSCBANK = 84,
+  NG_DSP_VARSAW = 85,
+  NG_DSP_VARSHAPE = 86,
+  NG_DSP_VOSIM = 87,
+  NG_DSP_ZOSC = 88,
+  NG_DSP_GRAINLET = 89,
+  NG_DSP_ADSR = 90,
+  NG_DSP_ADENV = 91,
+  NG_DSP_METRO = 92,
+  NG_DSP_MAYTRIG = 93,
+  NG_DSP_SAMPLEHOLD = 94,
+  NG_DSP_SMOOTHRAND = 95,
+  NG_DSP_BASSDRUM = 96,
+  NG_DSP_SNARE = 97,
+  NG_DSP_SYNTHBD = 98,
+  NG_DSP_SYNTHSD = 99,
+  NG_DSP_HIHAT = 100,
+  NG_DSP_HIHAT_RING = 101,
+  NG_DSP_AUTOWAH = 102,
+  NG_DSP_CHORUS = 103,
+  NG_DSP_DECIMATOR = 104,
+  NG_DSP_FLANGER = 105,
+  NG_DSP_OVERDRIVE = 106,
+  NG_DSP_PHASER = 107,
+  NG_DSP_PITCHSHIFT = 108,
+  NG_DSP_SRR = 109,
+  NG_DSP_TREMOLO = 110,
+  NG_DSP_WAVEFOLDER = 111,
+  NG_DSP_SVF = 112,
+  NG_DSP_LADDER = 113,
+  NG_DSP_ONEPOLE = 114,
+  NG_DSP_SOAP = 115,
+  NG_DSP_DCBLOCK = 116,
+  NG_DSP_CLOCKEDNOISE = 117,
+  NG_DSP_DUST = 118,
+  NG_DSP_FRACTAL = 119,
+  NG_DSP_PARTICLE = 120,
+  NG_DSP_STRING = 121,
+  NG_DSP_DRIP = 122,
+  NG_DSP_MODAL = 123,
+  NG_DSP_RESONATOR = 124,
+  NG_DSP_STRINGVOICE = 125,
+  NG_DSP_DELAY = 126,
+  NG_DSP_LOOPER = 127,
+  NG_DSP_GRANULAR = 128,
+  NG_DSP_XFADE = 129,
+  NG_DSP_LIMITER = 130,
 };
-#define NG_NTYPES 80
+#define NG_NTYPES 131
 
-static const uint8_t NG_ILEN[NG_NTYPES] = {0, 4, 3, 4, 4, 4, 4, 4, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 3, 4, 4, 4, 3, 4, 4, 5, 4, 4, 5, 5, 5, 7, 6, 3, 4, 4, 6, 6, 5, 4, 4, 3, 0, 0, 0, 3, 4, 0, 0, 4, 3, 3, 3, 3, 6, 7, 3, 3, 5, 6, 6, 2, 2, 2, 3, 3, 3, 3, 3, 3, 9, 6, 5, 0, 0, 0, 0, 2, 5, 7};
-static const uint8_t NG_NSTATE[NG_NTYPES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
-static const uint8_t NG_NIN[NG_NTYPES] = {0, 2, 1, 2, 2, 2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 1, 2, 2, 3, 2, 2, 3, 3, 3, 5, 3, 1, 1, 1, 3, 3, 2, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 2, 1, 1, 1, 1, 3, 4, 1, 0, 2, 3, 3, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 2, 1, 0, 0, 0, 0, 0, 3, 4};
-static const uint8_t NG_IMMLIM[NG_NTYPES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NG_NADC, NG_NDAC, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const uint8_t NG_ILEN[NG_NTYPES] = {0, 7, 5, 7, 7, 7, 7, 7, 5, 5, 7, 7, 7, 7, 7, 7, 7, 7, 5, 7, 7, 7, 5, 7, 7, 9, 7, 7, 9, 9, 9, 13, 11, 5, 7, 7, 11, 11, 9, 7, 7, 5, 0, 0, 0, 4, 6, 0, 0, 7, 5, 5, 5, 5, 11, 13, 5, 5, 9, 11, 11, 3, 3, 3, 5, 5, 5, 5, 5, 5, 10, 9, 7, 0, 0, 0, 0, 3, 9, 13, 16, 12, 12, 26, 24, 12, 16, 14, 14, 14, 16, 18, 8, 10, 12, 8, 22, 20, 24, 20, 20, 20, 14, 18, 14, 16, 10, 18, 14, 10, 14, 12, 14, 18, 12, 12, 8, 10, 8, 10, 20, 16, 10, 20, 18, 20, 12, 19, 13, 14, 10};
+static const uint8_t NG_NSTATE[NG_NTYPES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const uint8_t NG_NIN[NG_NTYPES] = {0, 2, 1, 2, 2, 2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 1, 2, 2, 3, 2, 2, 3, 3, 3, 5, 3, 1, 1, 1, 3, 3, 2, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 2, 1, 1, 1, 1, 3, 4, 1, 0, 2, 3, 3, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 2, 1, 0, 0, 0, 0, 0, 3, 4, 5, 3, 3, 10, 9, 3, 5, 4, 4, 4, 5, 6, 1, 2, 3, 1, 8, 7, 9, 7, 7, 7, 4, 6, 4, 5, 2, 6, 4, 2, 4, 3, 4, 6, 3, 3, 1, 2, 1, 2, 7, 5, 2, 7, 6, 7, 3, 6, 3, 4, 2};
+static const uint8_t NG_IMMLIM[NG_NTYPES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NG_NADC, NG_NDAC, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 // aantal uitgangscellen (dst, dst+1, ...): 1, of meer bij een node met meerdere uitgangen (midi.in)
-static const uint8_t NG_NOUT[NG_NTYPES] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1};
-// PONG: welke nodetypes deze firmware kent (bitmap, bit i = type i)
-#define NG_BITMAP_BYTES 10
-static const uint8_t NG_SUPPORTED[NG_BITMAP_BYTES] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 227};
+static const uint8_t NG_NOUT[NG_NTYPES] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 5, 1, 1, 2, 1, 1, 1, 1, 2, 1, 1, 2, 1, 2, 1, 1, 1, 1, 1};
+// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][adres u24][buffer-id?]
+#define NG_DSP_FIRST 80
+#define NG_DSP_MAXIN 10
+// PONG: welke nodetypes deze firmware kent (bitmap, bit i = type i); de DaisySP-nodes alleen met NG_DAISYSP
+#define NG_BITMAP_BYTES 17
+static const uint8_t NG_SUPPORTED[NG_BITMAP_BYTES] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 227, 0, 0, 0, 0, 0, 0, 0};
+static const uint8_t NG_SUPPORTED_DSP[NG_BITMAP_BYTES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 7};

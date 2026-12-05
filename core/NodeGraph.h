@@ -18,7 +18,7 @@
 
 namespace ng {
 
-// grootste opslagbeeld (ca. 18,4 kB: de meta-ruimte bevat ook de complete patch van de editor, met subpatches en namen)
+// grootste opslagbeeld (ca. 28,7 kB: programma, alle cellen en de meta-ruimte met de complete patch van de editor)
 constexpr size_t kBlobMax = 16 + NG_MAX_PROG + NG_MAX_CELLS * 4 + NG_META_BYTES + 1;
 constexpr int kAudioIn = NG_NADC;     // 10
 constexpr int kAudioOut = NG_NDAC;    // 10
@@ -68,10 +68,18 @@ class NodeGraph {
   uint16_t progLen() const { return plen_[active_]; }
   void reset();                                              // wist graph en cellen (zoals RESET van de editor)
 
-  // ---- buffers (nodes buffer/read/write) -----------------------------------------------
-  // Standaard een eigen array van NG_POOL_FLOATS floats. Dat is groot (4 MB): zet hem met -DNG_POOL_SDRAM (libDaisy: C_DEFS) in de SDRAM,
-  // of geef met setBufferPool() je eigen geheugen (dan moet `floats` minstens zo groot zijn als de editor aanneemt: NG_POOL_FLOATS).
-  void setBufferPool(float* mem, size_t floats) { pool_ = mem; poolN_ = floats; }
+  // ---- de geheugenpool ------------------------------------------------------------------------------------
+  // Een pool voor alles: cellen (in- en uitgangen van de boxes, parameters, constanten, toestand), DaisySP-objecten en buffers.
+  // De EDITOR maakt de indeling; de MCU meldt in PONG hoe groot de pool is en hoeveel bytes elk DaisySP-object nodig heeft,
+  // en controleert bij elke PROG_COMMIT alleen of de indeling klopt (binnen de pool, niets overlapt; anders ERROR(BAD_ADDR)).
+  // Adressen zijn woorden van 4 bytes. De pool bestaat uit twee stukken achter elkaar in die adresruimte:
+  //   snel  (intern RAM)  woorden 0 .. fast/4-1: de cellen (0 .. NG_MAX_CELLS-1), daarna kleine objecten
+  //   groot (SDRAM)       woorden fast/4 .. (fast+big)/4-1: grote objecten en buffers
+  // Standaard eigen arrays van NG_POOL_FAST_BYTES (48 kB) en NG_POOL_BIG_BYTES (met -DNG_POOL_SDRAM in de SDRAM: 64 MB min
+  // NG_SDRAM_RESERVE = 4 MB voor je eigen DSY_SDRAM_BSS, dus 60 MB; zonder SDRAM 4 MB). Eigen geheugen: setPool() voor de eerste
+  // PROG_COMMIT / deserialize(); beide 8-byte uitgelijnd, `fast` minstens 4 * NG_MAX_CELLS bytes (anders false en blijft de oude pool).
+  bool setPool(void* fast, size_t fastBytes, void* big, size_t bigBytes);
+  size_t poolBytes(int part) const { return (size_t)memW_[part] * 4; }    // 0: snel, 1: groot
 
   Stats stats;
   uint16_t cellsDivMs = 50;                                  // interval tussen CELLS-stukjes (editor: SETTINGS)
@@ -80,7 +88,7 @@ class NodeGraph {
   // frame-laag
   void handleFrame(uint8_t* data, size_t len);
   bool send(uint8_t cmd, const uint8_t* payload, size_t len);
-  void sendError(uint8_t code, uint8_t detail);
+  void sendError(uint8_t code, uint16_t detail);
   void cmdPing();
   void cmdMemWrite(const uint8_t* p, size_t len);
   void cmdProgWrite(const uint8_t* p, size_t len);
@@ -92,11 +100,19 @@ class NodeGraph {
   bool sendCells();
   void sendStats();
   void trackPeaks(const float* const* in, float* const* out, size_t n);
-  // buffers
+  // de pool
+  struct Region { uint32_t a, n; };                         // woorden [a, a+n)
+  float* word(uint32_t a) const { return a < memW_[0] ? (float*)mem_[0] + a : (float*)mem_[1] + (a - memW_[0]); }
+  bool regionOf(const uint8_t* p, Region* r) const;         // het geheugen van een instructie (buffer of DaisySP-object)
+  bool inPool(const Region& r) const;                       // binnen een stuk van de pool, niet in de cellen
   void buildBufTable(uint8_t slot);
-  void clearChangedBuffers(uint8_t slot);
+  bool isNew(uint8_t slot, const uint8_t* p) const;         // object/buffer zit niet (zo) in het draaiende programma
+  bool prepare(uint8_t slot, uint16_t* at);                 // false: een nieuw object/buffer overlapt het draaiende programma
+  void startNew(uint8_t slot);                              // nieuwe buffers wissen, nieuwe DaisySP-objecten starten
   // graph
-  void runSample(const uint8_t* prog, uint16_t plen, const float* const* in, float* const* out, size_t s);
+  union DWord { uintptr_t u; float* p; const uint8_t* b; void* v; };   // een woord van het voorbereide programma
+  void decode(uint8_t slot);                                 // bytecode van `slot` -> dec_[slot] (hoofdlus, voor de wissel)
+  void runSample(const DWord* w, const DWord* end, const float* const* in, float* const* out, size_t s);
   // midi
   void midiMsg(uint8_t status, uint8_t d1, uint8_t d2);
   void pushMidiOut(uint8_t a, uint8_t b, uint8_t c);
@@ -119,18 +135,20 @@ class NodeGraph {
   struct NrpnSlot { volatile uint32_t key; volatile uint16_t val; };
   NrpnSlot nrpn_[kNrpnSlots];
 
-  float m_[NG_MAX_CELLS];
+  float* m_;                               // de cellen: het begin van het snelle deel van de pool
   uint8_t prog_[2][NG_MAX_PROG];
   uint16_t plen_[2];
+  DWord dec_[2][NG_MAX_PROG];              // voorbereid programma: celadressen als pointers (zie decode())
+  uint16_t dlen_[2];
   volatile uint8_t active_;
   bool patching_;
-  uint8_t watch_;
+  uint16_t watch_;
   uint8_t meta_[NG_META_BYTES];
-  struct BufDef { uint32_t off, size; };
-  BufDef bufs_[2][NG_NBUF];                // per programma: waar elke buffer ligt
+  struct BufDef { float* mem; uint32_t off, size; };
+  BufDef bufs_[2][NG_NBUF];                // per programma: waar elke buffer ligt (size 0 = geen)
   const BufDef* curBuf_;                   // tabel van het programma dat nu draait (alleen audio-kant)
-  float* pool_;
-  size_t poolN_;
+  uint8_t* mem_[2];                        // de pool: 0 snel (intern RAM), 1 groot (SDRAM)
+  uint32_t memW_[2];                       // grootte in woorden
   volatile float inPk_[kAudioIn], outPk_[kAudioOut];   // piek per kanaal sinds het laatste ACTIVITY-bericht
   volatile uint8_t midiInN_, midiOutN_;                  // aantal MIDI-berichten sinds het laatste ACTIVITY-bericht (verzadigt op 255)
   uint32_t lastAct_;
@@ -159,7 +177,6 @@ class NodeGraph {
   SaveFn save_;
   void* save_user_;
 
-  uint8_t blob_[kBlobMax];
   uint8_t rx_[640];
   size_t rxLen_;
   bool rxOverflow_;
@@ -167,7 +184,7 @@ class NodeGraph {
   uint8_t dumpStage_;
   uint16_t dumpIdx_;
   uint16_t dumpMetaEnd_;                   // meta tot en met de laatste byte die niet 0 is (de rest stuurt de dump niet)
-  uint8_t sweep_;
+  uint16_t sweep_;
   uint32_t lastCells_, lastStats_;
   bool timeInit_;
 };

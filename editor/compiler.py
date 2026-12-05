@@ -1,6 +1,8 @@
 """Graph-model, analyse (volgorde + feedback) en compilatie naar het MCU-programma. Geen GUI-afhankelijkheden.
 
-Geheugenmodel van de MCU: een rij float32-cellen. Elke box heeft een eigen cel (0..out_cells-1); toestand en gedeelde constanten krijgen de hoogste vrije cellen.
+Geheugenmodel van de MCU: een pool van woorden (4 bytes) die de editor indeelt. Het begin is een rij float32-cellen: elke box heeft
+een eigen cel (0..out_cells-1); toestand en gedeelde constanten krijgen de hoogste vrije cellen. Daarachter plaatst de editor de
+DaisySP-objecten (met de groottes die de MCU in PONG meldt) en de buffers, in het snelle deel (intern RAM) of het grote (SDRAM).
 Een ingang is een celadres: een draad wijst naar de uitgangscel van de bron, een losse ingang naar een gedeelde
 constante-cel (waarde uit het argument of de standaardwaarde). Toestand van nodes (slide, counter, ...) zit in
 cellen aan de bovenkant van de ruimte (eerst out_cells..cells-1, daarna ook ongebruikte boxcellen). Een `Device` houdt bij welke cellen waarvoor in gebruik zijn, zodat een
@@ -60,13 +62,19 @@ def slider_limits(node, spec):
             args[1] if len(args) > 1 else spec["inputs"][1]["default"])
 
 
+def is_dsp(spec) -> bool:
+    """DaisySP-node: een object op de MCU, met zijn adres in de pool in de instructie (de editor kiest het)."""
+    return bool(spec.get("dsp"))
+
+
 def holds_value(spec) -> bool:
     """Boxen waarvan de waarde in hun eigen cel staat en door de PC geschreven wordt (const en slider)."""
     return spec["kind"] == "const" or spec.get("widget") == "slider"
 
 
-POOL = LIM["pool_floats"]
+BUF_MAX = (1 << 24) - 1                             # grootste buffer (samples): het veld in de instructie is 24 bit
 NBUF = LIM["buffers"]
+FAST_OBJ = 4096                                     # DaisySP-objecten tot zo groot (bytes) gaan bij voorkeur in het snelle deel van de pool
 MAXCH = 16                                          # maximaal aantal kanalen van een multikanaals draad
 
 
@@ -411,8 +419,8 @@ class Graph:
             k += 1
         for j, d in enumerate(spec["nums"]):
             v = args[k + j] if k + j < len(args) else d["default"]
-            if spec["name"] == "buffer" and (v != int(v) or not 1 <= v <= POOL):
-                raise GraphError(f"buffer: grootte 1 t/m {POOL}", uid)
+            if spec["name"] == "buffer" and (v != int(v) or not 1 <= v <= BUF_MAX):
+                raise GraphError(f"buffer: grootte 1 t/m {BUF_MAX}", uid)
         return raws, imm
 
     # ---- opslaan / laden --------------------------------------------------
@@ -556,7 +564,8 @@ class _State:
         self.free = set(range(cells))     # een cellenruimte: boxes nemen de laagste cel (< out_cells), toestand en constanten de hoogste
         self.pend = set()
         self.shadow = {}         # cel -> raw voor cellen die de PC zelf beheert (constanten)
-        self.bufs = {}           # buffernaam -> (begin, grootte) in het buffergeheugen van de MCU; blijft staan zolang de grootte gelijk is
+        self.bufs = {}           # buffernaam -> (adres, grootte) in woorden in de pool; blijft staan zolang de grootte gelijk is
+        self.dsp = {}            # uid -> (type, adres, buffer) van een DaisySP-box: het object op de MCU (buffer = (adres, grootte) of None)
 
 
 class Device:
@@ -568,6 +577,9 @@ class Device:
         self.prog_bytes = LIM["prog_bytes"]
         self.meta_bytes = LIM["meta_bytes"]
         self.supported = None            # None = alles; anders set van type-id's (uit PONG)
+        self.pool_fast = LIM["pool_fast_bytes"]   # de pool van de MCU (bytes): snel deel (begint met de cellen) en groot deel
+        self.pool_big = LIM["pool_big_bytes"]
+        self.dsp_size = {n["id"]: n["dsp"]["size"] for n in SPEC["nodes"] if n.get("dsp")}   # bytes per DaisySP-object (PONG)
         self._s = _State(self.out_cells, self.cells)
         self._need_reset = True
         self._sent = None
@@ -577,6 +589,9 @@ class Device:
         self.out_cells, self.cells, self.prog_bytes = pong["out_cells"], pong["cells"], pong["prog_bytes"]
         self.meta_bytes = pong.get("meta_bytes", LIM["meta_bytes"])
         self.supported = set(pong["supported"])
+        self.pool_fast, self.pool_big = pong.get("pool_fast", self.pool_fast), pong.get("pool_big", self.pool_big)
+        if "dsp_size" in pong:
+            self.dsp_size = dict(pong["dsp_size"])
         self.reset()
 
     def reset(self):
@@ -600,8 +615,48 @@ class Device:
             self._s = s
         return c
 
-    def _buffers(self, g, real, spec_of, s):
-        """Deelt het buffergeheugen van de MCU in: (naam -> id, naam -> (begin, grootte)). Een buffer houdt zijn plek en inhoud
+    # ---- de pool --------------------------------------------------------------------
+    def dsp_words(self, type_id) -> int:
+        """Woorden (4 bytes, even aantal) die een DaisySP-object van dit type op de MCU inneemt."""
+        return (self.dsp_size.get(type_id, 0) + 7) // 8 * 2
+
+    def regions(self, s=None):
+        """[(adres, woorden)] van alles wat de indeling `s` (standaard de huidige) in de pool zet, na de cellen."""
+        s = s or self._s
+        return [tuple(v) for v in s.bufs.values()] + [(a, self.dsp_words(t)) for (t, a, _b) in s.dsp.values()]
+
+    def mem_usage(self):
+        """(bytes in gebruik, bytes in de pool): cellen, objecten en buffers."""
+        return 4 * (self.cells + sum(n for _a, n in self.regions())), self.pool_fast + self.pool_big
+
+    def _place(self, busy: list, n: int, fast_first: bool):
+        """Laagste vrije, even adres voor n woorden in het snelle of grote deel (voorkeur eerst), buiten de cellen en buiten `busy`
+        [(begin, eind)]; None als het nergens past."""
+        f = self.pool_fast // 4
+        parts = [((self.cells + 1) & ~1, f), (f, f + self.pool_big // 4)]
+        for lo, hi in (parts if fast_first else parts[::-1]):
+            at = lo
+            for a, e in sorted(busy):
+                if e <= at:
+                    continue
+                if a >= at + n:
+                    break
+                at = (e + 1) & ~1
+            if at + n <= hi:
+                return at
+        return None
+
+    def _alloc(self, busy, n, fast_first, what, uid):
+        at = self._place(busy, n, fast_first)
+        if at is None:
+            used, cap = self.mem_usage()
+            raise GraphError(f"het geheugen van de MCU is vol: {what} ({_size_txt(4 * n)}) past niet "
+                             f"({_size_txt(used)} van {_size_txt(cap)} in gebruik)", uid)
+        busy.append((at, at + n))
+        return at
+
+    def _buffers(self, g, real, spec_of, s, busy):
+        """Plaatst de buffers in de pool: (naam -> id, naam -> (adres, grootte)). Een buffer houdt zijn plek en inhoud
         zolang zijn grootte gelijk blijft."""
         decl = {}
         for u in real:
@@ -614,24 +669,14 @@ class Device:
             decl[name] = (u, int(nums[0]) if nums else int(spec_of[u]["nums"][0]["default"]))
         if len(decl) > NBUF:
             raise GraphError(f"maximaal {NBUF} buffers")
-        layout, used = {}, []
+        layout = {}
         for name, (u, size) in decl.items():
             prev = s.bufs.get(name)
             if prev and prev[1] == size:
                 layout[name] = prev
-                used.append((prev[0], prev[0] + size))
         for name, (u, size) in sorted(decl.items()):
-            if name in layout:
-                continue
-            at = 0
-            for a, b in sorted(used):
-                if a - at >= size:
-                    break
-                at = max(at, b)
-            if at + size > POOL:
-                raise GraphError(f"buffers passen niet in het geheugen van de MCU ({POOL} samples)", u)
-            layout[name] = (at, size)
-            used.append((at, at + size))
+            if name not in layout:
+                layout[name] = (self._alloc(busy, size, False, f"buffer '{name}'", u), size)
         s.bufs = layout
         return {n: i for i, n in enumerate(sorted(decl))}, layout
 
@@ -671,12 +716,40 @@ class Device:
         if sum(nch.values()) > self.out_cells:
             raise GraphError(f"te veel nodes: {sum(nch.values())} (max {self.out_cells})")
         resolved = {uid: g.resolve_args(uid) for uid in real}
-        bufid, bufs = self._buffers(g, real, spec_of, s)
+        # De pool: wat het draaiende programma gebruikt blijft bezet tot de wissel (de MCU start nieuwe objecten en wist nieuwe
+        # buffers voordat het oude programma stopt), dus geheugen dat nu vrijkomt wordt pas bij een volgende compilatie weer uitgedeeld.
+        busy = [(a, a + n) for a, n in self.regions(s)]
+        bufid, bufs = self._buffers(g, real, spec_of, s, busy)
+
+        def dsp_buffer(uid):
+            """(begin, grootte) van de buffer van een DaisySP-box (looper, granular), of None."""
+            if not spec_of[uid]["strs"]:
+                return None
+            name = split_args(nodes[uid]["args"])[0][0]
+            if name not in bufid:
+                raise GraphError(f"buffer '{name}' bestaat niet: maak hem met 'buffer {name} grootte'", uid)
+            return tuple(bufs[name])
+
+        # DaisySP-objecten: een box houdt zijn adres (en dus zijn toestand op de MCU) zolang type en buffer gelijk blijven; de MCU
+        # start een object opnieuw als het niet met hetzelfde type op hetzelfde adres in het draaiende programma zat.
+        for uid in list(s.dsp):
+            t, _a, b = s.dsp[uid]
+            if uid not in nodes or uid in virtual or nodes[uid]["type"] != t or dsp_buffer(uid) != b:
+                del s.dsp[uid]
+        for uid in real:
+            sp = spec_of[uid]
+            if not is_dsp(sp) or uid in s.dsp:
+                continue
+            n = self.dsp_words(sp["id"])
+            at = self._alloc(busy, n, 4 * n <= FAST_OBJ, f"'{sp['name']}'", uid)
+            s.dsp[uid] = (sp["id"], at, dsp_buffer(uid))
 
         def bufbytes(uid):
-            """Ruwe bytes achter een buffer/read/write-instructie: id (en begin+grootte, of modus)."""
+            """Ruwe bytes achter een buffer/read/write-instructie: id (en adres+grootte, of modus); bij DaisySP: adres (en buffer-id)."""
             n, sp = nodes[uid], spec_of[uid]
             strs, nums = split_args(n["args"])
+            if is_dsp(sp):
+                return list(s.dsp[uid][1].to_bytes(3, "big")) + ([bufid[strs[0]]] if sp["strs"] else [])
             name = strs[0]
             if sp["name"] == "buffer":
                 off, size = bufs[name]
@@ -818,24 +891,24 @@ class Device:
                 for k, cell in enumerate(cells):
                     ins = []
                     for i in range(len(base["inputs"])):
-                        ins.append(("c", to_raw(args[k])) if param == i else ins_all[k])
-                    ins_bytes = [base["id"], cell] + ins + ([int(args[k])] if param == "imm" else (bufbytes(uid) if param == "buf" else []))
+                        ins.append(("c", to_raw(args[k])) if param == i else _addr(ins_all[k]))
+                    ins_bytes = [base["id"], ("a", cell)] + ins + ([int(args[k])] if param == "imm" else (bufbytes(uid) if param == "buf" else []))
                     offsets[pos] = uid
                     plan.append(ins_bytes)
-                    pos += len(ins_bytes)
+                    pos += _enc_len(ins_bytes)
                 continue
-            ins_bytes = [spec["id"], cells[0]]
+            ins_bytes = [spec["id"], ("a", cells[0])]
             if spec["state"]:
-                ins_bytes.append(s.blocks[uid][0])
+                ins_bytes.append(("a", s.blocks[uid][0]))
             for i, raw in enumerate(raws):
-                ins_bytes.append(inlist(uid, i, 1, raw)[0] if (uid, i) in by_dst else ("c", raw))
+                ins_bytes.append(_addr(inlist(uid, i, 1, raw)[0]) if (uid, i) in by_dst else ("c", raw))
             if spec["imm"]:
                 ins_bytes.append(imm)
             if spec["immlen"]:
                 ins_bytes += bufbytes(uid)
             offsets[pos] = uid
             plan.append(ins_bytes)
-            pos += len(ins_bytes)
+            pos += _enc_len(ins_bytes)
         if pos > self.prog_bytes:
             raise GraphError(f"programma te groot: {pos} bytes (max {self.prog_bytes})")
 
@@ -843,7 +916,7 @@ class Device:
         needed = []
         for ins in plan:
             for b in ins:
-                if isinstance(b, tuple) and b[1] not in needed:
+                if isinstance(b, tuple) and b[0] == "c" and b[1] not in needed:
                     needed.append(b[1])
         for raw in list(s.consts):
             if raw not in needed:
@@ -878,7 +951,13 @@ class Device:
                 for c in cells_of(uid):
                     s.shadow.pop(c, None)
 
-        prog = bytearray(b for ins in plan for b in (s.consts[x[1]] if isinstance(x, tuple) else x for x in ins))
+        prog = bytearray()
+        for ins in plan:                                 # celadressen (een box-cel of een gedeelde constante) als u16, de rest als byte
+            for x in ins:
+                if isinstance(x, tuple):
+                    prog += (s.consts[x[1]] if x[0] == "c" else x[1]).to_bytes(2, "little")
+                else:
+                    prog.append(x)
         out_cell = {u: s.out[u][0] for u in real}
         views = {u: out_cell[u] for u in real if spec_of[u].get("viewer")}   # een getalbox kopieert zijn ingang naar zijn eigen cel
         watch_n = max(views.values()) + 1 if views else 0
@@ -900,17 +979,17 @@ class Device:
                     i += 5 + n
                 elif kind == 2:
                     ty, k = t[i + 1], t[i + 2]
-                    cells = list(t[i + 3:i + 3 + k])
-                    if len(cells) != k:
+                    if i + 3 + 2 * k > len(t):
                         return None
-                    ch.append((ty, cells))
-                    i += 3 + k
+                    ch.append((ty, list(struct.unpack_from(f"<{k}H", t, i + 3))))
+                    i += 3 + 2 * k
                 elif kind == 3:
-                    ed.append((t[i + 1], t[i + 2], t[i + 3], t[i + 4]))
-                    i += 5
+                    src, out, dst, slot = struct.unpack_from("<HBHB", t, i + 1)
+                    ed.append((src, out, dst, slot))
+                    i += 7
                 else:
                     return None
-        except IndexError:
+        except (IndexError, struct.error):
             return None
         return (vb, ch, ed) if (vb or ch or ed) else None
 
@@ -932,13 +1011,15 @@ class Device:
             if spec is None or spec["kind"] in ("const", "mc", "virtual"):
                 raise GraphError("onbekend nodetype in het programma op de MCU")
             nin = len(spec["inputs"])
-            ib = 2 + (1 if spec["state"] else 0)
-            il = ib + nin + (1 if spec["imm"] else 0) + spec["immlen"]
+            ib = 3 + (2 if spec["state"] else 0)
+            ia = ib + 2 * nin                         # na de celadressen (u16)
+            il = ia + (1 if spec["imm"] else 0) + spec["immlen"]
             if pc + il > len(prog):
                 raise GraphError("programma op de MCU is afgebroken")
-            instrs.append({"spec": spec, "dst": prog[pc + 1], "st": prog[pc + 2] if spec["state"] else None,
-                           "ins": list(prog[pc + ib:pc + ib + nin]), "imm": prog[pc + ib + nin] if spec["imm"] else None,
-                           "raw": list(prog[pc + ib + nin:pc + il]) if spec["immlen"] else None})
+            u = lambda i: prog[i] | (prog[i + 1] << 8)  # noqa: E731
+            instrs.append({"spec": spec, "dst": u(pc + 1), "st": u(pc + 3) if spec["state"] else None,
+                           "ins": [u(pc + ib + 2 * k) for k in range(nin)], "imm": prog[pc + ia] if spec["imm"] else None,
+                           "raw": list(prog[pc + ia:pc + il]) if spec["immlen"] else None})
             pc += il
         # multikanaals boxes: de instructies van hun kanalen weer samenvoegen
         vboxes, edges = [], []
@@ -975,7 +1056,7 @@ class Device:
             if TYPES[ty]["kind"] != "virtual":
                 raise GraphError("mc-tabel klopt niet met het programma")
             uid = g.add_node(TYPES[ty]["name"], args, (x * 16.0, y * 16.0))
-            vref[128 + vi] = uid
+            vref[VREF + vi] = uid
             index[uid] = -1
         consts = {}                                   # pool-cel -> raw waarde
         # Een cel onder out_cells kan een const-box zijn of (als de pool overliep) een gedeelde constante. De posities
@@ -999,7 +1080,7 @@ class Device:
             return by_cell[c]
 
         def ref_uid(r):
-            return vref[r] if r >= 128 else box_at(r)
+            return vref[r] if r >= VREF else box_at(r)
 
         edge_in = {(d, slot): (src, out) for src, out, d, slot in edges}
         for ins in instrs:
@@ -1062,7 +1143,9 @@ class Device:
                     out.append(from_raw(defaults[k]) if k < len(arg_slots(spec)) else defaults[k])
                 else:
                     out.append(from_raw(a) if k < len(arg_slots(spec)) else a)
-            if spec["immlen"]:                       # buffers: de namen zijn niet op de MCU bewaard, b<id> neemt hun plaats in
+            if is_dsp(spec):                         # DaisySP: [adres u24][buffer-id?]; de buffernaam wordt b<id>
+                out = ([f"b{ins['raw'][3]}"] if spec["strs"] else []) + out
+            elif spec["immlen"]:                     # buffers: de namen zijn niet op de MCU bewaard, b<id> neemt hun plaats in
                 raw = ins["raw"]
                 out = [f"b{raw[0]}"]
                 if spec["name"] == "buffer":
@@ -1071,7 +1154,7 @@ class Device:
                     out.append(spec["strs"][1]["choices"][raw[1]])
             g.nodes[ins["uid"]]["args"] = out
         for src, out, d, slot in edges:               # draden naar mc.combine / mc.split
-            if d >= 128:
+            if d >= VREF:
                 g.connect(ref_uid(src), vref[d], slot, out)
         for l in g.links:                             # achterwaartse draden tussen gewone nodes waren vertraagd
             sk, dk = index[l[0]], index[l[1]]
@@ -1098,6 +1181,13 @@ class Device:
                 s.shadow[c] = cells[c]
                 if TYPES[n["type"]].get("widget") == "slider":
                     n["val"] = from_raw(cells[c])
+        bufdef = {i["raw"][0]: (int.from_bytes(bytes(i["raw"][1:4]), "big"), int.from_bytes(bytes(i["raw"][4:7]), "big"))
+                  for i in instrs if i["spec"]["name"] == "buffer"}
+        s.bufs = {f"b{k}": v for k, v in bufdef.items()}   # de buffers houden hun plek (en inhoud) bij de volgende compilatie
+        for ins in instrs:
+            sp = ins["spec"]
+            if is_dsp(sp):                            # de DaisySP-instanties die op de MCU draaien
+                s.dsp[ins["uid"]] = (sp["id"], int.from_bytes(bytes(ins["raw"][0:3]), "big"), bufdef.get(ins["raw"][3]) if sp["strs"] else None)
         for ins in instrs:
             if ins["st"] is not None:
                 n = ins["spec"]["state"]
@@ -1154,6 +1244,8 @@ class Device:
                         raise GraphError("opgeslagen patch klopt niet met het programma op de MCU")
                     if au in a.blocks:
                         s.blocks[f] = a.blocks[au]
+                    if au in a.dsp:
+                        s.dsp[f] = a.dsp[au]
                     used.add(au)
                 else:                                       # een const-box die nergens op aangesloten is (staat niet in het programma)
                     if any(c not in s.free for c in cl) or not holds_value(TYPES[n["type"]]):
@@ -1219,11 +1311,26 @@ class Device:
         return out
 
 
+def _addr(x):
+    """Een ingang uit de kanaallijsten: een cel (int) wordt ("a", cel); een gedeelde constante ("c", raw) blijft."""
+    return ("a", x) if isinstance(x, int) else x
+
+
+def _enc_len(ins) -> int:
+    """Lengte van een instructie in bytes: celadressen ("a"/"c") zijn u16, de rest een byte."""
+    return sum(2 if isinstance(x, tuple) else 1 for x in ins)
+
+
+def _size_txt(b: int) -> str:
+    return f"{b / 1048576:.1f} MB" if b >= 1048576 else (f"{b / 1024:.1f} kB" if b >= 1024 else f"{b} B")
+
+
 # ---- de complete patch in de meta-ruimte ------------------------------------------------------------
 # Meta: [posities 2 x out_cells][mc-tabel ... tot PATCH_OFF][NGP1][lengte u32][zlib(JSON)]. Alleen als de meta-ruimte groot
-# genoeg is (16 kB); anders alleen posities en de mc-tabel.
+# genoeg is (16 kB); anders alleen posities en de mc-tabel. Verwijzingen in de mc-tabel zijn u16: een cel, of VREF + i voor de i-de virtuele box.
 PATCH_MAGIC = b"NGP1"
-PATCH_OFF = 1024
+PATCH_OFF = 4096
+VREF = 0x8000
 
 
 def patch_offset(meta_bytes: int):
@@ -1275,7 +1382,7 @@ def build_mc_table(g: Graph, c: Compiled, cap: int):
     chan = sorted(u for u, sp in spec_of.items() if mc_role(sp) == "chan" and sp["mc"].get("param") != "buf")
     if not virtual and not chan:
         return b""
-    vidx = {u: 128 + i for i, u in enumerate(virtual)}
+    vidx = {u: VREF + i for i, u in enumerate(virtual)}
 
     def ref(u):
         return vidx[u] if u in vidx else c.chan[u][0]
@@ -1285,9 +1392,9 @@ def build_mc_table(g: Graph, c: Compiled, cap: int):
         args = [max(0, min(255, int(a))) for a in g.nodes[u]["args"]]
         out += bytes([1, spec_of[u]["id"], len(args)] + args + [max(1, min(255, round(x / 16))), max(1, min(255, round(y / 16)))])
     for u in chan:
-        out += bytes([2, spec_of[u]["id"], len(c.chan[u])] + c.chan[u])
+        out += bytes([2, spec_of[u]["id"], len(c.chan[u])]) + struct.pack(f"<{len(c.chan[u])}H", *c.chan[u])
     special = set(virtual) | set(chan)
     for src, dst, slot in g.links:
         if src in special or dst in special:
-            out += bytes([3, ref(src), g.outlet_of((src, dst, slot)), ref(dst), slot])
+            out += bytes([3]) + struct.pack("<HBHB", ref(src), g.outlet_of((src, dst, slot)), ref(dst), slot)
     return bytes(out) if len(out) <= cap else None

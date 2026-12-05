@@ -19,7 +19,7 @@ def main():
          "standaardwaarde; een ingang waar een draad op zit negeert zijn argument. Ingangen zonder argument staan op 0.", "",
          "Nodes met *(editor)* bestaan alleen in de editor; de MCU ziet hun inhoud als gewone boxes.", "",
          "| naam | ook | ingangen (argument = standaard) | beschrijving |", "|---|---|---|---|"]
-    for n in spec["nodes"]:
+    def row(n):
         ins = []
         for i in n["inputs"]:
             ins.append(f"{i['name']}" + (f" = {fmt(i['default'])}" if i["arg"] else ""))
@@ -31,11 +31,26 @@ def main():
         doc = n["doc"] + (" *(editor)*" if "pc" in n["targets"] else "")
         if n["outs"]:                                   # meerdere uitgangen: van links naar rechts
             doc += ". Uitgangen: " + "; ".join(f"{k + 1} `{o['name']}`: {o['doc']}" for k, o in enumerate(n["outs"]))
-        L.append(f"| `{n['name']}` | {also} | {', '.join(ins)} | {doc} |")
+        if n.get("dsp") and n["strs"]:
+            ins.insert(0, " ".join(d["name"] for d in n["strs"]) + " (buffer)")
+        return f"| `{n['name']}` | {also} | {', '.join(ins)} | {doc} |"
+    L += [row(n) for n in spec["nodes"] if not n.get("dsp")]
     L.append("")
     L.append("Alle waarden zijn float32; de graph draait per sample (samplerate, standaard 48 kHz), dus `z` is een sample vertraging en `phasor`/`lfo`/`sin` "
              "werken in Hz van het audiosignaal. Audio-ingangen `adc` en -uitgangen `dac` zijn -1..1. Waar = 1, onwaar = 0; elke waarde ongelijk aan 0 is waar. MIDI-kanalen zijn 0..15, "
              "`midi.pitch` is een nootnummer (gebruik `mtof` voor Hz), `midi.cc`/`midi.vel` zijn 0..1, `midi.bend` is -1..1.")
+    groups = {"synth": "Oscillatoren", "control": "Envelopes en besturing", "drums": "Drums", "effects": "Effecten", "filters": "Filters",
+              "noise": "Ruis", "physical": "Physical modeling", "time": "Delay, looper en samples"}
+    L += ["", "## DaisySP", "",
+          "De objecten uit [DaisySP](https://github.com/electro-smith/DaisySP) van Electrosmith. Ze werken alleen met een firmware die met",
+          "`-DNG_DAISYSP` en `core/NodeGraphDaisySP.cpp` gebouwd is (zie `core/README.md`); anders weigert de editor ze.",
+          "Er is geen vast aantal per type: elk object krijgt een plek in de geheugenpool van de MCU, die de editor indeelt (op de Daisy Seed standaard 60 MB SDRAM plus 48 kB intern RAM, gedeeld met cellen en buffers). Een trigger-ingang (`trig`, `sync`, `rec`, `clear`)",
+          "reageert op de stijgende flank (van 0 of minder naar meer dan 0); een `gate` telt zolang hij meer dan 0 is. Frequenties zijn in Hz, tijden van envelopes in seconden.",
+          "DaisySP's `Phasor` en `WhiteNoise` zijn er al als `phasor` en `noise`; `FIR` (een tabel coefficienten) ontbreekt. De LGPL-objecten (`ReverbSc`, `MoogLadder`, ...) staan in een aparte repository (DaisySP-LGPL) en zitten er niet in.", ""]
+    for key, title in groups.items():
+        rows = [row(n) for n in spec["nodes"] if n.get("dsp") and n["dsp"]["group"] == key]
+        if rows:
+            L += [f"### {title}", "", "| naam | ook | ingangen (argument = standaard) | beschrijving |", "|---|---|---|---|"] + rows + [""]
     (ROOT / "NODES.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     print("geschreven: NODES.md")
 

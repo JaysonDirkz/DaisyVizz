@@ -63,17 +63,17 @@ def test_protocol():
     h.send(proto.msg_mem_write(5, [0.25, -3.5, 1e6]))
     ok("MEM_WRITE float", h.cells[5:8] == [0.25, -3.5, 1e6], str(h.cells[5:8]))
     h.events.clear()
-    h.send(proto.msg_settings(1000, 20))
+    h.send(proto.msg_settings(20))
     ok("SETTINGS zonder fout", not h.errors())
-    h.send(proto.msg_settings(1000, 0))
+    h.send(proto.msg_settings(0))
     ok("SETTINGS div 0 -> BAD_VALUE", ("BAD_VALUE", 0) in h.errors(), str(h.errors()))
     h.events.clear()
-    h.send(proto.msg_mem_write(249, [1.0]))
+    h.send(proto.msg_mem_write(L["cells"] - 1, [1.0]))
     h.send(bytes([0]))   # lege frame
     ok("MEM_WRITE laatste cel kan", not h.errors() or h.errors()[0][0] != "BAD_ADDR", str(h.errors()))
     h.events.clear()
-    h.send(proto.encode_frame(proto.CMD["MEM_WRITE"], struct.pack("<BB1f", 250, 1, 1.0)))
-    ok("MEM_WRITE buiten geheugen", ("BAD_ADDR", 250) in h.errors(), str(h.errors()))
+    h.send(proto.encode_frame(proto.CMD["MEM_WRITE"], struct.pack("<HB1f", L["cells"], 1, 1.0)))
+    ok("MEM_WRITE buiten geheugen", ("BAD_ADDR", L["cells"]) in h.errors(), str(h.errors()))
     h.events.clear()
     h.send(proto.encode_frame(99, b""))
     ok("onbekend commando", ("BAD_CMD", 99) in h.errors(), str(h.errors()))
@@ -91,7 +91,7 @@ def rand_val(r):
 def test_nodes():
     h = Harness7()
     for spec in proto.SPEC["nodes"]:
-        if spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "pc" in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "ticks") or spec["strs"]:
+        if spec.get("dsp") or spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "pc" in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "ticks") or spec["strs"]:
             continue
         cname, nin = spec["cname"], len(spec["inputs"])
         for seed in range(3):
@@ -313,7 +313,7 @@ def test_buffer_adopt():
     ok("adopt + hercompileren: even lang programma (mc.read komt als losse reads terug)", len(c2.program) == len(c.program), (c.program.hex(), c2.program.hex()))
     # fouten
     for bad, frag in ((lambda g: g.add_node("read", ["nope"]), "bestaat niet"), (lambda g: (g.add_node("buffer", ["x", 5]), g.add_node("buffer", ["x", 6])), "al gedeclareerd"),
-                      (lambda g: g.add_node("buffer", ["big", 2000000]), "grootte")):
+                      (lambda g: g.add_node("buffer", ["big", 2000000]), "past niet")):
         gb = Graph(); bad(gb)
         try:
             dev2.compile(gb, dry=True); msg = ""
@@ -373,7 +373,7 @@ def test_midi_in():
     ok("ACTIVITY: laatste bericht voor de editor", a.get("last") == (178, 7, 99), str(a))
     mid = next(n["id"] for n in proto.SPEC["nodes"] if n["name"] == "midi.in")
     h.events.clear()
-    h.send(proto.msg_prog_write(0, bytes([mid, dev.out_cells - 2]))); h.send(proto.msg_prog_commit(2, 0))
+    h.send(proto.msg_prog_write(0, bytes([mid]) + (dev.out_cells - 2).to_bytes(2, "little"))); h.send(proto.msg_prog_commit(3, 0))
     ok("midi.in met dst + 4 buiten de boxcellen: BAD_ADDR", ("BAD_ADDR", 0) in h.errors(), str(h.errors()))
     h.close()
 
@@ -726,11 +726,11 @@ def test_patching():
     ok("oude programma draait door", o[1][0] != 0 and close(o[1][1], 2 * o[0][1], 1e-5), str(o[0][:2]))
     h.events.clear()
     # adc 10 bestaat niet
-    h.send(proto.msg_prog_write(0, bytes([proto.SPEC["nodes"][[n["name"] for n in proto.SPEC["nodes"]].index("adc")]["id"], 0, 10])))
-    h.send(proto.msg_prog_commit(3, 0))
+    h.send(proto.msg_prog_write(0, bytes([proto.SPEC["nodes"][[n["name"] for n in proto.SPEC["nodes"]].index("adc")]["id"], 0, 0, 10])))
+    h.send(proto.msg_prog_commit(4, 0))
     ok("adc 10: BAD_IMM", ("BAD_IMM", 0) in h.errors(), str(h.errors()))
     h.events.clear()
-    h.send(proto.msg_prog_commit(3000, 0))
+    h.send(proto.msg_prog_commit(proto.SPEC["limits"]["prog_bytes"] + 1, 0))
     ok("te groot: TOO_BIG", any(e[0] == "TOO_BIG" for e in h.errors()), str(h.errors()))
     h.close()
 
@@ -772,7 +772,7 @@ def get_dump(h):
         if any(proto.decode_dump(pl)[0] == proto.DUMP_END for c, pl in h.events if c == proto.EVT["DUMP"]):
             break
     # de dump stuurt de meta alleen tot de laatste gebruikte byte: de rest is 0
-    d = {"plen": 0, "watch": 0, "prog": bytearray(2048), "cells": [0.0] * 250, "meta": bytearray(proto.SPEC["limits"]["meta_bytes"])}
+    d = {"plen": 0, "watch": 0, "prog": bytearray(proto.SPEC["limits"]["prog_bytes"]), "cells": [0.0] * proto.SPEC["limits"]["cells"], "meta": bytearray(proto.SPEC["limits"]["meta_bytes"])}
     for c, pl in h.events:
         if c != proto.EVT["DUMP"]:
             continue
@@ -858,7 +858,7 @@ def test_cells_report():
     for k, n in zip(ks, nb):
         g.connect(k, n, 0)
     h, dev, c = setup(g)
-    h.send(proto.msg_settings(1000, 10))
+    h.send(proto.msg_settings(10))
     h.events.clear()
     h.cmd("POLL 1")
     h.cmd("POLL 5")

@@ -1,8 +1,8 @@
-"""Framing en berichten tussen PC en MCU (protocol versie 8).
+"""Framing en berichten tussen PC en MCU (protocol versie 12).
 
 Frame op de draad:  COBS( cmd | payload | crc8 ) + 0x00
 CRC-8: polynoom 0x07, startwaarde 0, over cmd+payload. Alle getallen little-endian.
-Celwaarden zijn float32, programma-/meta-offsets en -lengtes u16.
+Celwaarden zijn float32; celadressen, programma-/meta-offsets en -lengtes u16.
 
 PC -> MCU:  PING, RESET, SETTINGS(report_hz, cells_div), MEM_WRITE(addr, n, n x float32), PROG_WRITE(offset, bytes), PROG_COMMIT(len, watch_n),
             SAVE, META_WRITE(offset, bytes) (ondoorzichtige PC-gegevens: posities, de complete patch), DUMP, LEARN(aan)
@@ -150,7 +150,7 @@ def u16_at(b, i=0):
 def msg_mem_write(addr: int, values) -> bytes:
     values = list(values)
     assert 1 <= len(values) <= MEM_WRITE_MAX
-    return encode_frame(CMD["MEM_WRITE"], struct.pack(f"<BB{len(values)}f", addr, len(values), *values))
+    return encode_frame(CMD["MEM_WRITE"], struct.pack(f"<HB{len(values)}f", addr, len(values), *values))
 
 
 def msg_prog_write(offset: int, data: bytes) -> bytes:
@@ -159,7 +159,7 @@ def msg_prog_write(offset: int, data: bytes) -> bytes:
 
 
 def msg_prog_commit(length: int, watch_n: int) -> bytes:
-    return encode_frame(CMD["PROG_COMMIT"], u16(length) + bytes([watch_n]))
+    return encode_frame(CMD["PROG_COMMIT"], u16(length) + u16(watch_n))
 
 
 def msg_save() -> bytes:
@@ -196,12 +196,13 @@ def msg_ping() -> bytes:
 
 # ---- MCU -> PC ----------------------------------------------------------------
 def decode_cells(payload: bytes):
-    first, n = payload[0], payload[1]
-    return first, list(struct.unpack_from(f"<{n}f", payload, 2))
+    first, n = struct.unpack_from("<HB", payload)
+    return first, list(struct.unpack_from(f"<{n}f", payload, 3))
 
 
 def decode_error(payload: bytes):
-    return ERR_NAMES.get(payload[0], f"CODE_{payload[0]}"), payload[1]
+    detail = u16_at(payload, 1) if len(payload) >= 3 else payload[1]   # detail: celadres of offset in het programma (u16)
+    return ERR_NAMES.get(payload[0], f"CODE_{payload[0]}"), detail
 
 
 def decode_stats(payload: bytes):
@@ -224,18 +225,24 @@ def decode_activity(payload: bytes):
 
 
 def decode_pong(payload: bytes):
-    """ver, cells, out_cells, ntypes | prog_bytes u16, meta_bytes u16 | bitmap | prog_len u16, report_hz u16, cells_div u16, sample_rate u32, flags.
+    """ver, cells u16, out_cells u16, ntypes | prog_bytes u16, meta_bytes u16 | bitmap | prog_len u16, report_hz u16, cells_div u16, sample_rate u32, flags
+    | pool_fast u32, pool_big u32 (bytes) | dsp_first, n | n x u16: grootte van elk DaisySP-object in eenheden van 8 bytes (0 = niet ingebouwd).
     Alleen de versie is zeker: een andere versie geeft alleen {"version": ...} (de editor meldt dat)."""
     ver = payload[0]
     if ver != SPEC["protocol_version"]:
         return {"version": ver}
-    cells, out_cells, ntypes, prog_bytes, meta_bytes = struct.unpack_from("<BBBHH", payload, 1)
+    cells, out_cells, ntypes, prog_bytes, meta_bytes = struct.unpack_from("<HHBHH", payload, 1)
     nb = (ntypes + 7) // 8
-    caps = {i for i in range(ntypes) if payload[8 + i // 8] >> (i % 8) & 1}
-    prog_len, hz, div, sr, flags = struct.unpack_from("<HHHIB", payload, 8 + nb)
+    caps = {i for i in range(ntypes) if payload[10 + i // 8] >> (i % 8) & 1}
+    at = 10 + nb
+    prog_len, hz, div, sr, flags = struct.unpack_from("<HHHIB", payload, at)
+    at += 11
+    fast, big, first, n = struct.unpack_from("<IIBB", payload, at)
+    sizes = struct.unpack_from(f"<{n}H", payload, at + 10)
     return {"version": ver, "cells": cells, "out_cells": out_cells, "prog_bytes": prog_bytes, "meta_bytes": meta_bytes,
             "ntypes": ntypes, "supported": caps, "prog_len": prog_len, "report_hz": hz, "cells_div": div,
-            "sample_rate": sr, "flags": flags}
+            "sample_rate": sr, "flags": flags, "pool_fast": fast, "pool_big": big,
+            "dsp_size": {first + k: 8 * v for k, v in enumerate(sizes) if v}}
 
 
 def decode_learned(payload: bytes):
@@ -257,10 +264,10 @@ def decode_dump(payload: bytes):
     """-> (soort, gegevens). HEAD: (plen, watch); PROG/META: (offset, bytes); CELLS: (eerste, [waarden]); END: None."""
     kind = payload[0]
     if kind == DUMP_HEAD:
-        return kind, (u16_at(payload, 1), payload[3])
+        return kind, (u16_at(payload, 1), u16_at(payload, 3))
     if kind in (DUMP_PROG, DUMP_META):
         return kind, (u16_at(payload, 1), bytes(payload[3:]))
     if kind == DUMP_CELLS:
-        n = payload[2]
-        return kind, (payload[1], list(struct.unpack_from(f"<{n}f", payload, 3)))
+        n = payload[3]
+        return kind, (u16_at(payload, 1), list(struct.unpack_from(f"<{n}f", payload, 4)))
     return kind, None

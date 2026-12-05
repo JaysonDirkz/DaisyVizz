@@ -1131,7 +1131,7 @@ class Editor:
                 self.on_learned(ev[1], ev[2], ev[3])
             elif kind == "error":
                 name, detail = ev[1], ev[2]
-                uid = self.compiled.offsets.get(detail) if self.compiled and name in ("BAD_OP", "BAD_IMM") else None
+                uid = self.compiled.offsets.get(detail) if self.compiled and name in ("BAD_OP", "BAD_IMM", "BAD_ADDR") else None
                 if uid is not None:
                     top = self.compiled.owner.get(uid, uid)             # een box in een subpatch: ook de patcher-box rood
                     self.err_until[top] = self.err_until[uid] = time.time() + ERR_SHOW_S
@@ -1173,6 +1173,8 @@ class Editor:
             parts.append(f"{s['max_load_us']} us/blok")
             if self.cpu >= LOAD_WARN:
                 color = ERR_RED
+        used, cap = self.device.mem_usage()                      # de pool op de MCU: de editor maakt de indeling, dus weet hij wat er bezet is
+        parts.append(f"geheugen {used / 1048576:.1f} / {cap / 1048576:.0f} MB")
         if s["overruns"]:
             parts.append(f"{s['overruns']} overruns")
             color = ERR_RED
