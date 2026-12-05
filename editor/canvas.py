@@ -35,7 +35,7 @@ SNAP = 18         # bij loslaten van een draad: dichtstbijzijnde ingang binnen z
 NAMES = LOOKUP    # getypte naam (kleine letters, incl. aliassen) -> node-spec
 
 # In- en uitgangen van de MCU: deze boxes krijgen een eigen kleur in de editor
-AUDIO_IO = {"adc", "dac", "mc.adc", "mc.dac", "din", "dout", "ain", "aout", "mc.din", "mc.dout", "mc.ain", "mc.aout"}
+AUDIO_IO = {"adc", "dac", "mc.adc", "mc.dac"}
 # MIDI-boxes: wat er geleerd/gekoppeld kan worden. 'cc' = kanaal + controllernummer, 'note'/'bend' = alleen het kanaal
 MIDI_BIND = {"midi.cc": "cc", "midi.ccout": "cc", "midi.pitch": "note", "midi.vel": "note", "midi.gate": "note",
              "midi.noteout": "note", "midi.bend": "bend", "midi.in": "raw",
@@ -258,7 +258,7 @@ class Canvas:
         self.drag = None
         self.msg = ""
         self.events = []          # ("structure",) of ("param", uid); de GUI leest ze met pop_events()
-        self.delays = set()       # links die een tick vertraging hebben (de GUI zet dit na elke compilatie)
+        self.delays = set()       # links die een sample vertraging hebben (de GUI zet dit na elke compilatie)
         self.clipboard_json = ""
         self.clipboard = None     # blijft bewaard bij laden van een andere patch
         self._paste_n = 0

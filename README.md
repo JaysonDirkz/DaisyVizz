@@ -107,10 +107,10 @@ Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld g
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 
-## Protocol (versie 7)
+## Protocol (versie 8)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n)`,
-`SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(tick_hz, cells_div)` (`tick_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`.
+`SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`.
 MCU -> PC: `PONG` (versie, limieten, bitmap van ondersteunde nodetypes, lengte van het draaiende programma, samplerate, MIDI-vlag), `SAVED`, `DUMP(soort, ...)` (kop, programma, alle cellen, meta, einde), `ERROR(code, detail)`, `STATS` (1 Hz),
 `CELLS(eerste, n, waarden)` (de eerste `watch_n` uitgangscellen), `COMMITTED`, `LEARNED(soort, kanaal, nummer)`, `ACTIVITY`.
 `LEARN(2)` wacht alleen op een NRPN (CC 99/98 en dan CC 6/38); dat komt terug als `LEARNED(3, kanaal, MSB, LSB)` (4 bytes, nummer = MSB * 128 + LSB).
@@ -119,7 +119,8 @@ De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 i
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
 
-De editor bevat nog code voor protocol versie 6 (de vroegere Arduino Nano-firmware: int16-cellen, tick-snelheid, EEPROM) en `shared/nodes.json` nog een paar Nano-nodes (`din`, `dout`, `ain`, `aout`, ...); die worden nog opgeruimd.
+Versie 8 verschilt van 7 alleen in de nummering van de nodetypes (de Arduino Nano-nodes zijn eruit). Editor en firmware moeten dezelfde versie hebben;
+een graph die een firmware met versie 7 in het flash bewaarde wordt door versie 8 niet geladen (patchbestanden wel: die gebruiken namen).
 
 ## Tests
 - `python3 test/test_daisy.py`: de bibliotheek (`test/harness7.cpp`, per sample, `test/sim7.py` met float-referenties): elke node tegen de referentie, audio in/uit, mc.adc/mc.dac, MIDI in/uit, learn,

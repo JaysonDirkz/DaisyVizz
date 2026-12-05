@@ -24,14 +24,14 @@ def check(name, cond, info=""):
         failed += 1
 
 
-D = proto.SPEC["daisy"]["limits"]
-PONG7 = {"version": 7, "cells": D["cells"], "out_cells": D["out_cells"], "prog_bytes": D["prog_bytes"], "meta_bytes": D["meta_bytes"],
-         "supported": {n["id"] for n in proto.SPEC["nodes"] if "daisy" in n["targets"]}}
+D = proto.SPEC["limits"]
+PONG = {"version": proto.SPEC["protocol_version"], "cells": D["cells"], "out_cells": D["out_cells"], "prog_bytes": D["prog_bytes"], "meta_bytes": D["meta_bytes"],
+        "supported": {n["id"] for n in proto.SPEC["nodes"] if "pc" not in n["targets"]}}
 
 
 def daisy():
     d = Device()
-    d.configure(PONG7)
+    d.configure(PONG)
     return d
 
 
@@ -58,7 +58,6 @@ def mcu_image(g, c, dev, with_patch=True, earlier=()):
 
 
 # ---- 1. midi.in: vier uitgangen, elk een eigen cel ------------------------------------------------------------
-proto.set_version(7)
 g = Graph()
 mi = g.add_node("midi.in", [], (20, 20))
 check("midi.in heeft 4 uitgangen en geen ingangen", n_outlets_of(g.nodes[mi], TYPES[g.nodes[mi]["type"]]) == 4 and TYPES[g.nodes[mi]["type"]]["inputs"] == [])
@@ -112,10 +111,9 @@ g3.remove_node(2)
 m3 = g3.add_node("midi.in", [], (0, 100))
 c3 = dev3.compile(g3)
 check("gat van 1 cel wordt overgeslagen voor midi.in", c3.chan[m3] == list(range(c3.chan[m3][0], c3.chan[m3][0] + 4)) and c3.chan[m3][0] != 1, c3.chan[m3])
-check("Nano kent midi.in niet", "daisy" in TYPES[g.nodes[mi]["type"]]["targets"] and "nano" not in TYPES[g.nodes[mi]["type"]]["targets"])
 
 # ---- 2. complete patch in de meta-ruimte -----------------------------------------------------------------
-check("patch-ruimte alleen bij grote meta (Daisy)", patch_offset(D["meta_bytes"]) == PATCH_OFF and patch_offset(proto.SPEC["limits"]["meta_bytes"]) is None)
+check("patch-ruimte alleen bij grote meta", patch_offset(D["meta_bytes"]) == PATCH_OFF and patch_offset(255) is None)
 
 
 def sample():

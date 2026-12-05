@@ -283,7 +283,7 @@ void NodeGraph::cmdMetaWrite(const uint8_t* p, size_t len) {
 
 void NodeGraph::cmdSettings(const uint8_t* p, size_t len) {
   if (len != 4) { sendError(NG_ERR_BAD_LEN, 0); return; }
-  uint16_t div = rd16(p + 2);                            // de tick-snelheid (p[0..1]) bestaat hier niet: de graph draait op de samplerate
+  uint16_t div = rd16(p + 2);                            // p[0..1] (report_hz) wordt genegeerd: de graph draait op de samplerate
   if (div == 0) { sendError(NG_ERR_BAD_VALUE, 0); return; }
   cellsDivMs = div;
 }

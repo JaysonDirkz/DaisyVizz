@@ -1,23 +1,17 @@
 {
- "protocol_version": 6,
+ "protocol_version": 8,
  "baud": 115200,
- "tick_hz": 1000,
- "fixed_shift": 16,
- "cell_frac_bits": 8,
+ "sample_rate": 48000,
+ "report_hz": 1000,
  "limits": {
-  "cells": 160,
-  "out_cells": 80,
-  "prog_bytes": 255,
-  "meta_bytes": 255,
-  "nv_bytes": 1024,
-  "tick_hz_min": 31,
-  "tick_hz_max": 5000
+  "cells": 250,
+  "out_cells": 120,
+  "prog_bytes": 1024,
+  "meta_bytes": 16384,
+  "pool_floats": 1048576,
+  "buffers": 16
  },
  "io": {
-  "din": 4,
-  "dout": 4,
-  "ain": 4,
-  "aout": 2,
   "adc": 10,
   "dac": 10
  },
@@ -70,78 +64,6 @@
   },
   {
    "id": 1,
-   "cname": "DIN",
-   "name": "din",
-   "inputs": [],
-   "imm": {
-    "name": "n",
-    "io": "din",
-    "default": 0
-   },
-   "doc": "logische ingang n: 0 of 1 (pin hoog = 1)",
-   "targets": [
-    "nano"
-   ],
-   "out": "stand van digitale ingang (0 of 1)"
-  },
-  {
-   "id": 2,
-   "cname": "DOUT",
-   "name": "dout",
-   "inputs": [
-    {
-     "name": "v",
-     "default": 0
-    }
-   ],
-   "imm": {
-    "name": "n",
-    "io": "dout",
-    "default": 0
-   },
-   "doc": "logische uitgang n: v ongelijk aan 0 = pin hoog; geeft v door",
-   "targets": [
-    "nano"
-   ]
-  },
-  {
-   "id": 3,
-   "cname": "AIN",
-   "name": "ain",
-   "inputs": [],
-   "imm": {
-    "name": "n",
-    "io": "ain",
-    "default": 0
-   },
-   "doc": "analoge ingang n (snelle ADC, 10 bit), 0..1",
-   "targets": [
-    "nano"
-   ],
-   "out": "waarde van analoge ingang"
-  },
-  {
-   "id": 4,
-   "cname": "AOUT",
-   "name": "aout",
-   "inputs": [
-    {
-     "name": "v",
-     "default": 0
-    }
-   ],
-   "imm": {
-    "name": "n",
-    "io": "aout",
-    "default": 0
-   },
-   "doc": "v (0..1) naar kanaal n van de SPI-DAC (MCP4922, 12 bit); geeft v door",
-   "targets": [
-    "nano"
-   ]
-  },
-  {
-   "id": 5,
    "cname": "SLIDER",
    "name": "slider",
    "widget": "slider",
@@ -164,7 +86,7 @@
    "out": "de stand van de schuif"
   },
   {
-   "id": 6,
+   "id": 2,
    "cname": "NUM",
    "name": "num",
    "aliases": [
@@ -180,7 +102,7 @@
    "viewer": true
   },
   {
-   "id": 7,
+   "id": 3,
    "cname": "ADD",
    "name": "+",
    "aliases": [
@@ -201,7 +123,7 @@
    "out": "a + b"
   },
   {
-   "id": 8,
+   "id": 4,
    "cname": "SUB",
    "name": "-",
    "aliases": [
@@ -222,7 +144,7 @@
    "out": "a - b"
   },
   {
-   "id": 9,
+   "id": 5,
    "cname": "MUL",
    "name": "*",
    "aliases": [
@@ -243,7 +165,7 @@
    "out": "a * b"
   },
   {
-   "id": 10,
+   "id": 6,
    "cname": "DIV",
    "name": "/",
    "aliases": [
@@ -264,7 +186,7 @@
    "out": "a / b (delen door 0 geeft 0)"
   },
   {
-   "id": 11,
+   "id": 7,
    "cname": "MOD",
    "name": "%",
    "aliases": [
@@ -285,7 +207,7 @@
    "out": "rest van a / b"
   },
   {
-   "id": 12,
+   "id": 8,
    "cname": "NEG",
    "name": "neg",
    "inputs": [
@@ -298,7 +220,7 @@
    "out": "-a"
   },
   {
-   "id": 13,
+   "id": 9,
    "cname": "ABS",
    "name": "abs",
    "inputs": [
@@ -311,7 +233,7 @@
    "out": "absolute waarde van a"
   },
   {
-   "id": 14,
+   "id": 10,
    "cname": "EQ",
    "name": "==",
    "aliases": [
@@ -332,7 +254,7 @@
    "out": "1 als a gelijk is aan b, anders 0"
   },
   {
-   "id": 15,
+   "id": 11,
    "cname": "NE",
    "name": "!=",
    "aliases": [
@@ -353,7 +275,7 @@
    "out": "1 als a ongelijk is aan b, anders 0"
   },
   {
-   "id": 16,
+   "id": 12,
    "cname": "LT",
    "name": "<",
    "aliases": [
@@ -374,7 +296,7 @@
    "out": "1 als a < b, anders 0"
   },
   {
-   "id": 17,
+   "id": 13,
    "cname": "GT",
    "name": ">",
    "aliases": [
@@ -395,7 +317,7 @@
    "out": "1 als a > b, anders 0"
   },
   {
-   "id": 18,
+   "id": 14,
    "cname": "LE",
    "name": "<=",
    "aliases": [
@@ -416,7 +338,7 @@
    "out": "1 als a <= b, anders 0"
   },
   {
-   "id": 19,
+   "id": 15,
    "cname": "GE",
    "name": ">=",
    "aliases": [
@@ -437,7 +359,7 @@
    "out": "1 als a >= b, anders 0"
   },
   {
-   "id": 20,
+   "id": 16,
    "cname": "LAND",
    "name": "&&",
    "aliases": [
@@ -458,7 +380,7 @@
    "out": "1 als a en b allebei niet 0 zijn"
   },
   {
-   "id": 21,
+   "id": 17,
    "cname": "LOR",
    "name": "||",
    "aliases": [
@@ -479,7 +401,7 @@
    "out": "1 als a of b niet 0 is"
   },
   {
-   "id": 22,
+   "id": 18,
    "cname": "LNOT",
    "name": "!",
    "aliases": [
@@ -495,7 +417,7 @@
    "out": "1 als a 0 is, anders 0"
   },
   {
-   "id": 23,
+   "id": 19,
    "cname": "BAND",
    "name": "&",
    "aliases": [
@@ -516,7 +438,7 @@
    "out": "bitsgewijs a EN b (hele getallen)"
   },
   {
-   "id": 24,
+   "id": 20,
    "cname": "BOR",
    "name": "|",
    "aliases": [
@@ -537,7 +459,7 @@
    "out": "bitsgewijs a OF b"
   },
   {
-   "id": 25,
+   "id": 21,
    "cname": "BXOR",
    "name": "^",
    "aliases": [
@@ -558,7 +480,7 @@
    "out": "bitsgewijs a XOF b"
   },
   {
-   "id": 26,
+   "id": 22,
    "cname": "BNOT",
    "name": "~",
    "aliases": [
@@ -574,7 +496,7 @@
    "out": "alle bits van a omgekeerd"
   },
   {
-   "id": 27,
+   "id": 23,
    "cname": "SHL",
    "name": "<<",
    "aliases": [
@@ -595,7 +517,7 @@
    "out": "a naar links geschoven met b bits"
   },
   {
-   "id": 28,
+   "id": 24,
    "cname": "SHR",
    "name": ">>",
    "aliases": [
@@ -616,7 +538,7 @@
    "out": "a naar rechts geschoven met b bits"
   },
   {
-   "id": 29,
+   "id": 25,
    "cname": "SEL",
    "name": "?:",
    "aliases": [
@@ -646,7 +568,7 @@
    "out": "a als c niet 0 is, anders b"
   },
   {
-   "id": 30,
+   "id": 26,
    "cname": "MIN",
    "name": "min",
    "inputs": [
@@ -664,7 +586,7 @@
    "out": "de kleinste van a en b"
   },
   {
-   "id": 31,
+   "id": 27,
    "cname": "MAX",
    "name": "max",
    "inputs": [
@@ -682,7 +604,7 @@
    "out": "de grootste van a en b"
   },
   {
-   "id": 32,
+   "id": 28,
    "cname": "CLIP",
    "name": "clip",
    "inputs": [
@@ -708,7 +630,7 @@
    "out": "in, vastgezet tussen lo en hi"
   },
   {
-   "id": 33,
+   "id": 29,
    "cname": "WRAP",
    "name": "wrap",
    "inputs": [
@@ -734,7 +656,7 @@
    "out": "in, omgelopen in het bereik lo..hi (hi exclusief)"
   },
   {
-   "id": 34,
+   "id": 30,
    "cname": "FOLD",
    "name": "fold",
    "inputs": [
@@ -760,7 +682,7 @@
    "out": "in, heen en weer gevouwen in het bereik lo..hi"
   },
   {
-   "id": 35,
+   "id": 31,
    "cname": "MAP",
    "name": "map",
    "inputs": [
@@ -798,7 +720,7 @@
    "out": "in omgerekend van het bereik inlo..inhi naar outlo..outhi"
   },
   {
-   "id": 36,
+   "id": 32,
    "cname": "SLIDE",
    "name": "slide",
    "inputs": [
@@ -822,10 +744,10 @@
    ],
    "state": 1,
    "doc": "loopt naar in toe: omhoog met vertraging up, omlaag met vertraging down (1 = direct)",
-   "out": "in, met glijdende overgang (hoger: up, lager: down; in samples/ticks)"
+   "out": "in, met glijdende overgang (hoger: up, lager: down; in samples)"
   },
   {
-   "id": 37,
+   "id": 33,
    "cname": "Z",
    "name": "z",
    "kind": "delay",
@@ -833,14 +755,14 @@
     {
      "name": "in",
      "default": 0,
-     "doc": "signaal dat een sample/tick vertraagd wordt"
+     "doc": "signaal dat een sample vertraagd wordt"
     }
    ],
-   "doc": "een tick vertraging; maakt feedback expliciet",
-   "out": "de waarde van in van een sample/tick eerder"
+   "doc": "een sample vertraging; maakt feedback expliciet",
+   "out": "de waarde van in van een sample eerder"
   },
   {
-   "id": 38,
+   "id": 34,
    "cname": "DELTA",
    "name": "delta",
    "inputs": [
@@ -855,7 +777,7 @@
    "out": "in minus de vorige in"
   },
   {
-   "id": 39,
+   "id": 35,
    "cname": "CHANGE",
    "name": "change",
    "inputs": [
@@ -870,14 +792,14 @@
    "out": "1 bij stijgen, -1 bij dalen, anders 0"
   },
   {
-   "id": 40,
+   "id": 36,
    "cname": "COUNTER",
    "name": "counter",
    "inputs": [
     {
      "name": "inc",
      "default": 1,
-     "doc": "stapgrootte per tick/sample"
+     "doc": "stapgrootte per sample"
     },
     {
      "name": "min",
@@ -893,11 +815,11 @@
     }
    ],
    "state": 1,
-   "doc": "telt per tick/sample inc op en geeft de teller; blijft binnen min..max (max exclusief) en begint dan opnieuw bij min",
+   "doc": "telt per sample inc op en geeft de teller; blijft binnen min..max (max exclusief) en begint dan opnieuw bij min",
    "out": "de stand van de teller, binnen min..max (max exclusief)"
   },
   {
-   "id": 41,
+   "id": 37,
    "cname": "ACC",
    "name": "acc",
    "inputs": [
@@ -924,7 +846,7 @@
    "out": "de som van alle in, begrensd tot lo..hi"
   },
   {
-   "id": 42,
+   "id": 38,
    "cname": "LATCH",
    "name": "latch",
    "inputs": [
@@ -944,7 +866,7 @@
    "out": "de vastgehouden waarde van in"
   },
   {
-   "id": 43,
+   "id": 39,
    "cname": "PHASOR",
    "name": "phasor",
    "inputs": [
@@ -960,7 +882,7 @@
    "out": "zaagtand 0..1 met frequentie freq"
   },
   {
-   "id": 44,
+   "id": 40,
    "cname": "LFO",
    "name": "lfo",
    "inputs": [
@@ -976,7 +898,7 @@
    "out": "driehoek 0..1 met frequentie freq"
   },
   {
-   "id": 45,
+   "id": 41,
    "cname": "SIN",
    "name": "sin",
    "inputs": [
@@ -988,82 +910,6 @@
    ],
    "doc": "sinus van fase 0..1 (een periode), geeft -1..1",
    "out": "sinus van fase (1 = een hele periode)"
-  },
-  {
-   "cname": "MC_DIN",
-   "name": "mc.din",
-   "kind": "mc",
-   "mc": {
-    "role": "chan",
-    "base": "din",
-    "param": "imm"
-   },
-   "inputs": [],
-   "doc": "meerkanaals: logische ingangen, argumenten = pinnummers, bijv. mc.din 0 1 2 3 (1 kanaal per argument)",
-   "id": 46,
-   "targets": [
-    "nano"
-   ],
-   "out": "meerkanaals: digitale ingangen"
-  },
-  {
-   "cname": "MC_AIN",
-   "name": "mc.ain",
-   "kind": "mc",
-   "mc": {
-    "role": "chan",
-    "base": "ain",
-    "param": "imm"
-   },
-   "inputs": [],
-   "doc": "meerkanaals: analoge ingangen, argumenten = kanaalnummers, bijv. mc.ain 0 1",
-   "id": 47,
-   "targets": [
-    "nano"
-   ],
-   "out": "meerkanaals: analoge ingangen"
-  },
-  {
-   "cname": "MC_DOUT",
-   "name": "mc.dout",
-   "kind": "mc",
-   "mc": {
-    "role": "chan",
-    "base": "dout",
-    "param": "imm"
-   },
-   "inputs": [
-    {
-     "name": "v",
-     "default": 0
-    }
-   ],
-   "doc": "meerkanaals: kanaal k van de ingang naar logische uitgang argument k, bijv. mc.dout 0 1 2 3",
-   "id": 48,
-   "targets": [
-    "nano"
-   ]
-  },
-  {
-   "cname": "MC_AOUT",
-   "name": "mc.aout",
-   "kind": "mc",
-   "mc": {
-    "role": "chan",
-    "base": "aout",
-    "param": "imm"
-   },
-   "inputs": [
-    {
-     "name": "v",
-     "default": 0
-    }
-   ],
-   "doc": "meerkanaals: kanaal k van de ingang naar DAC-kanaal argument k, bijv. mc.aout 0 1",
-   "id": 49,
-   "targets": [
-    "nano"
-   ]
   },
   {
    "cname": "MC_EQ",
@@ -1081,7 +927,7 @@
     }
    ],
    "doc": "meerkanaals: kanaal k van de ingang == argument k geeft 0 of 1, bijv. mc.== 4 3 6 7",
-   "id": 50,
+   "id": 42,
    "out": "meerkanaals: 1 of 0 per kanaal"
   },
   {
@@ -1097,7 +943,7 @@
     "default": 2
    },
    "doc": "voegt n ingangen samen tot een draad (kanalen achter elkaar), bijv. mc.combine 3",
-   "id": 51,
+   "id": 43,
    "out": "alle ingangen als een meerkanaals draad"
   },
   {
@@ -1114,7 +960,7 @@
     }
    ],
    "doc": "knipt een draad in stukken: argument = aantal kanalen per uitgang, de laatste uitgang krijgt de rest, bijv. mc.split 4 3 1 2",
-   "id": 52,
+   "id": 44,
    "out": "een deel van de kanalen (de laatste uitgang: de rest)"
   },
   {
@@ -1127,10 +973,7 @@
     "default": 0
    },
    "doc": "audio-ingang n (0..9): het huidige sample, -1..1",
-   "targets": [
-    "daisy"
-   ],
-   "id": 53,
+   "id": 45,
    "out": "het huidige sample van deze audio-ingang"
   },
   {
@@ -1149,10 +992,7 @@
     "default": 0
    },
    "doc": "v naar audio-uitgang n (0..9); geeft v door; bij twee dac's op dezelfde uitgang wint de laatste",
-   "targets": [
-    "daisy"
-   ],
-   "id": 54,
+   "id": 46,
    "out": "v (gaat ook naar de audio-uitgang)"
   },
   {
@@ -1166,10 +1006,7 @@
    },
    "inputs": [],
    "doc": "meerkanaals: audio-ingangen, argumenten = kanaalnummers, bijv. mc.adc 0 1",
-   "targets": [
-    "daisy"
-   ],
-   "id": 55,
+   "id": 47,
    "out": "meerkanaals: audio-ingangen"
   },
   {
@@ -1189,10 +1026,7 @@
     }
    ],
    "doc": "meerkanaals: kanaal k van de ingang naar audio-uitgang argument k, bijv. mc.dac 0 1",
-   "targets": [
-    "daisy"
-   ],
-   "id": 56
+   "id": 48
   },
   {
    "cname": "MIDI_CC",
@@ -1212,10 +1046,7 @@
     }
    ],
    "doc": "MIDI controller cc op kanaal ch (0..15): laatste waarde, 0..1 (0 voor de eerste ontvangst)",
-   "targets": [
-    "daisy"
-   ],
-   "id": 57,
+   "id": 49,
    "out": "controllerwaarde 0..1"
   },
   {
@@ -1229,10 +1060,7 @@
     }
    ],
    "doc": "MIDI-nootnummer (0..127) van de laatst ingedrukte noot op kanaal ch; blijft staan na loslaten",
-   "targets": [
-    "daisy"
-   ],
-   "id": 58,
+   "id": 50,
    "out": "nootnummer 0..127"
   },
   {
@@ -1246,10 +1074,7 @@
     }
    ],
    "doc": "aanslagsterkte 0..1 van de laatste noot-aan op kanaal ch",
-   "targets": [
-    "daisy"
-   ],
-   "id": 59,
+   "id": 51,
    "out": "aanslagsterkte 0..1"
   },
   {
@@ -1263,10 +1088,7 @@
     }
    ],
    "doc": "1 zolang er een noot ingedrukt is op kanaal ch, anders 0",
-   "targets": [
-    "daisy"
-   ],
-   "id": 60,
+   "id": 52,
    "out": "1 zolang een noot ingedrukt is"
   },
   {
@@ -1280,10 +1102,7 @@
     }
    ],
    "doc": "pitch bend op kanaal ch, -1..1",
-   "targets": [
-    "daisy"
-   ],
-   "id": 61,
+   "id": 53,
    "out": "pitch bend -1..1"
   },
   {
@@ -1309,10 +1128,7 @@
     }
    ],
    "doc": "stuurt controller cc (waarde v*127, 0..1) op kanaal ch als de waarde verandert; geeft v door",
-   "targets": [
-    "daisy"
-   ],
-   "id": 62,
+   "id": 54,
    "state": 1,
    "out": "v (en stuurt MIDI)"
   },
@@ -1344,10 +1160,7 @@
     }
    ],
    "doc": "gate stijgt: noot-aan (nootnummer, vel 0..1); gate daalt of noot verandert: noot-uit; geeft gate door",
-   "targets": [
-    "daisy"
-   ],
-   "id": 63,
+   "id": 55,
    "state": 2,
    "out": "gate (en stuurt MIDI)"
   },
@@ -1362,10 +1175,7 @@
     }
    ],
    "doc": "MIDI-nootnummer naar frequentie in Hz (69 = 440 Hz)",
-   "targets": [
-    "daisy"
-   ],
-   "id": 64,
+   "id": 56,
    "out": "frequentie in Hz"
   },
   {
@@ -1373,10 +1183,7 @@
    "name": "noise",
    "inputs": [],
    "doc": "ruisgenerator: een nieuwe willekeurige waarde -1..1 per sample",
-   "targets": [
-    "daisy"
-   ],
-   "id": 65,
+   "id": 57,
    "state": 1,
    "out": "willekeurige waarde -1..1, nieuw bij elk sample"
   },
@@ -1396,10 +1203,7 @@
     }
    ],
    "doc": "sample and hold: zolang ctrl niet 0 is volgt de uitgang sig, bij ctrl 0 blijft de laatste waarde staan",
-   "targets": [
-    "daisy"
-   ],
-   "id": 66,
+   "id": 58,
    "state": 1,
    "out": "de vastgehouden waarde van sig"
   },
@@ -1426,10 +1230,7 @@
     }
    ],
    "doc": "verschil met de vorige waarde van in; een negatief verschil telt als positief verschil dat om min..max (max exclusief) heen loopt",
-   "targets": [
-    "daisy"
-   ],
-   "id": 67,
+   "id": 59,
    "state": 1,
    "out": "positief verschil met de vorige in (negatief verschil telt om min..max heen)"
   },
@@ -1456,10 +1257,7 @@
     }
    ],
    "doc": "verschil met de vorige waarde van in; een positief verschil telt als negatief verschil dat om min..max (max exclusief) heen loopt",
-   "targets": [
-    "daisy"
-   ],
-   "id": 68,
+   "id": 60,
    "state": 1,
    "out": "negatief verschil met de vorige in (positief verschil telt om min..max heen)"
   },
@@ -1468,10 +1266,7 @@
    "name": "samplerate",
    "inputs": [],
    "doc": "systeemconstante: de samplerate in Hz",
-   "targets": [
-    "daisy"
-   ],
-   "id": 69,
+   "id": 61,
    "out": "de samplerate in Hz"
   },
   {
@@ -1479,10 +1274,7 @@
    "name": "blocksize",
    "inputs": [],
    "doc": "systeemconstante: het aantal samples per audioblok",
-   "targets": [
-    "daisy"
-   ],
-   "id": 70,
+   "id": 62,
    "out": "samples per audioblok"
   },
   {
@@ -1490,10 +1282,7 @@
    "name": "ticks",
    "inputs": [],
    "doc": "systeemconstante: samples sinds het opstarten (telt tot 16777215 en begint dan opnieuw, vanwege float-precisie)",
-   "targets": [
-    "daisy"
-   ],
-   "id": 71,
+   "id": 63,
    "out": "samples sinds het opstarten"
   },
   {
@@ -1507,10 +1296,7 @@
     }
    ],
    "doc": "samples naar milliseconden",
-   "targets": [
-    "daisy"
-   ],
-   "id": 72,
+   "id": 64,
    "out": "milliseconden"
   },
   {
@@ -1524,10 +1310,7 @@
     }
    ],
    "doc": "milliseconden naar samples",
-   "targets": [
-    "daisy"
-   ],
-   "id": 73,
+   "id": 65,
    "out": "samples"
   },
   {
@@ -1541,10 +1324,7 @@
     }
    ],
    "doc": "periode in milliseconden naar frequentie in Hz (0 geeft 0)",
-   "targets": [
-    "daisy"
-   ],
-   "id": 74,
+   "id": 66,
    "out": "frequentie in Hz"
   },
   {
@@ -1558,10 +1338,7 @@
     }
    ],
    "doc": "frequentie in Hz naar periode in milliseconden (0 geeft 0)",
-   "targets": [
-    "daisy"
-   ],
-   "id": 75,
+   "id": 67,
    "out": "periode in milliseconden"
   },
   {
@@ -1575,10 +1352,7 @@
     }
    ],
    "doc": "periode in samples naar frequentie in Hz (0 geeft 0)",
-   "targets": [
-    "daisy"
-   ],
-   "id": 76,
+   "id": 68,
    "out": "frequentie in Hz"
   },
   {
@@ -1592,19 +1366,13 @@
     }
    ],
    "doc": "frequentie in Hz naar periode in samples (0 geeft 0)",
-   "targets": [
-    "daisy"
-   ],
-   "id": 77,
+   "id": 69,
    "out": "periode in samples"
   },
   {
    "cname": "BUFFER",
    "name": "buffer",
-   "targets": [
-    "daisy"
-   ],
-   "id": 78,
+   "id": 70,
    "inputs": [],
    "strs": [
     {
@@ -1624,10 +1392,7 @@
   {
    "cname": "WRITE",
    "name": "write",
-   "targets": [
-    "daisy"
-   ],
-   "id": 79,
+   "id": 71,
    "inputs": [
     {
      "name": "index",
@@ -1662,10 +1427,7 @@
   {
    "cname": "READ",
    "name": "read",
-   "targets": [
-    "daisy"
-   ],
-   "id": 80,
+   "id": 72,
    "inputs": [
     {
      "name": "index",
@@ -1695,10 +1457,7 @@
   {
    "cname": "MC_READ",
    "name": "mc.read",
-   "targets": [
-    "daisy"
-   ],
-   "id": 81,
+   "id": 73,
    "kind": "mc",
    "mc": {
     "role": "chan",
@@ -1751,10 +1510,10 @@
     }
    ],
    "doc": "subpatch: een groep boxes met eigen ingangen (inlet) en uitgangen (outlet); dubbelklik opent hem. Ctrl+E maakt er een van de selectie. De MCU ziet gewoon alle boxes erin",
+   "id": 74,
    "targets": [
     "pc"
-   ],
-   "id": 82
+   ]
   },
   {
    "cname": "INLET",
@@ -1763,10 +1522,10 @@
    "inputs": [],
    "doc": "ingang van het subpatch: de plek van deze box (van links naar rechts) bepaalt de ingang van de patcher-box",
    "out": "wat aan deze ingang van het subpatch hangt",
+   "id": 75,
    "targets": [
     "pc"
-   ],
-   "id": 83
+   ]
   },
   {
    "cname": "OUTLET",
@@ -1780,10 +1539,10 @@
     }
    ],
    "doc": "uitgang van het subpatch: de plek van deze box (van links naar rechts) bepaalt de uitgang van de patcher-box",
+   "id": 76,
    "targets": [
     "pc"
-   ],
-   "id": 84
+   ]
   },
   {
    "cname": "MIDI_IN",
@@ -1813,10 +1572,7 @@
    ],
    "doc": "ruwe MIDI-ingang: elk ontvangen kanaalbericht (alle soorten, alle kanalen) komt in een eigen sample binnen, ook als er meerdere in een blok zitten",
    "out": "statusbyte van het laatste bericht",
-   "targets": [
-    "daisy"
-   ],
-   "id": 85
+   "id": 77
   },
   {
    "cname": "MIDI_NRPN",
@@ -1842,10 +1598,7 @@
     }
    ],
    "doc": "NRPN-parameter num op kanaal ch: laatste waarde, 0..1 (0 voor de eerste ontvangst). Herkent CC 99/98 (parameter), CC 6/38 (waarde); CC 101/100 (RPN) zet NRPN uit. Onthoudt tot 256 verschillende parameters.",
-   "targets": [
-    "daisy"
-   ],
-   "id": 86,
+   "id": 78,
    "out": "parameterwaarde 0..1"
   },
   {
@@ -1877,25 +1630,9 @@
     }
    ],
    "doc": "stuurt NRPN num op kanaal ch als de waarde verandert (CC 99/98 parameter, CC 6/38 waarde); geeft v door. Bij een volle MIDI-uitgang wacht hij tot er ruimte is (de groep wordt nooit half verstuurd).",
-   "targets": [
-    "daisy"
-   ],
-   "id": 87,
+   "id": 79,
    "state": 1,
    "out": "v (en stuurt MIDI)"
   }
- ],
- "daisy": {
-  "protocol_version": 7,
-  "sample_rate": 48000,
-  "report_hz": 1000,
-  "limits": {
-   "cells": 250,
-   "out_cells": 120,
-   "prog_bytes": 1024,
-   "meta_bytes": 16384,
-   "pool_floats": 1048576,
-   "buffers": 16
-  }
- }
+ ]
 }

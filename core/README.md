@@ -60,7 +60,6 @@ De bibliotheek vangt het eerstvolgende controller-/noot-/bend-bericht op uit wat
 ## Meer nodes, buffers en meters
 - **Signaal/besturing:** `noise` (ruis -1..1), `sah ctrl sig` (sample and hold: bij `ctrl` niet 0 volgt hij `sig`), `counter inc min max` (telt `inc` per sample, `max` exclusief, begint dan weer bij `min`),
   `posdelta in min max` / `negdelta in min max` (verschil met de vorige waarde; een negatief (posdelta) of positief (negdelta) verschil telt om het bereik heen, handig voor fases).
-  Alleen `counter` bestaat ook op de Nano (zonder `sah`/`posdelta`/`negdelta`/`noise`).
 - **Systeemconstanten:** `samplerate`, `blocksize` (grootte van het laatste blok dat `process()` kreeg) en `ticks` (samples sinds het opstarten, telt door tot 16777215 en begint dan opnieuw vanwege de float-precisie).
 - **Omrekenen:** `s2ms`, `ms2s`, `ms2hz`, `hz2ms`, `s2hz`, `hz2s` (delen door 0 geeft 0).
 - **Buffers:** `buffer naam grootte` declareert een buffer (bijv. `buffer loop 48000`), `write naam [modus]` (inputs `index`, `waarde`; uitgang = grootte) en `read naam [modus]` (input `index`), `mc.read naam [modus] n` leest n indexen tegelijk.

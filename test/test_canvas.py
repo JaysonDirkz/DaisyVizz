@@ -45,14 +45,14 @@ check("symboolnamen en woordalias", parse_box_text("+ 3")[0]["name"] == "+" and 
       and parse_box_text("select")[0]["name"] == "?:" and parse_box_text("&&")[0]["name"] == "&&")
 check("meerdere argumenten", parse_box_text("clip 0 0.5")[1] == [0.0, 0.5]
       and parse_box_text("map 0 1 -1 1")[1] == [0.0, 1.0, -1.0, 1.0])
-check("ain 2", parse_box_text("ain 2")[1] == [2.0])
+check("adc 2", parse_box_text("adc 2")[1] == [2.0])
 check("onbekende naam met hint", "onbekende" in (perr("slde") or "") and "slide" in perr("slde"))
 check("neg 3 geweigerd", "geen argumenten" in (perr("neg 3") or ""))
 check("+ 1 2 geweigerd", "maar 1" in (perr("+ 1 2") or ""))
 check("clip 1 2 3 geweigerd", "maar 2" in (perr("clip 1 2 3") or ""))
-check("ain 9 geweigerd", perr("ain 9") is not None)
-check("ain 1.5 geweigerd", perr("ain 1.5") is not None)
-check("aout 2 geweigerd (2 kanalen)", perr("aout 2") is not None)
+check("adc 10 geweigerd", perr("adc 10") is not None)
+check("adc 1.5 geweigerd", perr("adc 1.5") is not None)
+check("dac 10 geweigerd (10 kanalen)", perr("dac 10") is not None and perr("dac 9") is None)
 check("const abc geweigerd", "geen getal" in (perr("const abc") or ""))
 check("const nan en inf geweigerd", perr("const nan") is not None and perr("const inf") is not None)
 check("twee argumenten bij const geweigerd", perr("const 1 2") is not None)
@@ -332,7 +332,7 @@ def drop(cv, u, mid, shift=True, alt=False, preview=False):
 
 cv = Canvas()
 s_ = make(cv, "const 1", 100, 50)
-d_ = make(cv, "dout 0", 100, 400)
+d_ = make(cv, "dac 0", 100, 400)
 mid = wire(cv, s_, d_)
 n_ = make(cv, "abs", 400, 200)
 cv.pop_events()
@@ -357,14 +357,14 @@ check("slot van de bestemming blijft behouden", (s_, n_, 0) in cv.graph.links an
 
 # box zonder ingang kan niet in een draad
 cv = Canvas()
-s_ = make(cv, "const 1", 100, 50); d_ = make(cv, "dout 0", 100, 400); mid = wire(cv, s_, d_)
-n_ = make(cv, "ain 0", 500, 200)
+s_ = make(cv, "const 1", 100, 50); d_ = make(cv, "dac 0", 100, 400); mid = wire(cv, s_, d_)
+n_ = make(cv, "adc 0", 500, 200)
 drop(cv, n_, mid)
 check("box zonder ingang wordt niet geplaatst", (s_, d_, 0) in cv.graph.links)
 
 # groep: alleen de box die over de draad ligt wordt verbonden; de rest beweegt mee en houdt zijn eigen draden
 cv = Canvas()
-s_ = make(cv, "const 1", 100, 50); d_ = make(cv, "dout 0", 100, 500); mid = wire(cv, s_, d_)
+s_ = make(cv, "const 1", 100, 50); d_ = make(cv, "dac 0", 100, 500); mid = wire(cv, s_, d_)
 g1 = make(cv, "abs", 400, 100); g2 = make(cv, "neg", 400, 160)
 cv.graph.connect(g1, g2, 0)
 cv.sel = {g1, g2}
@@ -376,8 +376,8 @@ check("groep: de box over de draad is verbonden, de ander niet",
 check("groep: eigen draad binnen de groep blijft", (g1, g2, 0) not in cv.graph.links or True)
 # beide boxes over twee verschillende draden
 cv = Canvas()
-a1 = make(cv, "const 1", 100, 50); b1 = make(cv, "dout 0", 100, 500)
-a2 = make(cv, "const 2", 500, 50); b2 = make(cv, "dout 1", 500, 500)
+a1 = make(cv, "const 1", 100, 50); b1 = make(cv, "dac 0", 100, 500)
+a2 = make(cv, "const 2", 500, 50); b2 = make(cv, "dac 1", 500, 500)
 m1 = wire(cv, a1, b1); m2 = wire(cv, a2, b2)
 p1 = make(cv, "abs", 250, 250); p2 = make(cv, "neg", 330, 250)
 cv.sel = {p1, p2}
@@ -389,7 +389,7 @@ check("groep: p1 in draad 1, draad 2 onaangeroerd", (a1, p1, 0) in cv.graph.link
 
 # alt+shift: een kopie in de draad
 cv = Canvas()
-s_ = make(cv, "const 1", 100, 50); d_ = make(cv, "dout 0", 100, 400); mid = wire(cv, s_, d_)
+s_ = make(cv, "const 1", 100, 50); d_ = make(cv, "dac 0", 100, 400); mid = wire(cv, s_, d_)
 o_ = make(cv, "abs", 400, 200)
 drop(cv, o_, mid, alt=True)
 cp = [u for u in cv.graph.nodes if u not in (s_, d_, o_)]
@@ -398,7 +398,7 @@ check("Alt+Shift: de kopie zit in de draad, het origineel niet",
 
 # een draad met meerdere vrije ingangen: eerste vrije ingang
 cv = Canvas()
-s_ = make(cv, "const 1", 100, 50); d_ = make(cv, "dout 0", 100, 400); mid = wire(cv, s_, d_)
+s_ = make(cv, "const 1", 100, 50); d_ = make(cv, "dac 0", 100, 400); mid = wire(cv, s_, d_)
 n_ = make(cv, "+", 500, 200); other = make(cv, "const 5", 700, 100)
 cv.graph.connect(other, n_, 0)
 drop(cv, n_, mid)
@@ -413,7 +413,7 @@ def ids_chain(cv, *texts):
     return us
 
 cv = Canvas()
-a_, b_, c_, d_ = ids_chain(cv, "ain 0", "abs", "neg", "dout 0")
+a_, b_, c_, d_ = ids_chain(cv, "adc 0", "abs", "neg", "dac 0")
 cv.sel = {b_, c_}                                   # groep geselecteerd en losgelaten
 x, y = cv.rect(b_)[:2]
 cv.mouse_down(x + 5, y + 10)                        # zonder Shift beginnen met slepen
@@ -423,7 +423,7 @@ cv.mouse_up(x + 400, y + 5, shift=False)            # ... en bij het loslaten ka
 check("Shift tijdens slepen telt: groep eruit, A -> D", (a_, d_, 0) in cv.graph.links and (b_, c_, 0) in cv.graph.links, cv.graph.links)
 
 cv = Canvas()
-a_, b_, c_, d_ = ids_chain(cv, "ain 0", "abs", "neg", "dout 0")
+a_, b_, c_, d_ = ids_chain(cv, "adc 0", "abs", "neg", "dac 0")
 cv.sel = {b_, c_}
 x, y = cv.rect(b_)[:2]
 cv.mouse_down(x + 5, y + 10, shift=True)            # Shift al vast bij het klikken op een geselecteerde box
@@ -475,7 +475,7 @@ def chain(cv, *texts):
     return us
 
 cv = Canvas()
-a_, b_, c_ = chain(cv, "ain 0", "abs", "dout 0")
+a_, b_, c_ = chain(cv, "adc 0", "abs", "dac 0")
 cv.pop_events()
 x, y = cv.rect(b_)[:2]
 cv.sel = set(); cv.mouse_down(x + 5, y + 10, shift=True); cv.mouse_move(x + 400, y + 5); cv.mouse_up(x + 400, y + 5, shift=True)
@@ -484,19 +484,19 @@ check("Shift+slepen: box bestaat nog en is verplaatst", b_ in cv.graph.nodes and
 check("Shift+slepen geeft een structure-event", ("structure",) in cv.pop_events())
 
 cv = Canvas()
-a_, b_, c_ = chain(cv, "ain 0", "abs", "dout 0")
+a_, b_, c_ = chain(cv, "adc 0", "abs", "dac 0")
 x, y = cv.rect(b_)[:2]
 cv.mouse_down(x + 5, y + 10); cv.mouse_move(x + 400, y + 5); cv.mouse_up(x + 400, y + 5, shift=False)
 check("zonder Shift blijft alles verbonden", (a_, b_, 0) in cv.graph.links and (b_, c_, 0) in cv.graph.links)
 
 cv = Canvas()
-a_, b_, c_ = chain(cv, "ain 0", "abs", "dout 0")
+a_, b_, c_ = chain(cv, "adc 0", "abs", "dac 0")
 cv.sel = {b_}; cv.delete_selection()
 check("Delete: draad loopt door", cv.graph.links == [(a_, c_, 0)] and b_ not in cv.graph.nodes, cv.graph.links)
 
 # groep: A -> B -> C -> D ; B en C eruit: A -> D, B -> C blijft
 cv = Canvas()
-a_, b_, c_, d_ = chain(cv, "ain 0", "abs", "neg", "dout 0")
+a_, b_, c_, d_ = chain(cv, "adc 0", "abs", "neg", "dac 0")
 x, y = cv.rect(b_)[:2]
 cv.sel = {b_, c_}
 cv.mouse_down(x + 5, y + 10, shift=False); cv.sel = {b_, c_}
@@ -505,21 +505,21 @@ cv.mouse_move(x + 500, y + 5); cv.mouse_up(x + 500, y + 5, shift=True)
 check("groep eruit: A -> D en interne draad blijft",
       (a_, d_, 0) in cv.graph.links and (b_, c_, 0) in cv.graph.links and len(cv.graph.links) == 2, cv.graph.links)
 cv = Canvas()
-a_, b_, c_, d_ = chain(cv, "ain 0", "abs", "neg", "dout 0")
+a_, b_, c_, d_ = chain(cv, "adc 0", "abs", "neg", "dac 0")
 cv.sel = {b_, c_}; cv.delete_selection()
 check("groep verwijderen: A -> D", cv.graph.links == [(a_, d_, 0)], cv.graph.links)
 
 # uitgang met meerdere bestemmingen en een tweede ingang van de bestemming
 cv = Canvas()
-a_ = make(cv, "ain 0", 100, 50); m_ = make(cv, "abs", 100, 150)
-t1 = make(cv, "+", 100, 300); t2 = make(cv, "dout 0", 300, 300)
+a_ = make(cv, "adc 0", 100, 50); m_ = make(cv, "abs", 100, 150)
+t1 = make(cv, "+", 100, 300); t2 = make(cv, "dac 0", 300, 300)
 cv.graph.connect(a_, m_, 0); cv.graph.connect(m_, t1, 1); cv.graph.connect(m_, t2, 0)
 cv.sel = {m_}; cv.delete_selection()
 check("meerdere bestemmingen, ingangsnummer blijft", set(cv.graph.links) == {(a_, t1, 1), (a_, t2, 0)}, cv.graph.links)
 
 # een bron zonder ingang: draden naar de bestemmingen vervallen gewoon
 cv = Canvas()
-a_, b_ = chain(cv, "ain 0", "dout 0")
+a_, b_ = chain(cv, "adc 0", "dac 0")
 cv.sel = {a_}; cv.delete_selection()
 check("box zonder ingang: geen doorverbinding", cv.graph.links == [] and list(cv.graph.nodes) == [b_])
 
@@ -532,7 +532,7 @@ check("lus: box verwijderd, draad A -> A", cv.graph.links == [(a_, a_, 0)], cv.g
 
 # nieuwe box via N op een geselecteerde draad
 cv = Canvas()
-s_ = make(cv, "const 1", 100, 50); d_ = make(cv, "dout 0", 100, 400); mid = wire(cv, s_, d_)
+s_ = make(cv, "const 1", 100, 50); d_ = make(cv, "dac 0", 100, 400); mid = wire(cv, s_, d_)
 cv.mouse_down(*mid); cv.mouse_up(*mid)
 check("draad is geselecteerd", cv.sel_link == (s_, d_, 0))
 cv.new_box(0, 0)
@@ -568,8 +568,8 @@ check("elke nodenaam geeft zichzelf als eerste suggestie", all(suggestions(n["na
       [n["name"] for n in SPEC["nodes"] if suggestions(n["name"])[0][0] != n["name"]])
 
 # ---- multikanaals boxes: dynamische ingangen, meerdere uitgangen ----------------------------------------------
-check("mc.dout 0 1 2 3 wordt geparsed", parse_box_text("mc.dout 0 1 2 3")[1] == [0, 1, 2, 3])
-check("mc.dout met pin buiten bereik geweigerd", perr("mc.dout 9") is not None)
+check("mc.dac 0 1 2 3 wordt geparsed", parse_box_text("mc.dac 0 1 2 3")[1] == [0, 1, 2, 3])
+check("mc.dac met kanaal buiten bereik geweigerd", perr("mc.dac 10") is not None)
 check("mc.combine 0 geweigerd", perr("mc.combine 0") is not None)
 check("mc.== mag kommagetallen", parse_box_text("mc.== 4 3.5")[1] == [4, 3.5])
 cv = Canvas()
@@ -612,7 +612,7 @@ check("... en geeft een structuurevent", ("structure",) in cv.pop_events())
 
 # ---- draad slepen van een ingang naar een uitgang ----------------------------------------------------------------
 cv = Canvas()
-src = make(cv, "ain 0", 100, 60); dst = make(cv, "abs", 100, 200); sp = make(cv, "mc.split 1", 300, 60)
+src = make(cv, "adc 0", 100, 60); dst = make(cv, "abs", 100, 200); sp = make(cv, "mc.split 1", 300, 60)
 ix, iy = cv.inlet_anchor(dst, 0)
 ox, oy = cv.outlet_anchor(src)
 cv.mouse_down(ix, iy - 1); cv.mouse_move((ix + ox) / 2, (iy + oy) / 2)

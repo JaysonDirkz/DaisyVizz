@@ -15,10 +15,10 @@ Bediening
   scrollwiel        zoomen (rond de muis); de schuifbalken groeien mee met de boxes
   een getal typen   maakt een constante (bijv. "0.5"); "slider 0 10" is een verticale schuif, "num" een getalbox
   tekstveld         muis (cursor, selectie), Ctrl+A = alles selecteren; de box houdt zijn grootte
-Tick-snelheid en vernieuwsnelheid van de getalboxen staan in de werkbalk (ze gaan als SETTINGS naar de MCU).
-Bij het verbinden vraagt de editor, als er zowel in de Nano als hier een graph staat, welke je wilt houden. De graph
-wordt (na 10 s rust) in de EEPROM van de Nano bewaard en start weer bij een herstart, ook als de editor dicht is.
-Draden mogen terug naar eerdere boxes of naar de box zelf (feedback). Zo'n draad leest de waarde van de vorige tick
+De vernieuwsnelheid van de getalboxen staat in de werkbalk (hij gaat als SETTINGS naar de MCU).
+Bij het verbinden vraagt de editor, als er zowel in de MCU als hier een graph staat, welke je wilt houden. De graph
+wordt (na 10 s rust) in het geheugen van de MCU bewaard en start weer bij een herstart, ook als de editor dicht is.
+Draden mogen terug naar eerdere boxes of naar de box zelf (feedback). Zo'n draad leest de waarde van de vorige sample
 en is oranje gestippeld; met een z-box maak je de vertraging zelf zichtbaar. Elke wijziging gaat na 50 ms naar de MCU
 als verschil met wat daar al staat; de toestand van ongewijzigde boxes (slide, counter, ...) blijft behouden.
 """
@@ -40,8 +40,8 @@ from protocol import SPEC
 
 CANVAS_MARGIN = 300                   # lege ruimte rechts/onder de laatste box (wereldcoordinaten)
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.3, 3.0, 1.1
-DEFAULT_TICK_HZ, DEFAULT_UPDATE_HZ = int(SPEC["tick_hz"]), 10
-RESET_WAIT = 2.0                      # een Nano reset bij het openen van de poort
+DEFAULT_UPDATE_HZ = 10
+RESET_WAIT = 0.3                      # even wachten na het openen van de poort voor de eerste PING
 DOUBLE_CLICK_S = 0.4
 ERR_SHOW_S = 3.0
 TIP_DELAY = 0.7                       # seconden stilhouden boven een box voor de uitleg
@@ -62,14 +62,14 @@ HELP_KEYS = [
     ("Ctrl+A", "alles selecteren"),
     ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
     ("Delete", "selectie of geselecteerde draden verwijderen"),
-    ("L", "MIDI-learn voor de geselecteerde midi-box (Daisy): de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
+    ("L", "MIDI-learn voor de geselecteerde midi-box: de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
     ("F", "alles in beeld"),
     ("scrollwiel", "zoomen"),
     ("F1", "dit hulpvenster"),
 ]
 
 PING_TRIES = 6
-SAVE_DELAY = 10.0                     # seconden rust voordat de graph in de EEPROM wordt gezet
+SAVE_DELAY = 10.0                     # seconden rust voordat de graph in het geheugen van de MCU wordt bewaard
 DUMP_TIMEOUT = 4.0
 SUGG_ROW_H = 18
 
@@ -85,7 +85,7 @@ WIRE = (58, 58, 58, 255)              # draden en in-/uitgangen
 SEL = (46, 108, 232, 255)             # selectie: Max-blauw
 RED = (214, 48, 49, 255)
 GRAY = (120, 120, 120, 255)           # bijschriften op het canvas
-ORANGE = (222, 125, 0, 255)           # draad met een tick vertraging (feedback)
+ORANGE = (222, 125, 0, 255)           # draad met een sample vertraging (feedback)
 GUIDE = (255, 64, 160, 130)         # doorzichtige uitlijnlijn bij het slepen
 RUBBER = (46, 108, 232, 40)
 GREEN = (36, 168, 82, 255)
@@ -170,7 +170,7 @@ class Editor:
         self.pong = None
         self.ping_tries = 0
         self._last_resync = 0.0
-        self.sync_state = None          # None | 'ask' (popup open) | 'dump' (graph wordt uit de Nano gelezen)
+        self.sync_state = None          # None | 'ask' (popup open) | 'dump' (graph wordt uit de MCU gelezen)
         self.dump = None
         self.dump_deadline = 0.0
         self.autosave = True
@@ -180,20 +180,20 @@ class Editor:
         self._meta_check = 0.0
         self.sugg, self.sugg_sel, self._sugg_text, self._sugg_rect = [], -1, None, None
         self._last_path = ()
-        self.act = None                 # laatste ACTIVITY (Daisy): {'in','out','t'}; MIDI-flitsen en cpu staan hieronder
+        self.act = None                 # laatste ACTIVITY: {'in','out','t'}; MIDI-flitsen en cpu staan hieronder
         self.midi_t = {"in": 0.0, "out": 0.0}
         self.last_midi, self._last_seq = None, None   # laatst ontvangen MIDI-bericht: ((status, d1, d2), tijd)
         self.learn = None               # MIDI-learn loopt: {'path': subpatch-pad, 'uid': box, 't': begintijd}
         self._pk_key, self._pk = None, b""            # cache van de ingepakte patch (meta-ruimte)
         self._patch_warned = False
-        self._recalled_file = None      # bestandsnaam uit een patch die uit de Daisy is teruggehaald
+        self._recalled_file = None      # bestandsnaam uit een patch die uit de MCU is teruggehaald
         self.cpu = None                 # cpu-belasting in procenten, of None als de MCU hem niet meet
         self.blocksize = 0
-        self.cellvals = {}              # cel -> laatste (ruwe int16-)waarde van de MCU (alleen cellen met een getalbox)
+        self.cellvals = {}              # cel -> laatste waarde van de MCU (alleen cellen met een getalbox)
         self.zoom = 1.0
         self.wheel = 0.0
         self.pending_scroll = None
-        self.tick_hz, self.update_hz = DEFAULT_TICK_HZ, DEFAULT_UPDATE_HZ
+        self.update_hz = DEFAULT_UPDATE_HZ
         self._settings_sent = None
         self._edit_tag_alive = False
         self.err_until = {}             # uid -> tijdstip tot wanneer de box rood is
@@ -220,12 +220,12 @@ class Editor:
     def build(self):
         dpg.create_context()
         self.build_help()
-        with dpg.window(tag="sync_modal", modal=True, show=False, no_close=True, label="Verbonden met de Nano",
+        with dpg.window(tag="sync_modal", modal=True, show=False, no_close=True, label="Verbonden met de MCU",
                         pos=[220, 180], width=480, autosize=False):
             self.sync_text = dpg.add_text("", wrap=450)
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Laad de graph uit de Nano", callback=self.choose_load)
-                dpg.add_button(label="Upload mijn patch naar de Nano", callback=self.choose_upload)
+                dpg.add_button(label="Laad de graph uit de MCU", callback=self.choose_load)
+                dpg.add_button(label="Upload mijn patch naar de MCU", callback=self.choose_upload)
         with dpg.window(tag="load_modal", modal=True, show=False, no_close=True, label="Patch niet opgeslagen",
                         pos=[220, 180], width=480, autosize=False):
             self.load_text = dpg.add_text("", wrap=450)
@@ -258,13 +258,10 @@ class Editor:
                 dpg.add_button(label="Opslaan als...", callback=self.save_as)
                 dpg.add_button(label="Laden", callback=self.request_load)
                 dpg.add_button(label="Opnieuw sturen", callback=lambda *_: self.mark_dirty(0.0))
-                self.tick_input = dpg.add_input_int(label="tick Hz", default_value=self.tick_hz, width=90, step=0,
-                                                    min_value=SPEC["limits"]["tick_hz_min"], max_value=SPEC["limits"]["tick_hz_max"],
-                                                    min_clamped=True, max_clamped=True, callback=self.on_settings)
                 self.update_input = dpg.add_input_int(label="waarden/s", default_value=self.update_hz, width=70, step=0,
                                                       min_value=1, max_value=100, min_clamped=True, max_clamped=True,
                                                       callback=self.on_settings)
-                dpg.add_checkbox(label="Auto-opslaan in EEPROM", default_value=True,
+                dpg.add_checkbox(label="Auto-opslaan", default_value=True,
                                  callback=lambda s, v: self.set_autosave(bool(v)))
                 dpg.add_button(label="Bewaar nu", callback=lambda *_: self.save_now())
             with dpg.group(horizontal=True):
@@ -523,7 +520,7 @@ class Editor:
         """Tekst van een getalbox: de waarde van de cel waar hij naar kijkt (leeg als er nog niets bekend is)."""
         cell = self.compiled.views.get(self.cv.fid(uid)) if self.compiled else None
         v = self.cellvals.get(cell) if cell is not None else None
-        return "-" if v is None else f"{proto.FMT.from_raw(v):.3f}"
+        return "-" if v is None else f"{v:.3f}"
 
     # ---- tekenen -----------------------------------------------------------------------
     def draw(self):
@@ -640,15 +637,12 @@ class Editor:
         """Globale info van de MCU: samplerate, blokgrootte en cpu-belasting."""
         if self.pong is None:
             return ""
-        if self.is_daisy:
-            parts = [f"{self.pong['sample_rate'] / 1000:g} kHz", f"blok {self.blocksize}" if self.blocksize else "blok ?"]
-        else:
-            parts = [f"tick {self.tick_hz} Hz"]
+        parts = [f"{self.pong['sample_rate'] / 1000:g} kHz", f"blok {self.blocksize}" if self.blocksize else "blok ?"]
         parts.append(f"cpu {self.cpu}%" if self.cpu is not None else "cpu ?")
         return "   ".join(parts)
 
     def draw_iobar(self, now):
-        """Bovenin de werkbalk: peilmeters van alle audio-ingangen en -uitgangen en MIDI-lampjes (Daisy), de globale info
+        """Bovenin de werkbalk: peilmeters van alle audio-ingangen en -uitgangen en MIDI-lampjes, de globale info
         (samplerate, blok, cpu) en het laatst ontvangen MIDI-bericht. Ook de tekst bij een lopende MIDI-learn."""
         dpg.delete_item("iobar", children_only=True)
         self.update_learn_text(now)
@@ -656,35 +650,33 @@ class Editor:
             dpg.draw_text((2, 8), "niet verbonden", color=TOOL_GRAY, size=13, parent="iobar")
             return
         x = 0
-        if self.is_daisy:
-            BW, GAP, Y0, H = 5, 1, 4, 22
-            act = self.act
-            fade = 0.5 ** ((now - act["t"]) / 0.25) if act else 0.0
-            for label, key in (("in", "in"), ("uit", "out")):
-                dpg.draw_text((x, Y0 + 5), label, color=TOOL_GRAY, size=11, parent="iobar")
-                x += 16
-                for i in range(10):
-                    lv = min(1.0, (act[key][i] if act else 0.0) * fade)
-                    dpg.draw_rectangle((x, Y0), (x + BW, Y0 + H), color=BAR_DARK, fill=BAR_DARK, parent="iobar")
-                    if lv > 0.01:
-                        col = RED if lv >= 0.98 else (WARN_AMBER if lv > 0.7 else GREEN)
-                        dpg.draw_rectangle((x, Y0 + H * (1 - lv)), (x + BW, Y0 + H), color=col, fill=col, parent="iobar")
-                    x += BW + GAP
-                x += 6
-            for k, lab, yy in (("in", "MIDI in", 9), ("out", "MIDI uit", 21)):
-                on = now - self.midi_t[k] < 0.12
-                dpg.draw_circle((x + 5, yy), 4, color=BAR_OFF, fill=GREEN if on else BAR_OFF, parent="iobar")
-                dpg.draw_text((x + 12, yy - 7), lab, color=TOOL_GRAY, size=11, parent="iobar")
-            x += 62
+        BW, GAP, Y0, H = 5, 1, 4, 22
+        act = self.act
+        fade = 0.5 ** ((now - act["t"]) / 0.25) if act else 0.0
+        for label, key in (("in", "in"), ("uit", "out")):
+            dpg.draw_text((x, Y0 + 5), label, color=TOOL_GRAY, size=11, parent="iobar")
+            x += 16
+            for i in range(10):
+                lv = min(1.0, (act[key][i] if act else 0.0) * fade)
+                dpg.draw_rectangle((x, Y0), (x + BW, Y0 + H), color=BAR_DARK, fill=BAR_DARK, parent="iobar")
+                if lv > 0.01:
+                    col = RED if lv >= 0.98 else (WARN_AMBER if lv > 0.7 else GREEN)
+                    dpg.draw_rectangle((x, Y0 + H * (1 - lv)), (x + BW, Y0 + H), color=col, fill=col, parent="iobar")
+                x += BW + GAP
+            x += 6
+        for k, lab, yy in (("in", "MIDI in", 9), ("out", "MIDI uit", 21)):
+            on = now - self.midi_t[k] < 0.12
+            dpg.draw_circle((x + 5, yy), 4, color=BAR_OFF, fill=GREEN if on else BAR_OFF, parent="iobar")
+            dpg.draw_text((x + 12, yy - 7), lab, color=TOOL_GRAY, size=11, parent="iobar")
+        x += 62
         hot = (self.cpu or 0) >= LOAD_WARN
         dpg.draw_text((x, 1), self.info_text(), color=ERR_RED if hot else WHITE, size=13, parent="iobar")
-        if self.is_daisy:
-            if self.last_midi:
-                (st, d1, d2), t = self.last_midi
-                fresh = now - t < 1.5
-                dpg.draw_text((x, 16), "MIDI in: " + format_midi(st, d1, d2), color=OK_GREEN if fresh else TOOL_GRAY, size=12, parent="iobar")
-            else:
-                dpg.draw_text((x, 16), "MIDI in: nog niets ontvangen", color=TOOL_GRAY, size=12, parent="iobar")
+        if self.last_midi:
+            (st, d1, d2), t = self.last_midi
+            fresh = now - t < 1.5
+            dpg.draw_text((x, 16), "MIDI in: " + format_midi(st, d1, d2), color=OK_GREEN if fresh else TOOL_GRAY, size=12, parent="iobar")
+        else:
+            dpg.draw_text((x, 16), "MIDI in: nog niets ontvangen", color=TOOL_GRAY, size=12, parent="iobar")
 
     def draw_slider(self, uid, rect, col, z, editing):
         """Verticale schuif: kop met de waarde, baan met een knop; de limieten staan aan de uiteinden van de baan."""
@@ -717,7 +709,7 @@ class Editor:
     def write_patch(self, path):
         try:
             with open(path, "w", encoding="utf-8") as f:
-                json.dump(dict(self.cv.root.to_dict(), tick_hz=self.tick_hz, update_hz=self.update_hz), f, indent=1)
+                json.dump(dict(self.cv.root.to_dict(), update_hz=self.update_hz), f, indent=1)
         except OSError as e:
             self.set_msg(f"opslaan mislukt: {e}")
             return False
@@ -788,13 +780,10 @@ class Editor:
                 g = Graph.from_dict(data)
         except (OSError, ValueError, KeyError, GraphError) as e:
             return self.set_msg(f"laden mislukt: {e}")
-        lim = SPEC["limits"]
         try:
-            self.tick_hz = max(lim["tick_hz_min"], min(lim["tick_hz_max"], int(data.get("tick_hz", self.tick_hz))))
             self.update_hz = max(1, min(100, int(data.get("update_hz", self.update_hz))))
         except (TypeError, ValueError, AttributeError):
             pass
-        dpg.set_value(self.tick_input, self.tick_hz)
         dpg.set_value(self.update_input, self.update_hz)
         self.cv.set_graph(g)
         self.cur_path, self._saved_snapshot = path, self._snapshot()
@@ -824,7 +813,7 @@ class Editor:
     def toggle_connect(self, *_):
         if self.link:
             self.flush_save()
-            return self.disconnect("verbinding gesloten; de graph blijft op de Nano draaien")
+            return self.disconnect("verbinding gesloten; de graph blijft op de MCU draaien")
         label = dpg.get_value(self.port_combo)
         self.connect_to(self._port_map.get(label, label))
 
@@ -855,7 +844,6 @@ class Editor:
         self.act, self.cpu, self.blocksize = None, None, 0
         self.last_midi, self._last_seq, self.learn, self._meta_sent = None, None, None, None
         self.pong = None
-        dpg.configure_item(self.tick_input, enabled=True)
         self.sync_state, self.dump, self.save_at, self.save_inflight = None, None, None, False
         dpg.configure_item("sync_modal", show=False)
         self.set_msg(text)
@@ -865,40 +853,23 @@ class Editor:
         self.dirty = True
         self.push_at = time.time() + delay
 
-    @property
-    def is_daisy(self):
-        return bool(self.pong and self.pong["version"] >= 7)
-
-    def clock_hz(self):
-        """De klok waarin cells_div telt: de tick van de Nano, bij de Daisy 1000 (milliseconden)."""
-        return self.pong["tick_hz"] if self.is_daisy else self.tick_hz
-
-    def mcu_name(self):
-        return "Daisy" if self.is_daisy else "Nano"
-
     def cells_div(self):
-        """Ticks (Daisy: ms) tussen twee CELLS-berichten, zo dat elke getalbox ongeveer update_hz keer per seconde ververst wordt."""
+        """Milliseconden tussen twee CELLS-berichten, zo dat elke getalbox ongeveer update_hz keer per seconde ververst wordt."""
         chunks = max(1, -(-(self.compiled.watch_n if self.compiled else 0) // proto.CELLS_CHUNK))
-        return max(1, min(65535, round(self.clock_hz() / (self.update_hz * chunks))))
+        return max(1, min(65535, round(self.pong["report_hz"] / (self.update_hz * chunks))))
 
-    def adopt_nano_settings(self, watch):
-        """Graph uit de Nano geladen: dan horen ook zijn tick-snelheid en vernieuwsnelheid in de werkbalk."""
+    def adopt_settings(self, watch):
+        """Graph uit de MCU geladen: dan hoort ook zijn vernieuwsnelheid in de werkbalk."""
         if not self.pong:
             return
-        lim = SPEC["limits"]
-        if not self.is_daisy:
-            self.tick_hz = max(lim["tick_hz_min"], min(lim["tick_hz_max"], int(self.pong["tick_hz"])))
         chunks = max(1, -(-watch // proto.CELLS_CHUNK))
         div = max(1, int(self.pong.get("cells_div", 1)))
-        self.update_hz = max(1, min(100, round(self.clock_hz() / (div * chunks))))
-        dpg.set_value(self.tick_input, self.tick_hz)
+        self.update_hz = max(1, min(100, round(self.pong["report_hz"] / (div * chunks))))
         dpg.set_value(self.update_input, self.update_hz)
-        self._settings_sent = (self.tick_hz, div)
+        self._settings_sent = div
 
     def on_settings(self, *_):
-        lim = SPEC["limits"]
         try:
-            self.tick_hz = max(lim["tick_hz_min"], min(lim["tick_hz_max"], int(dpg.get_value(self.tick_input))))
             self.update_hz = max(1, min(100, int(dpg.get_value(self.update_input))))
         except (TypeError, ValueError):
             return
@@ -908,10 +879,10 @@ class Editor:
     def send_settings(self, force=False):
         if not self.link or self.pong is None:
             return
-        cur = (self.clock_hz(), self.cells_div())
+        cur = self.cells_div()
         if force or cur != self._settings_sent:
             try:
-                self.link.send_frames([proto.msg_settings(*cur)])
+                self.link.send_frames([proto.msg_settings(cur)])
             except Exception as e:
                 return self.disconnect(f"versturen mislukt: {e}")
             self._settings_sent = cur
@@ -949,14 +920,14 @@ class Editor:
             self.send_settings(force=fresh)
             self.schedule_save()
             self.set_msg(f"{len(c.order)} nodes gestuurd ({len(c.program)} bytes)"
-                         + (f", {len(c.delays)} draad(en) met een tick vertraging" if c.delays else ""))
+                         + (f", {len(c.delays)} draad(en) met een sample vertraging" if c.delays else ""))
 
-    # ---- keuze bij verbinden, graph uit de Nano halen ----------------------------------------
+    # ---- keuze bij verbinden, graph uit de MCU halen -----------------------------------------
     def ask_sync(self):
         n = self.pong["prog_len"]
-        dpg.set_value(self.sync_text, f"Op de {self.mcu_name()} draait al een graph ({n} bytes programma), en in de editor staat ook een patch.\n\n"
-                      f"Wil je de graph uit de {self.mcu_name()} laden (jouw huidige patch in de editor wordt dan vervangen), "
-                      f"of de patch uit de editor naar de {self.mcu_name()} uploaden (de graph daar wordt dan vervangen)?")
+        dpg.set_value(self.sync_text, f"Op de MCU draait al een graph ({n} bytes programma), en in de editor staat ook een patch.\n\n"
+                      "Wil je de graph uit de MCU laden (jouw huidige patch in de editor wordt dan vervangen), "
+                      "of de patch uit de editor naar de MCU uploaden (de graph daar wordt dan vervangen)?")
         dpg.configure_item("sync_modal", show=True)
         self.sync_state = "ask"
 
@@ -978,7 +949,7 @@ class Editor:
         self.dump = {"plen": 0, "watch": 0, "prog": bytearray(dv.prog_bytes), "cells": [0] * dv.cells, "meta": bytearray(dv.meta_bytes)}
         self.dump_deadline = time.time() + DUMP_TIMEOUT
         self.link.send_frames([proto.msg_dump()])
-        self.set_msg(f"graph uit de {self.mcu_name()} ophalen...")
+        self.set_msg("graph uit de MCU ophalen...")
 
     def on_dump(self, kind, data):
         d = self.dump
@@ -1009,22 +980,22 @@ class Editor:
                 c = self.device.compile(g, dry=True)
             except GraphError as e:
                 self.device.reset()
-                return self.set_msg(f"graph uit de {self.mcu_name()} laden mislukt: {e}")
+                return self.set_msg(f"graph uit de MCU laden mislukt: {e}")
             self.cv.set_graph(g)
             self.cellvals.clear()
-            self.adopt_nano_settings(d["watch"])
+            self.adopt_settings(d["watch"])
             self._saved_snapshot = self._snapshot()
             self.compiled, self.cell_uid, self.cv.delays = c, c.uid_of_cell(), c.delays
             self._meta_sent = bytes(d["meta"])                  # wat er nu werkelijk in de meta van de MCU staat
             self.dump = None
-            self.set_msg(f"graph uit de {self.mcu_name()} geladen: {len(g.nodes)} boxes{how}")
+            self.set_msg(f"graph uit de MCU geladen: {len(g.nodes)} boxes{how}")
             if c.program != prog:                               # niet precies terug te bouwen: laat de PC het verschil sturen
                 self.mark_dirty(0.2)
 
-    # ---- bewaren in de EEPROM --------------------------------------------------------------
+    # ---- bewaren in de MCU ------------------------------------------------------------------
     def meta_bytes(self):
-        """Wat de editor in de meta-ruimte van de MCU zet: posities (per uitgangscel), de mc-tabel en, als er ruimte is
-        (Daisy), de complete patch met subpatches, namen en MIDI-learn (zie compiler.pack_patch)."""
+        """Wat de editor in de meta-ruimte van de MCU zet: posities (per uitgangscel), de mc-tabel en, als er ruimte is,
+        de complete patch met subpatches, namen en MIDI-learn (zie compiler.pack_patch)."""
         meta = bytearray(self.device.meta_bytes)
         if self.compiled:
             root, o = self.cv.root, self.device.out_cells
@@ -1039,7 +1010,7 @@ class Editor:
                 if table is None:
                     if not self._mc_warned:
                         self._mc_warned = True
-                        self.set_msg(f"mc-boxen te groot om terug te laden uit de {self.mcu_name()} (ze werken wel); laden geeft gewone boxes")
+                        self.set_msg("mc-boxen te groot om terug te laden uit de MCU (ze werken wel); laden geeft gewone boxes")
                 else:
                     self._mc_warned = False
                     meta[2 * o:2 * o + len(table)] = table
@@ -1050,8 +1021,8 @@ class Editor:
                     self._patch_warned = False
                 elif not self._patch_warned:
                     self._patch_warned = True
-                    self.set_msg(f"patch te groot om compleet in de {self.mcu_name()} te bewaren ({len(pk)} bytes); "
-                                 f"laden uit de {self.mcu_name()} geeft dan een platte graph")
+                    self.set_msg(f"patch te groot om compleet in de MCU te bewaren ({len(pk)} bytes); "
+                                 "laden uit de MCU geeft dan een platte graph")
         return bytes(meta)
 
     def packed_patch(self):
@@ -1090,7 +1061,7 @@ class Editor:
         meta, old, C = self.meta_bytes(), self._meta_sent, proto.META_CHUNK
         if old is not None and len(old) != len(meta):
             old = None
-        # alleen de stukken die veranderd zijn (de meta van de Daisy is 16 kB); weet de editor niet wat er staat, dan alles
+        # alleen de stukken die veranderd zijn (de meta is 16 kB); weet de editor niet wat er staat, dan alles
         frames = [proto.msg_meta_write(o, meta[o:o + C]) for o in range(0, len(meta), C) if old is None or old[o:o + C] != meta[o:o + C]]
         frames.append(proto.msg_save())
         try:
@@ -1101,13 +1072,10 @@ class Editor:
         self.save_inflight = True
 
     def flush_save(self, timeout=None):
-        """Voor het sluiten: een lopende of geplande EEPROM-opslag afmaken. De poort sluiten kan de Nano resetten,
-        en een onderbroken opslag laat geen bruikbare graph achter."""
+        """Voor het sluiten: een lopende of geplande opslag afmaken (wachten op SAVED)."""
         if self.link and self.save_at is not None and not self.dirty:
             self.save_now()
-        if timeout is None:                                    # de EEPROM wordt byte voor byte per tick geschreven
-            timeout = 3.0 + 900.0 / max(1, self.tick_hz)
-        end = time.time() + timeout
+        end = time.time() + (3.0 if timeout is None else timeout)
         while self.link and self.save_inflight and time.time() < end:
             self.poll_events()
             time.sleep(0.02)
@@ -1125,7 +1093,7 @@ class Editor:
     def poll_events(self):
         if self.sync_state == "dump" and time.time() > self.dump_deadline:
             self.sync_state, self.dump = None, None
-            self.set_msg(f"de {self.mcu_name()} antwoordde niet op het ophalen van de graph")
+            self.set_msg("de MCU antwoordde niet op het ophalen van de graph")
         while self.link:
             try:
                 ev = self.link.events.get_nowait()
@@ -1138,22 +1106,19 @@ class Editor:
             elif kind == "pong":
                 if self.pong is not None:
                     continue                                    # een dubbele PONG van een herhaalde ping
-                known = (SPEC["protocol_version"], SPEC["daisy"]["protocol_version"])
-                if ev[1]["version"] not in known:
-                    self.set_msg(f"firmware spreekt protocol {ev[1]['version']}, deze editor {' of '.join(map(str, known))}")
+                if ev[1]["version"] != SPEC["protocol_version"]:
+                    self.set_msg(f"firmware spreekt protocol {ev[1]['version']}, deze editor {SPEC['protocol_version']}: "
+                                 "bouw de firmware opnieuw met deze DaisyVizz-versie")
                     self.ping_tries = PING_TRIES
                 else:
                     self.pong = ev[1]
                     self.device.configure(self.pong)            # limieten en ondersteunde nodes, en nieuwe sessie
                     canvas_mod.MAX_NODES = self.device.out_cells
-                    if self.is_daisy:
-                        self.tick_hz = self.pong["tick_hz"]       # geen tick: de graph draait op de samplerate
-                    dpg.configure_item(self.tick_input, enabled=not self.is_daisy)
-                    self.set_status(f"* {self.mcu_name()} verbonden", OK_GREEN)
-                    nano, mine = self.pong["prog_len"] > 0, len(self.cv.root.nodes) > 0
-                    if nano and mine:
+                    self.set_status("* MCU verbonden", OK_GREEN)
+                    theirs, mine = self.pong["prog_len"] > 0, len(self.cv.root.nodes) > 0
+                    if theirs and mine:
                         self.ask_sync()
-                    elif nano:
+                    elif theirs:
                         self.request_dump()
                     else:
                         self.mark_dirty(0.0)
@@ -1161,7 +1126,7 @@ class Editor:
                 self.on_dump(ev[1], ev[2])
             elif kind == "saved":
                 self.save_inflight = False
-                self.set_msg("graph bewaard in het geheugen van de Daisy" if self.is_daisy else "graph bewaard in de EEPROM van de Nano")
+                self.set_msg("graph bewaard in het geheugen van de MCU")
             elif kind == "learned":
                 self.on_learned(ev[1], ev[2], ev[3])
             elif kind == "error":
@@ -1198,22 +1163,15 @@ class Editor:
         self.note_err = any(w in text.lower() for w in ERROR_WORDS) if error is None else error
 
     def show_stats(self, s):
-        """Statusregel: verbonden, programmagrootte en hoe vol de MCU zit (Nano: tijd per tick t.o.v. de ticklengte)."""
-        parts = [f"* {self.mcu_name()}", f"{s['prog_len']} B"]
+        """Statusregel: verbonden, programmagrootte en hoe vol de MCU zit (duur van de langste process() t.o.v. een blok)."""
+        parts = ["* MCU", f"{s['prog_len']} B"]
         color = OK_GREEN
-        if self.is_daisy:
-            self.blocksize = s.get("blocksize", 0)
-            sr = self.pong["sample_rate"] if self.pong else 48000
-            self.cpu = round(100 * s["max_load_us"] * sr / (self.blocksize * 1e6)) if s["max_load_us"] and self.blocksize else None
-            if self.cpu is not None:
-                parts.append(f"{s['max_load_us']} us/blok")
-                if self.cpu >= LOAD_WARN:
-                    color = ERR_RED
-        else:
-            load = round(s["max_load_us"] * self.tick_hz / 10000)
-            self.cpu = load
-            parts.append(f"belasting {load}%")
-            if load >= LOAD_WARN:
+        self.blocksize = s.get("blocksize", 0)
+        sr = self.pong["sample_rate"] if self.pong else SPEC["sample_rate"]
+        self.cpu = round(100 * s["max_load_us"] * sr / (self.blocksize * 1e6)) if s["max_load_us"] and self.blocksize else None
+        if self.cpu is not None:
+            parts.append(f"{s['max_load_us']} us/blok")
+            if self.cpu >= LOAD_WARN:
                 color = ERR_RED
         if s["overruns"]:
             parts.append(f"{s['overruns']} overruns")
@@ -1316,7 +1274,7 @@ class Editor:
             cell = (cells[slot] if spec["outs"] and slot < len(cells) else cells[0]) if cells else None
             v = self.cellvals.get(cell) if cell is not None else None
             if v is not None and not spec.get("viewer"):
-                lines.append(f"nu: {proto.FMT.from_raw(v):.4g}")
+                lines.append(f"nu: {v:.4g}")
             return lines
         lines = [" ".join([display_name(spec)] + arg_names(spec)), spec["doc"]]
         ins = [i["name"] + (f"={i['default']:g}" if i["arg"] else "") for i in spec["inputs"]]
@@ -1332,7 +1290,7 @@ class Editor:
             lines.append(f"MIDI: {label[3:]}" + (" (via MIDI-learn)" if lr else "")
                          + ("" if spec["name"] not in self.LEARN_NODES else "; L = MIDI-learn"))
         if self.pong and spec["id"] not in self.pong["supported"] and spec["kind"] in ("op", "mc", "delay"):
-            lines.append(f"! niet beschikbaar op de {self.mcu_name()}")
+            lines.append("! niet beschikbaar op de MCU")
         return lines
 
     def update_tip(self):
@@ -1370,7 +1328,7 @@ class Editor:
             if q and q not in hay:
                 continue
             off = bool(self.pong and spec["id"] not in self.pong["supported"] and spec["kind"] in ("op", "mc", "delay"))
-            out.append((head, spec["doc"] + (f"  [niet op de {self.mcu_name()}]" if off else ""), off))
+            out.append((head, spec["doc"] + ("  [niet op de MCU]" if off else ""), off))
         return out
 
     def fill_help_list(self, *_):
@@ -1385,7 +1343,7 @@ class Editor:
         if self.help_open:
             self.fill_help_list()
 
-    # ---- MIDI-learn (Daisy) -------------------------------------------------------------------
+    # ---- MIDI-learn ---------------------------------------------------------------------------
     LEARN_NODES = {"midi.cc": "cc", "midi.ccout": "cc", "midi.pitch": "ch", "midi.vel": "ch", "midi.gate": "ch",
                    "midi.bend": "ch", "midi.noteout": "ch", "midi.nrpn": "nrpn", "midi.nrpnout": "nrpn"}
     LEARN_KINDS = ("controller (CC)", "noot", "pitch bend", "NRPN")   # soort uit LEARNED, leesbaar
@@ -1398,8 +1356,8 @@ class Editor:
         sel = [u for u in self.cv.sel if u in self.cv.graph.nodes]
         if len(sel) != 1 or TYPES[self.cv.graph.nodes[sel[0]]["type"]]["name"] not in self.LEARN_NODES:
             return self.set_msg("MIDI-learn: selecteer eerst een midi-box (midi.cc, midi.pitch, midi.gate, ...) en druk op L")
-        if not self.link or not self.is_daisy:
-            return self.set_msg("MIDI-learn werkt alleen met een verbonden Daisy")
+        if not self.link or self.pong is None:
+            return self.set_msg("MIDI-learn werkt alleen met een verbonden MCU")
         nrpn = self.LEARN_NODES[TYPES[self.cv.graph.nodes[sel[0]]["type"]]["name"]] == "nrpn"
         try:
             self.link.learn(True, nrpn=nrpn)

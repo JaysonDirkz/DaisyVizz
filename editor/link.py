@@ -17,13 +17,13 @@ def list_port_names():
 
 
 def list_port_labels():
-    """[(apparaatnaam, tekst voor de lijst)]; poorten die op een Arduino/USB-seriele chip lijken staan vooraan."""
+    """[(apparaatnaam, tekst voor de lijst)]; USB-poorten (zoals de Daisy) staan vooraan."""
     if not list_ports:
         return []
     out = []
     for p in list_ports.comports():
         desc = (p.description or "").strip()
-        usb = p.vid is not None or "usb" in desc.lower() or "arduino" in desc.lower() or "ch340" in desc.lower()
+        usb = p.vid is not None or "usb" in desc.lower()
         out.append((0 if usb else 1, p.device, f"{p.device} - {desc}" if desc and desc != "n/a" else p.device))
     out.sort(key=lambda t: (t[0], t[1]))
     return [(dev, label) for _, dev, label in out]
@@ -39,7 +39,7 @@ class SerialLink:
             try:
                 ser = serial.Serial(port, baud or proto.SPEC["baud"], timeout=0.05)
             except FileNotFoundError as e:                  # poort bestaat (net) niet meer, of de naam klopt niet
-                raise RuntimeError(f"poort '{port}' niet gevonden ({e}); steek de Nano opnieuw in en klik op Ververs") from e
+                raise RuntimeError(f"poort '{port}' niet gevonden ({e}); steek de MCU opnieuw in en klik op Ververs") from e
             except PermissionError as e:
                 raise RuntimeError(f"poort '{port}' is in gebruik door een ander programma (seriele monitor?) ({e})") from e
         self.ser = ser
@@ -72,9 +72,7 @@ class SerialLink:
             elif cmd == ev["ACTIVITY"]:
                 self.events.put(("activity", proto.decode_activity(payload)))
             elif cmd == ev["PONG"]:
-                pong = proto.decode_pong(payload)
-                proto.set_version(pong["version"])          # vanaf nu hebben CELLS/DUMP het formaat van deze MCU
-                self.events.put(("pong", pong))
+                self.events.put(("pong", proto.decode_pong(payload)))
             elif cmd == ev["LEARNED"]:
                 self.events.put(("learned",) + proto.decode_learned(payload))
             elif cmd == ev["SAVED"]:

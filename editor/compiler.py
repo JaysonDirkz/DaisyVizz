@@ -1,6 +1,6 @@
 """Graph-model, analyse (volgorde + feedback) en compilatie naar het MCU-programma. Geen GUI-afhankelijkheden.
 
-Geheugenmodel van de MCU: een rij int32-cellen (Q16.16). Elke box heeft een eigen cel (0..out_cells-1); toestand en gedeelde constanten krijgen de hoogste vrije cellen.
+Geheugenmodel van de MCU: een rij float32-cellen. Elke box heeft een eigen cel (0..out_cells-1); toestand en gedeelde constanten krijgen de hoogste vrije cellen.
 Een ingang is een celadres: een draad wijst naar de uitgangscel van de bron, een losse ingang naar een gedeelde
 constante-cel (waarde uit het argument of de standaardwaarde). Toestand van nodes (slide, counter, ...) zit in
 cellen aan de bovenkant van de ruimte (eerst out_cells..cells-1, daarna ook ongebruikte boxcellen). Een `Device` houdt bij welke cellen waarvoor in gebruik zijn, zodat een
@@ -23,9 +23,6 @@ for _n in SPEC["nodes"]:
         LOOKUP[_name.lower()] = _n
 LIM = SPEC["limits"]
 IO = SPEC["io"]
-ONE = 1 << SPEC["fixed_shift"]
-CELL_ONE = 1 << SPEC["cell_frac_bits"]
-INT_MIN, INT_MAX = -(1 << 15), (1 << 15) - 1      # int16-cel
 
 
 class GraphError(Exception):
@@ -39,12 +36,12 @@ def lookup(name: str):
 
 
 def to_raw(value):
-    """Gebruikerswaarde (bijv. 0.5) -> celwaarde van de verbonden MCU (Nano: verzadigende int16 Q8.8; Daisy: float32)."""
-    return proto.FMT.to_raw(value)
+    """Gebruikerswaarde (bijv. 0.5) -> celwaarde van de MCU (float32)."""
+    return proto.to_raw(value)
 
 
 def from_raw(raw) -> float:
-    return proto.FMT.from_raw(raw)
+    return float(raw)
 
 
 def const_value(node, spec) -> float:
@@ -68,8 +65,8 @@ def holds_value(spec) -> bool:
     return spec["kind"] == "const" or spec.get("widget") == "slider"
 
 
-POOL = proto.SPEC["daisy"]["limits"]["pool_floats"]
-NBUF = proto.SPEC["daisy"]["limits"]["buffers"]
+POOL = LIM["pool_floats"]
+NBUF = LIM["buffers"]
 MAXCH = 16                                          # maximaal aantal kanalen van een multikanaals draad
 
 
@@ -222,7 +219,7 @@ def default_args(spec) -> list:
 @dataclass
 class Analysis:
     order: list                              # uid's van instructies in uitvoervolgorde (z-nodes laatst)
-    broken: set = field(default_factory=set)  # links (src, dst, slot) die automatisch een tick vertraging kregen
+    broken: set = field(default_factory=set)  # links (src, dst, slot) die automatisch een sample vertraging kregen
 
 
 def _tarjan(nodes, edges):
@@ -263,7 +260,7 @@ class Graph:
     def __init__(self):
         self.nodes = {}     # uid -> {"type": int, "args": [float, ...], "pos": (x, y)}
         self.links = []     # (src_uid, dst_uid, slot), in volgorde van aanmaken
-        self.fixed_delays = set()   # draden die vast een tick vertraging hebben (bij het laden uit een Nano)
+        self.fixed_delays = set()   # draden die vast een sample vertraging hebben (bij het laden uit de MCU)
         self.outlets = {}   # draad -> uitgangsnummer van de bron, alleen als dat niet 0 is (mc.split heeft er meer dan een)
         self._next_uid = 1
 
@@ -329,8 +326,8 @@ class Graph:
     # ---- analyse ----------------------------------------------------------
     def analyze(self) -> Analysis:
         """Uitvoervolgorde en feedback. Alleen draden tussen gewone nodes bepalen de volgorde; een draad uit een
-        z-node leest per definitie de vorige tick. Lussen tussen gewone nodes worden automatisch doorbroken
-        op de laatst gemaakte draad van de lus (die draad leest dan ook de vorige tick)."""
+        z-node leest per definitie de vorige sample. Lussen tussen gewone nodes worden automatisch doorbroken
+        op de laatst gemaakte draad van de lus (die draad leest dan ook de vorige sample)."""
         ops = [u for u, n in self.nodes.items() if TYPES[n["type"]]["kind"] in ("op", "mc")]
         zs = [u for u, n in self.nodes.items() if TYPES[n["type"]]["kind"] == "delay"]
         opset = set(ops)
@@ -347,7 +344,7 @@ class Graph:
                 broken.add(max(cand)[1])
         active = [l for _, l in indexed if l not in broken]
         order = self._kahn(ops, active)
-        # Een draad leest de vorige tick precies als zijn bron later in de volgorde staat dan de lezer (of dezelfde node is).
+        # Een draad leest de vorige sample precies als zijn bron later in de volgorde staat dan de lezer (of dezelfde node is).
         pos = {u: k for k, u in enumerate(order)}
         broken = {l for _, l in indexed if pos[l[0]] >= pos[l[1]]}
         # z-nodes: een z die uit een andere z leest moet eerst, anders ziet hij al de nieuwe waarde
@@ -577,7 +574,6 @@ class Device:
 
     def configure(self, pong: dict):
         """Pas limieten en ondersteunde nodetypes aan op wat de MCU in PONG meldt."""
-        proto.set_version(pong["version"])
         self.out_cells, self.cells, self.prog_bytes = pong["out_cells"], pong["cells"], pong["prog_bytes"]
         self.meta_bytes = pong.get("meta_bytes", LIM["meta_bytes"])
         self.supported = set(pong["supported"])
@@ -1223,9 +1219,9 @@ class Device:
         return out
 
 
-# ---- de complete patch in de meta-ruimte (Daisy) ------------------------------------------------------------
+# ---- de complete patch in de meta-ruimte ------------------------------------------------------------
 # Meta: [posities 2 x out_cells][mc-tabel ... tot PATCH_OFF][NGP1][lengte u32][zlib(JSON)]. Alleen als de meta-ruimte groot
-# genoeg is (Daisy: 16 kB; de Nano heeft maar 255 bytes en krijgt alleen posities en de mc-tabel).
+# genoeg is (16 kB); anders alleen posities en de mc-tabel.
 PATCH_MAGIC = b"NGP1"
 PATCH_OFF = 1024
 
@@ -1272,7 +1268,7 @@ def unpack_patch(meta):
 
 
 def build_mc_table(g: Graph, c: Compiled, cap: int):
-    """Bytes voor de mc-tabel in de meta-ruimte van de MCU (zodat multikanaals boxes bij laden uit de Nano terugkomen),
+    """Bytes voor de mc-tabel in de meta-ruimte van de MCU (zodat multikanaals boxes bij laden uit de MCU terugkomen, ook als de complete patch er niet in past),
     b"" als er geen mc-boxen zijn, of None als het niet in `cap` bytes past."""
     spec_of = {u: TYPES[n["type"]] for u, n in g.nodes.items()}
     virtual = sorted(u for u, sp in spec_of.items() if sp["kind"] == "virtual")

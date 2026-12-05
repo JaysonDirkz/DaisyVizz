@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sim7 import Harness7, ref_op7, ref_bufidx, f32, SR                         # noqa: E402
 import protocol as proto                                            # noqa: E402
-from compiler import Graph, GraphError, Device, TYPES, build_mc_table  # noqa: E402
+from compiler import Graph, GraphError, Device, LOOKUP, TYPES, build_mc_table  # noqa: E402
 
 PASS = FAIL = 0
 
@@ -50,16 +50,16 @@ def close(a, b, tol=1e-4):
 def test_protocol():
     h = Harness7()
     dev, p = connect(h)
-    L = proto.SPEC["daisy"]["limits"]
-    ok("PONG: versie 7", p["version"] == 7, str(p["version"]))
+    L = proto.SPEC["limits"]
+    ok("PONG: versie", p["version"] == proto.SPEC["protocol_version"], str(p["version"]))
     ok("PONG: limieten", (p["cells"], p["out_cells"], p["prog_bytes"], p["meta_bytes"]) == (L["cells"], L["out_cells"], L["prog_bytes"], L["meta_bytes"]), str(p))
     ok("PONG: samplerate", p["sample_rate"] == 48000 and p["flags"] & 1, str(p))
     names = {TYPES[i]["name"] for i in p["supported"]}
-    ok("PONG: din/dout/ain/aout niet ondersteund", not names & {"din", "dout", "ain", "aout", "mc.din", "mc.ain", "mc.dout", "mc.aout"}, str(names & {"din", "ain"}))
+    ok("PONG: alleen-editor-nodes niet ondersteund", not names & {"patcher", "inlet", "outlet"}, str(names & {"patcher", "inlet", "outlet"}))
     ok("PONG: adc/dac/midi ondersteund", {"adc", "dac", "mc.adc", "mc.dac", "midi.cc", "midi.noteout", "mtof", "+", "const", "mc.combine"} <= names)
     ok("Device: limieten uit PONG", (dev.cells, dev.out_cells, dev.prog_bytes, dev.meta_bytes) == (L["cells"], L["out_cells"], L["prog_bytes"], L["meta_bytes"]))
     # celwaarden zijn float32
-    ok("to_raw is float32", proto.FMT.to_raw(0.1) == f32(0.1) and proto.FMT.to_raw(1234.5678) == f32(1234.5678))
+    ok("to_raw is float32", proto.to_raw(0.1) == f32(0.1) and proto.to_raw(1234.5678) == f32(1234.5678))
     h.send(proto.msg_mem_write(5, [0.25, -3.5, 1e6]))
     ok("MEM_WRITE float", h.cells[5:8] == [0.25, -3.5, 1e6], str(h.cells[5:8]))
     h.events.clear()
@@ -91,7 +91,7 @@ def rand_val(r):
 def test_nodes():
     h = Harness7()
     for spec in proto.SPEC["nodes"]:
-        if spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "daisy" not in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "ticks") or spec["strs"]:
+        if spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "pc" in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "ticks") or spec["strs"]:
             continue
         cname, nin = spec["cname"], len(spec["inputs"])
         for seed in range(3):
@@ -510,14 +510,15 @@ def test_audio():
     h.send_all(dev.frames(c))
     out = h.run(1)
     ok("mc.adc -> mc.dac kanaal voor kanaal", (out[5][0], out[6][0], out[7][0]) == (1.0, 2.0, 3.0), str((out[5], out[6], out[7])))
-    # fouten: din op de Daisy
-    g = Graph(); g.add_node("din", [0])
+    # fouten: een node die de firmware niet meldt in PONG
+    g = Graph(); g.add_node("mtof", [60])
     try:
         dev, _ = connect(h)
+        dev.supported.discard(LOOKUP["mtof"]["id"])
         dev.compile(g)
-        ok("din wordt geweigerd", False)
+        ok("niet ondersteunde node wordt geweigerd", False)
     except GraphError as e:
-        ok("din wordt geweigerd", "kent 'din' niet" in str(e), str(e))
+        ok("niet ondersteunde node wordt geweigerd", "kent 'mtof' niet" in str(e), str(e))
     h.close()
 
 
@@ -771,7 +772,7 @@ def get_dump(h):
         if any(proto.decode_dump(pl)[0] == proto.DUMP_END for c, pl in h.events if c == proto.EVT["DUMP"]):
             break
     # de dump stuurt de meta alleen tot de laatste gebruikte byte: de rest is 0
-    d = {"plen": 0, "watch": 0, "prog": bytearray(proto.FMT.off and 2048), "cells": [0.0] * 250, "meta": bytearray(proto.SPEC["daisy"]["limits"]["meta_bytes"])}
+    d = {"plen": 0, "watch": 0, "prog": bytearray(2048), "cells": [0.0] * 250, "meta": bytearray(proto.SPEC["limits"]["meta_bytes"])}
     for c, pl in h.events:
         if c != proto.EVT["DUMP"]:
             continue
@@ -869,7 +870,7 @@ def test_cells_report():
     first, vals = proto.decode_cells(ev[0])
     ok("CELLS-inhoud float", len(vals) >= 1 and first == 0, str((first, vals)))
     h.cmd("POLL 100000")
-    ok("STATS komt voorbij", len(h.of("STATS")) >= 1 and proto.decode_stats(h.of("STATS")[-1])["version"] == 7)
+    ok("STATS komt voorbij", len(h.of("STATS")) >= 1 and proto.decode_stats(h.of("STATS")[-1])["version"] == proto.SPEC["protocol_version"])
     # volle verzendbuffer: niets kwijt, daarna weer verder
     h.events.clear()
     h.cmd("SER 0"); h.send(proto.msg_dump()); h.cmd("POLL 200000"); h.cmd("POLL 200010")

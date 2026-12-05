@@ -1,13 +1,12 @@
-"""Framing en berichten tussen PC en MCU (protocol versie 6 = Arduino Nano, 7 = Daisy Seed).
+"""Framing en berichten tussen PC en MCU (protocol versie 8).
 
 Frame op de draad:  COBS( cmd | payload | crc8 ) + 0x00
 CRC-8: polynoom 0x07, startwaarde 0, over cmd+payload. Alle getallen little-endian.
-v6: celwaarden zijn int16 in vaste komma (Q8.8), offsets/lengtes een byte. v7: celwaarden zijn float32, offsets/lengtes u16
-(zie `Fmt`); de PC kiest het formaat met set_version() zodra PONG binnenkomt. Daisy kent ook LEARN (MIDI-learn) en LEARNED.
+Celwaarden zijn float32, programma-/meta-offsets en -lengtes u16.
 
-PC -> MCU:  PING, RESET, SETTINGS(tick_hz, cells_div), MEM_WRITE(addr, n, n x int16), PROG_WRITE(offset, bytes), PROG_COMMIT(len, watch_n),
-            SAVE (naar EEPROM), META_WRITE(offset, bytes) (ondoorzichtige PC-gegevens, o.a. posities), DUMP
-MCU -> PC:  PONG, ERROR(code, detail), STATS, CELLS(first, n, n x int16), COMMITTED(len), SAVED, DUMP(kind, ...)
+PC -> MCU:  PING, RESET, SETTINGS(report_hz, cells_div), MEM_WRITE(addr, n, n x float32), PROG_WRITE(offset, bytes), PROG_COMMIT(len, watch_n),
+            SAVE, META_WRITE(offset, bytes) (ondoorzichtige PC-gegevens: posities, de complete patch), DUMP, LEARN(aan)
+MCU -> PC:  PONG, ERROR(code, detail), STATS, CELLS(first, n, n x float32), COMMITTED(len), SAVED, DUMP(kind, ...), LEARNED, ACTIVITY
 """
 import json
 import struct
@@ -24,8 +23,8 @@ def load_spec(path=SPEC_PATH):
     spec = json.loads(Path(path).read_text(encoding="utf-8"))
     for n in spec["nodes"]:
         n.setdefault("aliases", [])
-        n.setdefault("targets", ["nano", "daisy"])   # op welke MCU-firmware de node bestaat
-        n.setdefault("kind", "op")          # "op", "const" (geen instructie, waarde in een cel), "delay" (instructie aan het eind van de tick)
+        n.setdefault("targets", ["mcu"])    # ["pc"] = bestaat alleen in de editor (patcher, inlet, outlet)
+        n.setdefault("kind", "op")          # "op", "const" (geen instructie, waarde in een cel), "delay" (instructie aan het eind van de sample)
         n.setdefault("args", [n["arg"]] if "arg" in n else [])   # argumenten van een const-achtige box
         n.setdefault("imm", None)
         n.setdefault("state", 0)
@@ -127,70 +126,40 @@ class FrameParser:
         return frames
 
 
-# ---- waardeformaat per doel -------------------------------------------------------
-class Fmt:
-    """Hoe celwaarden en lengtes over de draad gaan. v6 (Nano): int16 Q8.8, bytes als offset. v7 (Daisy): float32, u16 offsets."""
-
-    def __init__(self, version):
-        self.version = version
-        self.float = version >= 7
-        self.off = 2 if self.float else 1                  # bytes per programma-/meta-offset en -lengte
-        self.csize = 4 if self.float else 2                # bytes per celwaarde
-        self.cfmt = "f" if self.float else "h"
-        self.frac = SPEC["cell_frac_bits"]
-        if self.float:
-            self.mem_write_max, self.cells_chunk, self.prog_chunk, self.meta_chunk = 16, 16, 64, 64
-        else:
-            self.mem_write_max, self.cells_chunk, self.prog_chunk, self.meta_chunk = 24, 16, 48, 32
-
-    def to_raw(self, value):
-        """Gebruikerswaarde -> celwaarde (v6: verzadigende int16 met frac bits; v7: float32)."""
-        if self.float:
-            return struct.unpack("<f", struct.pack("<f", max(-3.4e38, min(3.4e38, float(value)))))[0]
-        return max(-(1 << 15), min((1 << 15) - 1, int(round(float(value) * (1 << self.frac)))))
-
-    def from_raw(self, raw):
-        return float(raw) if self.float else raw / (1 << self.frac)
-
-    def off_bytes(self, v):
-        return int(v).to_bytes(self.off, "little")
-
-    def off_at(self, b, i=0):
-        return int.from_bytes(bytes(b[i:i + self.off]), "little")
+# ---- waardeformaat ----------------------------------------------------------------
+MEM_WRITE_MAX = 16    # cellen per MEM_WRITE-frame
+PROG_CHUNK = 64       # bytes per PROG_WRITE-frame
+CELLS_CHUNK = 16      # cellen per CELLS-bericht
+META_CHUNK = 64       # bytes per META_WRITE-frame
 
 
-FMT6, FMT7 = Fmt(6), Fmt(7)
-FMT = FMT6                                                 # het formaat van de verbonden MCU (de PC praat met een tegelijk)
+def to_raw(value):
+    """Gebruikerswaarde -> celwaarde: afgerond op float32 (wat de MCU er ook van maakt)."""
+    return struct.unpack("<f", struct.pack("<f", max(-3.4e38, min(3.4e38, float(value)))))[0]
 
 
-def set_version(version):
-    """Kies het protocol van de verbonden MCU (uit PONG); v6 = Nano, v7 = Daisy."""
-    global FMT, MEM_WRITE_MAX, PROG_CHUNK, CELLS_CHUNK, META_CHUNK
-    FMT = FMT7 if version >= 7 else FMT6
-    MEM_WRITE_MAX, PROG_CHUNK, CELLS_CHUNK, META_CHUNK = FMT.mem_write_max, FMT.prog_chunk, FMT.cells_chunk, FMT.meta_chunk
-    return FMT
+def u16(v):
+    return int(v).to_bytes(2, "little")
 
 
-MEM_WRITE_MAX = FMT.mem_write_max   # cellen per MEM_WRITE-frame
-PROG_CHUNK = FMT.prog_chunk         # bytes per PROG_WRITE-frame
-CELLS_CHUNK = FMT.cells_chunk       # cellen per CELLS-bericht
-META_CHUNK = FMT.meta_chunk
+def u16_at(b, i=0):
+    return int.from_bytes(bytes(b[i:i + 2]), "little")
 
 
 # ---- PC -> MCU ----------------------------------------------------------------
 def msg_mem_write(addr: int, values) -> bytes:
     values = list(values)
     assert 1 <= len(values) <= MEM_WRITE_MAX
-    return encode_frame(CMD["MEM_WRITE"], struct.pack(f"<BB{len(values)}{FMT.cfmt}", addr, len(values), *values))
+    return encode_frame(CMD["MEM_WRITE"], struct.pack(f"<BB{len(values)}f", addr, len(values), *values))
 
 
 def msg_prog_write(offset: int, data: bytes) -> bytes:
     assert 1 <= len(data) <= PROG_CHUNK
-    return encode_frame(CMD["PROG_WRITE"], FMT.off_bytes(offset) + bytes(data))
+    return encode_frame(CMD["PROG_WRITE"], u16(offset) + bytes(data))
 
 
 def msg_prog_commit(length: int, watch_n: int) -> bytes:
-    return encode_frame(CMD["PROG_COMMIT"], FMT.off_bytes(length) + bytes([watch_n]))
+    return encode_frame(CMD["PROG_COMMIT"], u16(length) + bytes([watch_n]))
 
 
 def msg_save() -> bytes:
@@ -199,22 +168,18 @@ def msg_save() -> bytes:
 
 def msg_meta_write(offset: int, data: bytes) -> bytes:
     assert 1 <= len(data) <= META_CHUNK
-    return encode_frame(CMD["META_WRITE"], FMT.off_bytes(offset) + bytes(data))
+    return encode_frame(CMD["META_WRITE"], u16(offset) + bytes(data))
 
 
 def msg_learn(on: bool, nrpn: bool = False) -> bytes:
-    """Zet MIDI-learn aan: het eerstvolgende MIDI-bericht komt terug als LEARNED (alleen Daisy).
+    """Zet MIDI-learn aan: het eerstvolgende MIDI-bericht komt terug als LEARNED.
     nrpn: wacht alleen op een NRPN (CC 99/98 met daarna CC 6 of 38); losse CC's, noten en bends tellen dan niet."""
     return encode_frame(CMD["LEARN"], bytes([(2 if nrpn else 1) if on else 0]))
 
 
-def ph_mul(tick_hz: int) -> int:
-    """Fase-increment per tick voor 1 Hz: 2^32 / tick_hz, afgerond (de firmware rekent hetzelfde uit)."""
-    return (2 ** 32 + tick_hz // 2) // tick_hz
-
-
-def msg_settings(tick_hz: int, cells_div: int) -> bytes:
-    return encode_frame(CMD["SETTINGS"], struct.pack("<HH", tick_hz, cells_div))
+def msg_settings(cells_div: int) -> bytes:
+    """cells_div: milliseconden tussen twee CELLS-berichten. Het eerste veld (report_hz) negeert de MCU."""
+    return encode_frame(CMD["SETTINGS"], struct.pack("<HH", SPEC["report_hz"], cells_div))
 
 
 def msg_dump() -> bytes:
@@ -230,10 +195,9 @@ def msg_ping() -> bytes:
 
 
 # ---- MCU -> PC ----------------------------------------------------------------
-def decode_cells(payload: bytes, fmt=None):
-    fmt = fmt or FMT
+def decode_cells(payload: bytes):
     first, n = payload[0], payload[1]
-    return first, list(struct.unpack_from(f"<{n}{fmt.cfmt}", payload, 2))
+    return first, list(struct.unpack_from(f"<{n}f", payload, 2))
 
 
 def decode_error(payload: bytes):
@@ -242,17 +206,14 @@ def decode_error(payload: bytes):
 
 def decode_stats(payload: bytes):
     blocksize = 0
-    if payload[0] >= 7:
-        ver, overruns, max_load_us, prog_len = struct.unpack("<BHHH", payload[:7])
-        if len(payload) >= 9:
-            blocksize = struct.unpack("<H", payload[7:9])[0]
-    else:
-        ver, overruns, max_load_us, prog_len = struct.unpack("<BHHB", payload[:6])
+    ver, overruns, max_load_us, prog_len = struct.unpack("<BHHH", payload[:7])
+    if len(payload) >= 9:
+        blocksize = struct.unpack("<H", payload[7:9])[0]
     return {"version": ver, "overruns": overruns, "max_load_us": max_load_us, "prog_len": prog_len, "blocksize": blocksize}
 
 
 def decode_activity(payload: bytes):
-    """ACTIVITY (Daisy): piek (0..255) van 10 ingangen en 10 uitgangen, het aantal MIDI-berichten in/uit sinds het vorige bericht,
+    """ACTIVITY: piek (0..255) van 10 ingangen en 10 uitgangen, het aantal MIDI-berichten in/uit sinds het vorige bericht,
     en (nieuwere firmware) het laatst ontvangen MIDI-bericht (status, d1, d2) met een volgnummer dat bij elk bericht ophoogt."""
     if len(payload) < 22:
         raise ValueError("ACTIVITY te kort")
@@ -263,23 +224,18 @@ def decode_activity(payload: bytes):
 
 
 def decode_pong(payload: bytes):
+    """ver, cells, out_cells, ntypes | prog_bytes u16, meta_bytes u16 | bitmap | prog_len u16, report_hz u16, cells_div u16, sample_rate u32, flags.
+    Alleen de versie is zeker: een andere versie geeft alleen {"version": ...} (de editor meldt dat)."""
     ver = payload[0]
-    if ver >= 7:
-        # ver, cells, out_cells, ntypes | prog_bytes u16, meta_bytes u16 | bitmap | prog_len u16, report_hz u16, cells_div u16, sample_rate u32, flags
-        cells, out_cells, ntypes, prog_bytes, meta_bytes = struct.unpack_from("<BBBHH", payload, 1)
-        nb = (ntypes + 7) // 8
-        caps = {i for i in range(ntypes) if payload[8 + i // 8] >> (i % 8) & 1}
-        prog_len, hz, div, sr, flags = struct.unpack_from("<HHHIB", payload, 8 + nb)
-        return {"version": ver, "cells": cells, "out_cells": out_cells, "prog_bytes": prog_bytes, "meta_bytes": meta_bytes,
-                "ntypes": ntypes, "supported": caps, "prog_len": prog_len, "tick_hz": hz, "cells_div": div,
-                "sample_rate": sr, "flags": flags}
-    ver, cells, out_cells, prog_bytes, ntypes = payload[:5]
+    if ver != SPEC["protocol_version"]:
+        return {"version": ver}
+    cells, out_cells, ntypes, prog_bytes, meta_bytes = struct.unpack_from("<BBBHH", payload, 1)
     nb = (ntypes + 7) // 8
-    caps = {i for i in range(ntypes) if payload[5 + i // 8] >> (i % 8) & 1}
-    return {"version": ver, "cells": cells, "out_cells": out_cells, "prog_bytes": prog_bytes, "meta_bytes": SPEC["limits"]["meta_bytes"],
-            "ntypes": ntypes, "supported": caps, "prog_len": payload[5 + nb],
-            "tick_hz": struct.unpack_from("<H", payload, 6 + nb)[0],
-            "cells_div": struct.unpack_from("<H", payload, 8 + nb)[0]}
+    caps = {i for i in range(ntypes) if payload[8 + i // 8] >> (i % 8) & 1}
+    prog_len, hz, div, sr, flags = struct.unpack_from("<HHHIB", payload, 8 + nb)
+    return {"version": ver, "cells": cells, "out_cells": out_cells, "prog_bytes": prog_bytes, "meta_bytes": meta_bytes,
+            "ntypes": ntypes, "supported": caps, "prog_len": prog_len, "report_hz": hz, "cells_div": div,
+            "sample_rate": sr, "flags": flags}
 
 
 def decode_learned(payload: bytes):
@@ -290,23 +246,21 @@ def decode_learned(payload: bytes):
     return payload[0], payload[1], payload[2]
 
 
-def decode_committed(payload: bytes, fmt=None):
-    fmt = fmt or FMT
-    return fmt.off_at(payload) if payload else 0
+def decode_committed(payload: bytes):
+    return u16_at(payload) if payload else 0
 
 
 DUMP_HEAD, DUMP_PROG, DUMP_CELLS, DUMP_META, DUMP_END = range(5)
 
 
-def decode_dump(payload: bytes, fmt=None):
+def decode_dump(payload: bytes):
     """-> (soort, gegevens). HEAD: (plen, watch); PROG/META: (offset, bytes); CELLS: (eerste, [waarden]); END: None."""
-    fmt = fmt or FMT
-    kind, o = payload[0], fmt.off
+    kind = payload[0]
     if kind == DUMP_HEAD:
-        return kind, (fmt.off_at(payload, 1), payload[1 + o])
+        return kind, (u16_at(payload, 1), payload[3])
     if kind in (DUMP_PROG, DUMP_META):
-        return kind, (fmt.off_at(payload, 1), bytes(payload[1 + o:]))
+        return kind, (u16_at(payload, 1), bytes(payload[3:]))
     if kind == DUMP_CELLS:
         n = payload[2]
-        return kind, (payload[1], list(struct.unpack_from(f"<{n}{fmt.cfmt}", payload, 3)))
+        return kind, (payload[1], list(struct.unpack_from(f"<{n}f", payload, 3)))
     return kind, None

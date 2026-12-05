@@ -27,7 +27,6 @@ class Harness7:
         self.parser = proto.FrameParser()
         self.events, self.out, self.midi_out = [], [[] for _ in range(10)], []
         self.cells, self.plen, self.booted, self.flash, self.learning = [0.0] * 250, 0, None, 0, None
-        proto.set_version(7)
 
     def cmd(self, line):
         self.p.stdin.write(line + "\nV\n")
@@ -83,7 +82,6 @@ class Harness7:
     def close(self):
         self.p.stdin.close()
         self.p.wait(timeout=5)
-        proto.set_version(6)
 
 
 def _fl(x):

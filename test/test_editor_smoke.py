@@ -107,7 +107,9 @@ class FakeLink:
 
 
 _L = proto.SPEC["limits"]
-PONG = {"version": proto.SPEC["protocol_version"], "prog_len": 0, "cells": _L["cells"], "out_cells": _L["out_cells"], "prog_bytes": _L["prog_bytes"], "ntypes": len(proto.SPEC["nodes"]), "supported": set(range(len(proto.SPEC["nodes"]))), "tick_hz": 1000}
+PONG = {"version": proto.SPEC["protocol_version"], "prog_len": 0, "cells": _L["cells"], "out_cells": _L["out_cells"], "prog_bytes": _L["prog_bytes"],
+        "meta_bytes": _L["meta_bytes"], "ntypes": len(proto.SPEC["nodes"]), "supported": set(range(len(proto.SPEC["nodes"]))),
+        "report_hz": proto.SPEC["report_hz"], "cells_div": 50, "sample_rate": proto.SPEC["sample_rate"], "flags": 1}
 
 
 def decode(batch):
@@ -127,7 +129,8 @@ def program_of(batch):
     prog = bytearray()
     for c, pl in fr:
         if c == proto.CMD["PROG_WRITE"]:
-            prog[pl[0]:pl[0] + len(pl) - 1] = pl[1:]
+            off = proto.u16_at(pl)
+            prog[off:off + len(pl) - 2] = pl[2:]
     return bytes(prog)
 
 
@@ -232,7 +235,7 @@ first = decode(ed.link.batches[0])
 check("eerste bericht van een sessie is RESET", first[0][0] == proto.CMD["RESET"], first[:1])
 want = bytes([[n["id"] for n in proto.SPEC["nodes"] if n["cname"] == "MUL"][0], 1, PONG["cells"] - 1, 0])   # MUL, uitgang 1, ingang 0 = constante 0 (hoogste vrije cel), ingang 1 = cel van de const-box
 check("programma met de juiste bytes gestuurd", program_of(ed.link.batches[0]) == want, program_of(ed.link.batches[0]))
-mw = [proto.struct.unpack_from("<BB", pl) + proto.struct.unpack_from("<h", pl, 2) for c, pl in first if c == proto.CMD["MEM_WRITE"]]
+mw = [proto.struct.unpack_from("<BB", pl) + proto.struct.unpack_from("<f", pl, 2) for c, pl in first if c == proto.CMD["MEM_WRITE"]]
 check("const-waarde 0.8 staat in de MEM_WRITE's", any(x[0] == 0 and x[2] == to_raw(0.8) for x in mw), mw)
 n_batches = len(ed.link.batches)
 
@@ -245,7 +248,7 @@ frame(3)
 check("er komt een nieuwe batch", len(ed.link.batches) == n_batches + 1)
 fr = decode(ed.link.batches[-1])
 check("die batch bevat alleen MEM_WRITE (geen programmawissel)", [c for c, _ in fr] == [proto.CMD["MEM_WRITE"]], fr)
-check("met de nieuwe waarde", proto.struct.unpack_from("<h", fr[0][1], 2)[0] == to_raw(0.9))
+check("met de nieuwe waarde", proto.struct.unpack_from("<f", fr[0][1], 2)[0] == to_raw(0.9))
 n_batches = len(ed.link.batches)
 
 # 5. Escape, ongeldige tekst, klik in/buiten het tekstveld
@@ -296,11 +299,11 @@ check("rode markering verdwijnt", not any(d[0] == "draw_rectangle" and d[2].get(
 check("na een MCU-fout wordt alles opnieuw gestuurd, beginnend met RESET",
       len(ed.link.batches) > n_b and decode(ed.link.batches[n_b])[0][0] == proto.CMD["RESET"])
 n_b = len(ed.link.batches)
-ed.link.events.put(("stats", {"version": 3, "overruns": 0, "max_load_us": 80, "prog_len": 0}))
+ed.link.events.put(("stats", {"version": 8, "overruns": 0, "max_load_us": 80, "prog_len": 0, "blocksize": 48}))
 CLOCK[0] += 5
 frame(10)
 check("STATS met een ander programma dan verwacht: resync", len(ed.link.batches) > n_b)
-check("STATS verschijnt in de statusregel (belasting in %)", "belasting 8%" in str(fake.values.get(ed.status, "")), fake.values.get(ed.status))
+check("STATS verschijnt in de statusregel (us per blok, cpu 8%)", "80 us/blok" in str(fake.values.get(ed.status, "")) and ed.cpu == 8, (fake.values.get(ed.status), ed.cpu))
 
 # 8. selecteren en Delete
 x, y, w, h = cv.rect(m)
@@ -456,7 +459,7 @@ key(KEY_ESC)
 
 # 13. N met een geselecteerde draad plaatst de nieuwe box erin; Shift+loslaten plaatst een versleepte box in een draad
 ctrl_n(100, 400); type_enter("const 1")
-ctrl_n(100, 560); type_enter("dout 0")
+ctrl_n(100, 560); type_enter("dac 0")
 c1, c2 = max(cv.graph.nodes) - 1, max(cv.graph.nodes)
 cv.graph.connect(c1, c2, 0)
 mid = [(a + b) / 2 for a, b in zip(cv.outlet_anchor(c1), cv.inlet_anchor(c2, 0))]
@@ -495,15 +498,15 @@ ed.choose_upload(); frame(10)
 check("upload: begint met RESET", ed.link.batches and decode(ed.link.batches[0])[0][0] == proto.CMD["RESET"])
 check("popup weer dicht", fake.config["sync_modal"].get("show") is False and ed.sync_state is None)
 
-# 15. graph uit de Nano laden
+# 15. graph uit de MCU laden
 import random as _r
 sys.path.insert(0, str(ROOT / "test"))
 from compiler import Graph as _G, Device as _D
 src = _G()
-a = src.add_node("ain", [1]); b = src.add_node("*", [0.5]); z = src.add_node("z"); k = src.add_node("const", [2])
+a = src.add_node("adc", [1]); b = src.add_node("*", [0.5]); z = src.add_node("z"); k = src.add_node("const", [2])
 src.connect(a, b, 0); src.connect(b, z, 0); src.connect(z, b, 1)
 srcdev = _D(); sc = srcdev.compile(src)
-cells = [0] * 96
+cells = [0.0] * PONG["cells"]
 for addr, raw in sc.writes:
     cells[addr] = raw
 meta = bytearray(64)
@@ -520,13 +523,13 @@ check("tijdens het ophalen wordt niets anders gestuurd", ed.sync_state == "dump"
 q = ed.link.events
 q.put(("dump", proto.DUMP_HEAD, (len(sc.program), sc.watch_n)))
 q.put(("dump", proto.DUMP_PROG, (0, sc.program)))
-for first in range(0, 96, 8):
+for first in range(0, len(cells), 8):
     q.put(("dump", proto.DUMP_CELLS, (first, cells[first:first + 8])))
 q.put(("dump", proto.DUMP_META, (0, bytes(meta[:32])))); q.put(("dump", proto.DUMP_META, (32, bytes(meta[32:]))))
 q.put(("dump", proto.DUMP_END, None))
 n_b = len(ed.link.batches)
 frame(3)
-check("graph uit de Nano staat in de editor", ed.sync_state is None and len(cv.graph.nodes) == 3, (ed.sync_state, len(cv.graph.nodes)))   # de ongebruikte const staat niet in het programma
+check("graph uit de MCU staat in de editor", ed.sync_state is None and len(cv.graph.nodes) == 3, (ed.sync_state, len(cv.graph.nodes)))   # de ongebruikte const staat niet in het programma
 check("oude patch is vervangen", all(cv.text_of(u) != "const 9" for u in cv.graph.nodes), [cv.text_of(u) for u in cv.graph.nodes])
 check("posities uit de meta teruggekomen", sorted(n["pos"] for n in cv.graph.nodes.values())[0][0] >= 16.0 * 10)
 frame(10)
@@ -538,7 +541,7 @@ frame(10)
 fr = decode(ed.link.batches[-1])
 check("bewerken na laden: geen RESET", all(c != proto.CMD["RESET"] for c, _ in decode(ed.link.batches[-1])) and len(ed.link.batches) > n_b)
 
-# 16. automatisch opslaan in de EEPROM (pas na 10 s rust)
+# 16. automatisch opslaan in de MCU (pas na 10 s rust)
 n_b = len(ed.link.batches)
 CLOCK[0] += 5
 frame(3)
@@ -551,7 +554,7 @@ check("na rust: alleen de gewijzigde META_WRITE-stukken en SAVE", 1 <= _cmds.cou
       and set(_cmds[:-1]) == {proto.CMD["META_WRITE"]} and _cmds[-1] == proto.CMD["SAVE"], _cmds)
 check("save loopt", ed.save_inflight)
 ed.link.events.put(("saved",)); frame(2)
-check("SAVED wordt gemeld", not ed.save_inflight and "EEPROM" in ed.note, ed.note)
+check("SAVED wordt gemeld", not ed.save_inflight and "bewaard" in ed.note, ed.note)
 n_b = len(ed.link.batches)
 CLOCK[0] += 3; frame(5)
 check("zonder wijziging niet opnieuw opslaan", len(ed.link.batches) == n_b)
@@ -615,17 +618,17 @@ for i in range(3):                                          # elke keer opnieuw 
     click(bx + 20, by + 10, double=True); frame(4)
     check(f"herselecteren {i + 1}: tekstveld krijgt focus", cv.edit is not None and "edit_input" in fake.focused)
     key(KEY_ESC)
-# ---- uitklapmenu verbindt meteen, instellingen uit de Nano, tekstveld groeit mee ---------------------------------
+# ---- uitklapmenu verbindt meteen, instellingen uit de MCU, tekstveld groeit mee ----------------------------------
 ed3 = editor.Editor(); ed3.build(); made.clear()
 ed3.refresh_ports()
 ed3.on_port_combo(None, "COM3 - USB Serial")
 check("keuze in het uitklapmenu verbindt met de apparaatnaam", made == ["COM3"] and ed3.link is not None, made)
-ed3.link.events.put(("pong", dict(PONG, prog_len=5, tick_hz=250, cells_div=8)))
+ed3.link.events.put(("pong", dict(PONG, prog_len=5, cells_div=20)))
 ed3.cv.graph.nodes.clear()
 ed3.poll_events()
 ed3.dump = {"plen": 0, "watch": 16, "prog": bytearray(255), "cells": [0] * 160, "meta": bytearray(160)}
-ed3.adopt_nano_settings(16)
-check("graph uit de Nano: tick-Hz en waarden/s komen in de werkbalk", (ed3.tick_hz, ed3.update_hz) == (250, 31), (ed3.tick_hz, ed3.update_hz))
+ed3.adopt_settings(16)
+check("graph uit de MCU: waarden/s komt in de werkbalk (1000 / 20 ms)", ed3.update_hz == 50 and ed3._settings_sent == 20, (ed3.update_hz, ed3._settings_sent))
 cv.edit = None; frame(2)
 ctrl_n(300, 300); frame(3)
 w0 = fake.config["edit_input"]["width"]
@@ -653,20 +656,18 @@ edl.cv.graph.add_node("abs"); edl.request_load(); edl.load_answer("discard")
 check("laden zonder opslaan gooit de wijziging weg", len(edl.cv.graph.nodes) == 0)
 os.chdir(_old)
 
-# 14. Daisy: verbinden, limieten, tick-veld uit, MIDI-learn
+# 14. Daisy: verbinden, limieten, MIDI-learn
 import canvas as _canvas_mod
-_D = proto.SPEC["daisy"]["limits"]
-_supp = {n["id"] for n in proto.SPEC["nodes"] if "daisy" in n["targets"]}
-PONG7 = {"version": 7, "prog_len": 0, "cells": _D["cells"], "out_cells": _D["out_cells"], "prog_bytes": _D["prog_bytes"], "meta_bytes": _D["meta_bytes"],
-         "ntypes": len(proto.SPEC["nodes"]), "supported": _supp, "tick_hz": 1000, "cells_div": 50, "sample_rate": 48000, "flags": 1}
+_D = proto.SPEC["limits"]
+_supp = {n["id"] for n in proto.SPEC["nodes"] if "pc" not in n["targets"]}
+PONG7 = dict(PONG, supported=_supp)
 edd = editor.Editor(); edd.build(); edd.link = FakeLink(); edd.cv.graph.add_node("midi.cc", [0, 1], (50, 50))
 edd.link.events.put(("pong", PONG7)); frame_ed = edd.poll_events; frame_ed()
-check("Daisy-PONG: verbonden als Daisy", edd.is_daisy and edd.device.out_cells == _D["out_cells"] and edd.device.meta_bytes == _D["meta_bytes"])
-check("tick-veld uitgeschakeld", fake.config.get(edd.tick_input, {}).get("enabled") is False, fake.config.get(edd.tick_input))
+check("PONG: verbonden, limieten overgenomen", edd.pong is not None and edd.device.out_cells == _D["out_cells"] and edd.device.meta_bytes == _D["meta_bytes"])
 check("canvas-limiet volgt de Daisy", _canvas_mod.MAX_NODES == _D["out_cells"], _canvas_mod.MAX_NODES)
-check("waarden/s rekent in ms", edd.clock_hz() == 1000 and edd.cells_div() >= 1)
+check("waarden/s rekent in ms", edd.pong["report_hz"] == 1000 and edd.cells_div() >= 1)
 edd.push_program()
-check("programma met float-waarden gestuurd", edd.link.batches and edd.compiled is not None and proto.FMT.float)
+check("programma met float-waarden gestuurd", edd.link.batches and edd.compiled is not None)
 uid = next(iter(edd.cv.graph.nodes))
 edd.cv.sel = {uid}
 edd.link.batches.clear()
@@ -712,7 +713,7 @@ fake.draws.clear(); edd.draw()
 check("audio-IO krijgt een eigen kleur", any(d[0] == "draw_rectangle" and d[2].get("fill") == editor.IO_FILL["audio"] for d in fake.draws if isinstance(d[2], dict)))
 check("midi-box krijgt een eigen kleur en een label", any(d[0] == "draw_rectangle" and d[2].get("fill") == editor.IO_FILL["midi"] for d in fake.draws if isinstance(d[2], dict))
       and any(d[0] == "draw_text" and "<- noten, kanaal 8" in str(d[1][1]) for d in fake.draws))
-edd.link.events.put(("stats", {"version": 7, "overruns": 0, "max_load_us": 400, "prog_len": 10, "blocksize": 48}))
+edd.link.events.put(("stats", {"version": 8, "overruns": 0, "max_load_us": 400, "prog_len": 10, "blocksize": 48}))
 edd.link.events.put(("activity", {"in": [255] + [0] * 9, "out": [128] * 10, "midi_in": 3, "midi_out": 0})); edd.poll_events()
 check("cpu%: 400 us in een blok van 1 ms = 40%", edd.cpu == 40 and edd.blocksize == 48, (edd.cpu, edd.blocksize))
 check("globale info: samplerate, blok, cpu", edd.info_text() == "48 kHz   blok 48   cpu 40%", edd.info_text())
@@ -758,8 +759,7 @@ check("... met wat erin zat (adc in het subpatch)", any(editor.TYPES[n["type"]][
 check("... en de MIDI-learn-markering", any(n.get("learn") for n in edd.cv.root.nodes.values()))
 check("... zonder iets opnieuw te sturen", not edd.dirty and edd.compiled.program == prog7)
 edd.disconnect("test")
-check("na verbreken: tick-veld weer aan", fake.config.get(edd.tick_input, {}).get("enabled") is True)
-proto.set_version(6)
+check("na verbreken: niet meer verbonden", edd.pong is None and edd.link is None)
 
 # 15. gebruiksvriendelijkheid: undo/redo-toetsen, uitlijnen, pijltjes, hulp, uitleg bij hover, status, in beeld
 edu = editor.Editor(); edu.build(); edu.link = None; cvu = edu.cv
@@ -791,7 +791,7 @@ check("F1 opent het hulpvenster", edu.help_open and fake.config["help_win"]["sho
 fake.pressed = {editor.KEY_F1}; edu.handle_input(); fake.pressed = set()
 check("F1 sluit hem weer", not edu.help_open)
 check("hulp: zoeken op woord", [h for h, _, _ in edu.help_entries("clip")][0].startswith("clip") and len(edu.help_entries("zzzzzz")) == 0 and len(edu.help_entries("")) == len(proto.SPEC["nodes"]))
-edu.pong = dict(PONG, supported=set(range(53)))
+edu.pong = dict(PONG, supported={n["id"] for n in proto.SPEC["nodes"] if n["name"] != "adc"})
 check("hulp: nodes die deze MCU niet kent zijn gemarkeerd", any(off for _, _, off in edu.help_entries("adc")) and not any(off for hd, _, off in edu.help_entries("clip") if hd.startswith("clip")))
 edu.zoom = 1.0
 x, y, w, h = cvu.rect(1)
