@@ -77,7 +77,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 
 ## Multikanaals nodes (mc.*)
 Een multikanaals draad is een rij cellen. De editor klapt mc-boxen bij het compileren uit naar gewone instructies, dus de firmware
-verandert niet; elk kanaal kost wel een boxcel en een instructie (maximaal 16 kanalen per box, samen met de 80 cellen en 255 bytes).
+verandert niet; elk kanaal kost wel een boxcel en een instructie (maximaal 16 kanalen per box, samen met de 1024 boxcellen en 4096 bytes programma).
 - `mc.dout 0 1 2 3`, `mc.aout 0 1`: kanaal k van de ingang gaat naar uitgang k (het argument is het pinnummer). `mc.din 0 1 2 3`, `mc.ain 0 1`: een kanaal per pin.
 - `mc.== 4 3 6 7`: kanaal k van de ingang == argument k geeft 0 of 1 op kanaal k van de uitgang.
 - `mc.combine n`: n ingangen worden een draad (de kanalen komen achter elkaar). `mc.split 4 3 1 2`: knipt een draad in stukken van 4, 3, 1 en 2 kanalen
@@ -109,8 +109,8 @@ Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld g
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 
-## Protocol (versie 11)
-Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`, offsets en lengtes `u16`.
+## Protocol (versie 12)
+Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`; celadressen, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`.
 MCU -> PC: `PONG` (versie, limieten, bitmap van ondersteunde nodetypes, lengte van het draaiende programma, samplerate, MIDI-vlag, grootte van de geheugenpool en van elk DaisySP-object), `SAVED`, `DUMP(soort, ...)` (kop, programma, alle cellen, meta, einde), `ERROR(code, detail)`, `STATS` (1 Hz),
@@ -121,20 +121,24 @@ De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 i
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
 
-Versie 11: **een geheugenpool voor alles, ingedeeld door de editor.** De MCU heeft een pool van woorden (4 bytes) in twee stukken: snel (intern RAM; woord 0..249 zijn
+Versie 12: **celadressen zijn 2 bytes.** Een instructie is `[op][dst u16][toestand u16?][ingangen u16...][imm?][ruwe bytes]`; ook `MEM_WRITE`, `CELLS`, de `watch_n`
+van `PROG_COMMIT` en `DUMP` gebruiken `u16`-adressen, `ERROR` heeft een `u16`-detail (de offset in het programma) en `PONG` meldt cellen en boxcellen als `u16`.
+Daarmee zijn er 2048 cellen, waarvan 1024 boxcellen (was 250/120), en een programma van 4096 bytes.
+
+Versie 11: **een geheugenpool voor alles, ingedeeld door de editor.** De MCU heeft een pool van woorden (4 bytes) in twee stukken: snel (intern RAM; de eerste woorden zijn
 de cellen: in- en uitgangen, parameters, constanten, toestand) en groot (SDRAM). PONG meldt de grootte van beide en hoeveel bytes elk DaisySP-object op deze firmware
 inneemt; de editor plaatst daarmee de DaisySP-objecten (`[op][dst][ingangen...][adres u24][buffer-id?]`, nodetypes 80 en hoger) en de buffers (`buffer`: `[id][adres u24][grootte u24]`).
 De MCU deelt zelf niets uit: hij controleert alleen of alles binnen de pool ligt, 8-byte uitgelijnd is en niets overlapt, en of een nieuw object of een nieuwe buffer
 niets overlapt wat het draaiende programma nog gebruikt (hij start/wist die voor de wissel); anders `ERROR(BAD_ADDR, offset)` en blijft het oude programma.
 Past iets niet, dan meldt de editor dat zelf bij de box. Een firmware zonder `NG_DAISYSP` meldt de nodes niet in de PONG-bitmap en weigert ze (`BAD_OP`).
-Versie 10 (DaisySP met een pool die de MCU zelf uitdeelde) en 9 zijn niet compatibel.
+Versies 9 t/m 11 zijn onderling niet compatibel.
 Versie 8 verschilde van 7 alleen in de nummering van de nodetypes (de Arduino Nano-nodes zijn eruit). Editor en firmware moeten dezelfde versie hebben;
 een graph die een oudere firmware in het flash bewaarde wordt niet geladen (patchbestanden wel: die gebruiken namen).
 
 ## Tests
 - `python3 test/test_daisysp.py`: de DaisySP-nodes met echte DaisySP-code (DaisySP in `$DAISYSP_DIR` of naast deze repository), plus een geheugencheck voor de Seed met `arm-none-eabi-g++` als die er is
 - `python3 test/test_daisy.py`: de bibliotheek (`test/harness7.cpp`, per sample, `test/sim7.py` met float-referenties): elke node tegen de referentie, audio in/uit, mc.adc/mc.dac, MIDI in/uit, learn,
-  hot-patch, ongeldige programma's, programma > 255 bytes, opslaan/herstarten, dump -> adopt, CELLS bij een volle buffer. Vereist een `g++` voor de PC (niet de ARM-g++).
+  hot-patch, ongeldige programma's, programma > 255 bytes, u16-celadressen, opslaan/herstarten, dump -> adopt, CELLS bij een volle buffer. Vereist een `g++` voor de PC (niet de ARM-g++).
 - `python3 test/test_patchstore.py` (zonder C++): `midi.in` met vier uitgangen (cellen, draden, adopt) en de complete patch in de meta: inpakken, terughalen met subpatches/namen/formaten/learn/buffernamen, zelfde programma en toestandscellen, weigeren bij een oudere patch.
 - `python3 test/test_canvas.py`: canvas-logica, inclusief insert in draden, raakzones en de keuzelijst
 - `python3 test/test_editor_smoke.py`: editor-glue met een nep-dearpygui. Dit controleert niet of de echte Dear

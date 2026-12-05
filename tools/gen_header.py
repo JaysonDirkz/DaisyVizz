@@ -8,12 +8,12 @@ sys.path.insert(0, str(ROOT / "editor"))
 from protocol import load_spec  # noqa: E402
 
 def instr_layout(n):
-    """Instructie: [op][dst][state-basis?][ingangen...][imm?]. Geeft (lengte, nstate, nin, imm-limiet)."""
+    """Instructie: [op][dst u16][state-basis u16?][ingangen u16...][imm?][ruwe bytes]. Geeft (lengte, nstate, nin, imm-limiet)."""
     if n["kind"] in ("const", "mc", "virtual", "sub", "port"):
         return 0, 0, 0, 0
     nin = len(n["inputs"])
     imm = n["imm"]
-    return 2 + (1 if n["state"] else 0) + nin + (1 if imm else 0) + n["immlen"], n["state"], nin, (0 if not imm else 1)
+    return 3 + (2 if n["state"] else 0) + 2 * nin + (1 if imm else 0) + n["immlen"], n["state"], nin, (0 if not imm else 1)
 
 IO_LIMIT = {"adc": "NG_NADC", "dac": "NG_NDAC"}
 
@@ -23,10 +23,10 @@ def main_daisy():
     nodes = spec["nodes"]
     lim = spec["limits"]
     assert [n["id"] for n in nodes] == list(range(len(nodes)))
-    assert lim["cells"] <= 255 and lim["out_cells"] <= 127 and lim["out_cells"] <= lim["cells"], "mc-verwijzingen >= 128 zijn voor virtuele boxes"
+    assert lim["cells"] <= 0x8000 and lim["out_cells"] <= lim["cells"], "celadressen zijn u16; mc-verwijzingen >= 0x8000 zijn voor virtuele boxes"
     assert lim["pool_fast_bytes"] % 8 == 0 and lim["pool_fast_bytes"] >= 4 * lim["cells"] and lim["pool_big_bytes"] % 8 == 0
     assert (lim["pool_fast_bytes"] + lim["pool_big_bytes"]) // 4 < 1 << 24, "pooladressen zijn 24 bit (woorden van 4 bytes)"
-    assert lim["meta_bytes"] >= 2 * lim["out_cells"] and lim["prog_bytes"] <= 65535 and lim["meta_bytes"] <= 65535   # u16 offsets in het protocol
+    assert lim["meta_bytes"] >= 2 * lim["out_cells"] + 2048 and lim["prog_bytes"] <= 65535 and lim["meta_bytes"] <= 65535   # u16 offsets in het protocol
     L = [
         "// GENERATED door tools/gen_header.py uit shared/nodes.json - niet met de hand bewerken",
         "#pragma once",
@@ -52,6 +52,7 @@ def main_daisy():
     L += ["", "enum NgNodeType {"] + [f"  NG_{n['cname']} = {n['id']}," for n in nodes] + ["};", f"#define NG_NTYPES {len(nodes)}", ""]
     on = [("pc" not in n["targets"]) for n in nodes]
     lay = [instr_layout(n) if on[i] else (0, 0, 0, 0) for i, n in enumerate(nodes)]
+    assert max(x[0] for x in lay) <= 255
     L.append("static const uint8_t NG_ILEN[NG_NTYPES] = {" + ", ".join(str(x[0]) for x in lay) + "};")
     L.append("static const uint8_t NG_NSTATE[NG_NTYPES] = {" + ", ".join(str(x[1]) for x in lay) + "};")
     L.append("static const uint8_t NG_NIN[NG_NTYPES] = {" + ", ".join(str(x[2]) for x in lay) + "};")

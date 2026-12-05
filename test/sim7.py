@@ -64,7 +64,7 @@ class Harness7:
         self.p = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.parser = proto.FrameParser()
         self.events, self.out, self.midi_out = [], [[] for _ in range(10)], []
-        self.cells, self.plen, self.booted, self.flash, self.learning = [0.0] * 250, 0, None, 0, None
+        self.cells, self.plen, self.booted, self.flash, self.learning = [0.0] * proto.SPEC["limits"]["cells"], 0, None, 0, None
 
     def cmd(self, line):
         self.p.stdin.write(line + "\nV\n")

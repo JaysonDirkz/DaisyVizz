@@ -84,14 +84,19 @@ check("dst + 4 past in de boxcellen", cl[-1] < dev.out_cells)
 
 def ins_of(uid):
     off = next(o for o, u in c.offsets.items() if u == uid)
-    return prog[off:off + 8]
+    return prog[off:off + 12]
 
 
-check("== leest uitgang 1 (status)", ins_of(eq)[2] == cl[0], ins_of(eq).hex())
-check("* leest uitgang 3 (d2)", ins_of(ml)[3] == cl[2], ins_of(ml).hex())
-check("sah leest uitgang 4 (nieuw) als ctrl", ins_of(sh)[3] == cl[3], ins_of(sh).hex())
-dac_ins = [prog[o:o + 4] for o, u in c.offsets.items() if u == dc]
-check("mc.combine van uitgang 2 en 3 -> mc.dac leest d1 en d2", [x[2] for x in dac_ins] == [cl[1], cl[2]], [x.hex() for x in dac_ins])
+def cell_at(b, k):
+    """k-de celadres (u16) van een instructie: 0 = dst, 1.. = toestand/ingangen."""
+    return b[1 + 2 * k] | (b[2 + 2 * k] << 8)
+
+
+check("== leest uitgang 1 (status)", cell_at(ins_of(eq), 1) == cl[0], ins_of(eq).hex())
+check("* leest uitgang 3 (d2)", cell_at(ins_of(ml), 2) == cl[2], ins_of(ml).hex())
+check("sah leest uitgang 4 (nieuw) als ctrl", cell_at(ins_of(sh), 2) == cl[3], ins_of(sh).hex())
+dac_ins = [prog[o:o + 6] for o, u in c.offsets.items() if u == dc]
+check("mc.combine van uitgang 2 en 3 -> mc.dac leest d1 en d2", [cell_at(x, 1) for x in dac_ins] == [cl[1], cl[2]], [x.hex() for x in dac_ins])
 
 # adopt zonder patch (plat): de uitgangsnummers komen terug uit de cellen
 cells, meta = mcu_image(g, c, dev, with_patch=False)

@@ -891,24 +891,24 @@ class Device:
                 for k, cell in enumerate(cells):
                     ins = []
                     for i in range(len(base["inputs"])):
-                        ins.append(("c", to_raw(args[k])) if param == i else ins_all[k])
-                    ins_bytes = [base["id"], cell] + ins + ([int(args[k])] if param == "imm" else (bufbytes(uid) if param == "buf" else []))
+                        ins.append(("c", to_raw(args[k])) if param == i else _addr(ins_all[k]))
+                    ins_bytes = [base["id"], ("a", cell)] + ins + ([int(args[k])] if param == "imm" else (bufbytes(uid) if param == "buf" else []))
                     offsets[pos] = uid
                     plan.append(ins_bytes)
-                    pos += len(ins_bytes)
+                    pos += _enc_len(ins_bytes)
                 continue
-            ins_bytes = [spec["id"], cells[0]]
+            ins_bytes = [spec["id"], ("a", cells[0])]
             if spec["state"]:
-                ins_bytes.append(s.blocks[uid][0])
+                ins_bytes.append(("a", s.blocks[uid][0]))
             for i, raw in enumerate(raws):
-                ins_bytes.append(inlist(uid, i, 1, raw)[0] if (uid, i) in by_dst else ("c", raw))
+                ins_bytes.append(_addr(inlist(uid, i, 1, raw)[0]) if (uid, i) in by_dst else ("c", raw))
             if spec["imm"]:
                 ins_bytes.append(imm)
             if spec["immlen"]:
                 ins_bytes += bufbytes(uid)
             offsets[pos] = uid
             plan.append(ins_bytes)
-            pos += len(ins_bytes)
+            pos += _enc_len(ins_bytes)
         if pos > self.prog_bytes:
             raise GraphError(f"programma te groot: {pos} bytes (max {self.prog_bytes})")
 
@@ -916,7 +916,7 @@ class Device:
         needed = []
         for ins in plan:
             for b in ins:
-                if isinstance(b, tuple) and b[1] not in needed:
+                if isinstance(b, tuple) and b[0] == "c" and b[1] not in needed:
                     needed.append(b[1])
         for raw in list(s.consts):
             if raw not in needed:
@@ -951,7 +951,13 @@ class Device:
                 for c in cells_of(uid):
                     s.shadow.pop(c, None)
 
-        prog = bytearray(b for ins in plan for b in (s.consts[x[1]] if isinstance(x, tuple) else x for x in ins))
+        prog = bytearray()
+        for ins in plan:                                 # celadressen (een box-cel of een gedeelde constante) als u16, de rest als byte
+            for x in ins:
+                if isinstance(x, tuple):
+                    prog += (s.consts[x[1]] if x[0] == "c" else x[1]).to_bytes(2, "little")
+                else:
+                    prog.append(x)
         out_cell = {u: s.out[u][0] for u in real}
         views = {u: out_cell[u] for u in real if spec_of[u].get("viewer")}   # een getalbox kopieert zijn ingang naar zijn eigen cel
         watch_n = max(views.values()) + 1 if views else 0
@@ -973,17 +979,17 @@ class Device:
                     i += 5 + n
                 elif kind == 2:
                     ty, k = t[i + 1], t[i + 2]
-                    cells = list(t[i + 3:i + 3 + k])
-                    if len(cells) != k:
+                    if i + 3 + 2 * k > len(t):
                         return None
-                    ch.append((ty, cells))
-                    i += 3 + k
+                    ch.append((ty, list(struct.unpack_from(f"<{k}H", t, i + 3))))
+                    i += 3 + 2 * k
                 elif kind == 3:
-                    ed.append((t[i + 1], t[i + 2], t[i + 3], t[i + 4]))
-                    i += 5
+                    src, out, dst, slot = struct.unpack_from("<HBHB", t, i + 1)
+                    ed.append((src, out, dst, slot))
+                    i += 7
                 else:
                     return None
-        except IndexError:
+        except (IndexError, struct.error):
             return None
         return (vb, ch, ed) if (vb or ch or ed) else None
 
@@ -1005,13 +1011,15 @@ class Device:
             if spec is None or spec["kind"] in ("const", "mc", "virtual"):
                 raise GraphError("onbekend nodetype in het programma op de MCU")
             nin = len(spec["inputs"])
-            ib = 2 + (1 if spec["state"] else 0)
-            il = ib + nin + (1 if spec["imm"] else 0) + spec["immlen"]
+            ib = 3 + (2 if spec["state"] else 0)
+            ia = ib + 2 * nin                         # na de celadressen (u16)
+            il = ia + (1 if spec["imm"] else 0) + spec["immlen"]
             if pc + il > len(prog):
                 raise GraphError("programma op de MCU is afgebroken")
-            instrs.append({"spec": spec, "dst": prog[pc + 1], "st": prog[pc + 2] if spec["state"] else None,
-                           "ins": list(prog[pc + ib:pc + ib + nin]), "imm": prog[pc + ib + nin] if spec["imm"] else None,
-                           "raw": list(prog[pc + ib + nin:pc + il]) if spec["immlen"] else None})
+            u = lambda i: prog[i] | (prog[i + 1] << 8)  # noqa: E731
+            instrs.append({"spec": spec, "dst": u(pc + 1), "st": u(pc + 3) if spec["state"] else None,
+                           "ins": [u(pc + ib + 2 * k) for k in range(nin)], "imm": prog[pc + ia] if spec["imm"] else None,
+                           "raw": list(prog[pc + ia:pc + il]) if spec["immlen"] else None})
             pc += il
         # multikanaals boxes: de instructies van hun kanalen weer samenvoegen
         vboxes, edges = [], []
@@ -1048,7 +1056,7 @@ class Device:
             if TYPES[ty]["kind"] != "virtual":
                 raise GraphError("mc-tabel klopt niet met het programma")
             uid = g.add_node(TYPES[ty]["name"], args, (x * 16.0, y * 16.0))
-            vref[128 + vi] = uid
+            vref[VREF + vi] = uid
             index[uid] = -1
         consts = {}                                   # pool-cel -> raw waarde
         # Een cel onder out_cells kan een const-box zijn of (als de pool overliep) een gedeelde constante. De posities
@@ -1072,7 +1080,7 @@ class Device:
             return by_cell[c]
 
         def ref_uid(r):
-            return vref[r] if r >= 128 else box_at(r)
+            return vref[r] if r >= VREF else box_at(r)
 
         edge_in = {(d, slot): (src, out) for src, out, d, slot in edges}
         for ins in instrs:
@@ -1146,7 +1154,7 @@ class Device:
                     out.append(spec["strs"][1]["choices"][raw[1]])
             g.nodes[ins["uid"]]["args"] = out
         for src, out, d, slot in edges:               # draden naar mc.combine / mc.split
-            if d >= 128:
+            if d >= VREF:
                 g.connect(ref_uid(src), vref[d], slot, out)
         for l in g.links:                             # achterwaartse draden tussen gewone nodes waren vertraagd
             sk, dk = index[l[0]], index[l[1]]
@@ -1303,15 +1311,26 @@ class Device:
         return out
 
 
+def _addr(x):
+    """Een ingang uit de kanaallijsten: een cel (int) wordt ("a", cel); een gedeelde constante ("c", raw) blijft."""
+    return ("a", x) if isinstance(x, int) else x
+
+
+def _enc_len(ins) -> int:
+    """Lengte van een instructie in bytes: celadressen ("a"/"c") zijn u16, de rest een byte."""
+    return sum(2 if isinstance(x, tuple) else 1 for x in ins)
+
+
 def _size_txt(b: int) -> str:
     return f"{b / 1048576:.1f} MB" if b >= 1048576 else (f"{b / 1024:.1f} kB" if b >= 1024 else f"{b} B")
 
 
 # ---- de complete patch in de meta-ruimte ------------------------------------------------------------
 # Meta: [posities 2 x out_cells][mc-tabel ... tot PATCH_OFF][NGP1][lengte u32][zlib(JSON)]. Alleen als de meta-ruimte groot
-# genoeg is (16 kB); anders alleen posities en de mc-tabel.
+# genoeg is (16 kB); anders alleen posities en de mc-tabel. Verwijzingen in de mc-tabel zijn u16: een cel, of VREF + i voor de i-de virtuele box.
 PATCH_MAGIC = b"NGP1"
-PATCH_OFF = 1024
+PATCH_OFF = 4096
+VREF = 0x8000
 
 
 def patch_offset(meta_bytes: int):
@@ -1363,7 +1382,7 @@ def build_mc_table(g: Graph, c: Compiled, cap: int):
     chan = sorted(u for u, sp in spec_of.items() if mc_role(sp) == "chan" and sp["mc"].get("param") != "buf")
     if not virtual and not chan:
         return b""
-    vidx = {u: 128 + i for i, u in enumerate(virtual)}
+    vidx = {u: VREF + i for i, u in enumerate(virtual)}
 
     def ref(u):
         return vidx[u] if u in vidx else c.chan[u][0]
@@ -1373,9 +1392,9 @@ def build_mc_table(g: Graph, c: Compiled, cap: int):
         args = [max(0, min(255, int(a))) for a in g.nodes[u]["args"]]
         out += bytes([1, spec_of[u]["id"], len(args)] + args + [max(1, min(255, round(x / 16))), max(1, min(255, round(y / 16)))])
     for u in chan:
-        out += bytes([2, spec_of[u]["id"], len(c.chan[u])] + c.chan[u])
+        out += bytes([2, spec_of[u]["id"], len(c.chan[u])]) + struct.pack(f"<{len(c.chan[u])}H", *c.chan[u])
     special = set(virtual) | set(chan)
     for src, dst, slot in g.links:
         if src in special or dst in special:
-            out += bytes([3, ref(src), g.outlet_of((src, dst, slot)), ref(dst), slot])
+            out += bytes([3]) + struct.pack("<HBHB", ref(src), g.outlet_of((src, dst, slot)), ref(dst), slot)
     return bytes(out) if len(out) <= cap else None

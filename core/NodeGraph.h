@@ -18,7 +18,7 @@
 
 namespace ng {
 
-// grootste opslagbeeld (ca. 18,4 kB: de meta-ruimte bevat ook de complete patch van de editor, met subpatches en namen)
+// grootste opslagbeeld (ca. 28,7 kB: programma, alle cellen en de meta-ruimte met de complete patch van de editor)
 constexpr size_t kBlobMax = 16 + NG_MAX_PROG + NG_MAX_CELLS * 4 + NG_META_BYTES + 1;
 constexpr int kAudioIn = NG_NADC;     // 10
 constexpr int kAudioOut = NG_NDAC;    // 10
@@ -88,7 +88,7 @@ class NodeGraph {
   // frame-laag
   void handleFrame(uint8_t* data, size_t len);
   bool send(uint8_t cmd, const uint8_t* payload, size_t len);
-  void sendError(uint8_t code, uint8_t detail);
+  void sendError(uint8_t code, uint16_t detail);
   void cmdPing();
   void cmdMemWrite(const uint8_t* p, size_t len);
   void cmdProgWrite(const uint8_t* p, size_t len);
@@ -138,7 +138,7 @@ class NodeGraph {
   uint16_t plen_[2];
   volatile uint8_t active_;
   bool patching_;
-  uint8_t watch_;
+  uint16_t watch_;
   uint8_t meta_[NG_META_BYTES];
   struct BufDef { float* mem; uint32_t off, size; };
   BufDef bufs_[2][NG_NBUF];                // per programma: waar elke buffer ligt (size 0 = geen)
@@ -173,7 +173,6 @@ class NodeGraph {
   SaveFn save_;
   void* save_user_;
 
-  uint8_t blob_[kBlobMax];
   uint8_t rx_[640];
   size_t rxLen_;
   bool rxOverflow_;
@@ -181,7 +180,7 @@ class NodeGraph {
   uint8_t dumpStage_;
   uint16_t dumpIdx_;
   uint16_t dumpMetaEnd_;                   // meta tot en met de laatste byte die niet 0 is (de rest stuurt de dump niet)
-  uint8_t sweep_;
+  uint16_t sweep_;
   uint32_t lastCells_, lastStats_;
   bool timeInit_;
 };

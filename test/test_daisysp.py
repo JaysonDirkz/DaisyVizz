@@ -222,7 +222,8 @@ def test_state_and_slots(h):
 def test_pool():
     """Een kleine pool: de editor deelt hem in en weigert wat niet past (het draaiende programma blijft); geheugen komt terug na verwijderen."""
     big = 3 * 384024 + 1024                              # drie delays (DelayLine<float, 96000> + wrapper) en wat ruimte
-    h = Harness7(dsp=True, defs=("NG_POOL_FAST_BYTES=2048u", f"NG_POOL_BIG_BYTES={big}u"))
+    fast = 4 * proto.SPEC["limits"]["cells"] + 1024      # de cellen en 1 kB voor kleine objecten
+    h = Harness7(dsp=True, defs=(f"NG_POOL_FAST_BYTES={fast}u", f"NG_POOL_BIG_BYTES={big}u"))
     g = Graph()
     a = g.add_node("adc", [0])
     dl = []
@@ -231,7 +232,7 @@ def test_pool():
         g.connect(d, g.add_node("dac", [k]), 0)
         dl.append(d)
     dev, c = load(h, g)
-    ok("pool: PONG meldt de pool", (dev.pool_fast, dev.pool_big) == (2048, big), str((dev.pool_fast, dev.pool_big)))
+    ok("pool: PONG meldt de pool", (dev.pool_fast, dev.pool_big) == (fast, big), str((dev.pool_fast, dev.pool_big)))
     ok("pool: drie delays passen", not h.errors(), str(h.errors()))
     d4 = g.add_node("delay", [9]); g.connect(a, d4, 0)
     try:
@@ -260,16 +261,16 @@ def test_pool():
     ok("pool: 30 keer een delay vervangen zonder 'past niet' (geheugen komt terug)", fails == 0, str(fails))
     h.adc(0, [1.0]); y = h.run(1)[0]; h.adc(0, [0.0]); y += h.run(8)[0]
     ok("pool: de vervangen delay werkt", y[3] == 1.0, str(y))
-    # kleine objecten: het snelle deel (2 kB, waarvan 1 kB cellen) loopt vol, dan gaan ze naar het grote
+    # kleine objecten: het snelle deel (1 kB na de cellen) loopt vol, dan gaan ze naar het grote
     g = Graph()
     for _ in range(20):
         g.add_node("svf")
     dev, c = load(h, g)
     at = sorted(v[1] for v in dev._s.dsp.values())
     ok("pool: kleine objecten gaan naar het grote deel als het snelle vol is",
-       not h.errors() and at[0] < 2048 // 4 <= at[-1], str((h.errors(), at)))
+       not h.errors() and at[0] < fast // 4 <= at[-1], str((h.errors(), at)))
     used, cap = dev.mem_usage()
-    ok("pool: de editor weet hoeveel er bezet is", cap == 2048 + big and used >= 4 * dev.cells + 20 * dev.dsp_size[LOOKUP["svf"]["id"]], str((used, cap)))
+    ok("pool: de editor weet hoeveel er bezet is", cap == fast + big and used >= 4 * dev.cells + 20 * dev.dsp_size[LOOKUP["svf"]["id"]], str((used, cap)))
     h.close()
 
 
@@ -281,7 +282,7 @@ def test_validation(h):
     w = dev.dsp_words(osc["id"])
 
     def ins(spec, dst, at):
-        return bytes([spec["id"], dst] + [200] * len(spec["inputs"])) + at.to_bytes(3, "big")
+        return bytes([spec["id"]]) + dst.to_bytes(2, "little") + bytes([200, 0] * len(spec["inputs"])) + at.to_bytes(3, "big")
 
     def commit(p, reset=True):
         if reset:
@@ -443,7 +444,7 @@ def test_memory_budget():
             sec[p[0]] = int(p[1])
     print(f"(Cortex-M7, met NG_POOL_SDRAM: {sec.get('.bss', 0)} B intern RAM, {sec.get('.sdram_bss', 0)} B SDRAM)")
     ok("Seed: snel deel van de pool (+ kern) < 128 kB intern RAM", sec.get(".bss", 0) < 128 * 1024, str(sec))
-    ok("Seed: het grote deel vult de SDRAM tot op 4 MB na", sec.get(".sdram_bss", 0) == 64 * 2**20 - 4 * 2**20, str(sec))
+    ok("Seed: het grote deel vult de SDRAM tot op 4 MB na", 64 * 2**20 - 4 * 2**20 - 64 <= sec.get(".sdram_bss", 0) <= 64 * 2**20 - 4 * 2**20, str(sec))
 
 
 def main():

@@ -66,6 +66,10 @@ static inline uint32_t nrpnKey(int ch, int num) { return 1u + (((uint32_t)ch << 
 
 static inline uint32_t rd24(const uint8_t* p) { return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2]; }
 
+// Instructie: [op][dst u16][toestand u16?][ingangen u16...][imm?][ruwe bytes]. Celadressen zijn u16 (little-endian);
+// immAt(op) is waar de bytes na de celadressen beginnen.
+static inline uint8_t immAt(uint8_t op) { return (uint8_t)((NG_NSTATE[op] ? 5 : 3) + 2 * NG_NIN[op]); }
+
 // ---- de geheugenpool ------------------------------------------------------------------------------------------------
 // Snel deel (intern RAM): de cellen en kleine objecten. Groot deel: met -DNG_POOL_SDRAM in de Daisy SDRAM (zelfde sectie als
 // DSY_SDRAM_BSS uit libDaisy) en standaard alles wat er van de 64 MB overblijft na NG_SDRAM_RESERVE (4 MB voor je eigen
@@ -84,7 +88,7 @@ static inline uint32_t rd24(const uint8_t* p) { return ((uint32_t)p[0] << 16) | 
 #ifndef NG_SDRAM_RESERVE
 #define NG_SDRAM_RESERVE (4u * 1024u * 1024u)
 #endif
-#define NG_POOL_BIG_BYTES (64u * 1024u * 1024u - NG_SDRAM_RESERVE)
+#define NG_POOL_BIG_BYTES (64u * 1024u * 1024u - NG_SDRAM_RESERVE - (uint32_t)((kBlobMax + 7) / 8 * 8))   // het opslagbeeld staat er ook
 #else
 #define NG_POOL_BIG_BYTES (4u * 1024u * 1024u)
 #endif
@@ -92,6 +96,8 @@ static inline uint32_t rd24(const uint8_t* p) { return ((uint32_t)p[0] << 16) | 
 static_assert((NG_POOL_FAST_BYTES) % 8 == 0 && (NG_POOL_FAST_BYTES) >= 4 * NG_MAX_CELLS, "het snelle deel van de pool begint met de cellen");
 static_assert((NG_POOL_BIG_BYTES) % 8 == 0 && ((uint64_t)(NG_POOL_FAST_BYTES) + (NG_POOL_BIG_BYTES)) / 4 < (1u << 24), "pooladressen zijn 24 bit");
 alignas(8) static uint8_t g_poolFast[NG_POOL_FAST_BYTES];
+// het opslagbeeld voor SAVE: alleen in de hoofdlus gebruikt, dus mag het in de (tragere) SDRAM
+static uint8_t g_blob[kBlobMax] NG_POOL_ATTR;
 alignas(8) static uint8_t g_poolBig[(NG_POOL_BIG_BYTES) > 0 ? (NG_POOL_BIG_BYTES) : 8] NG_POOL_ATTR;
 
 NodeGraph::NodeGraph()
@@ -154,7 +160,7 @@ bool NodeGraph::setPool(void* fast, size_t fastBytes, void* big, size_t bigBytes
 // ([adres u24], grootte = wat het object op deze firmware nodig heeft).
 bool NodeGraph::regionOf(const uint8_t* p, Region* r) const {
   const uint8_t op = p[0];
-  const uint8_t* q = p + (NG_NSTATE[op] ? 3 : 2) + NG_NIN[op];
+  const uint8_t* q = p + immAt(op);
   if (op == NG_BUFFER) { r->a = rd24(q + 1); r->n = rd24(q + 4); return true; }
 #ifdef NG_DAISYSP
   if (isDsp(op)) { r->a = rd24(q); r->n = dsp::size(op) / 4; return true; }
@@ -177,15 +183,15 @@ bool NodeGraph::isNew(uint8_t slot, const uint8_t* p) const {
   Region r;
   if (!regionOf(p, &r)) return false;
   const uint8_t op = p[0];
-  const uint8_t ib = NG_NSTATE[op] ? 3 : 2;
-  const uint8_t* q = p + ib + NG_NIN[op];
+  const uint8_t ia = immAt(op);
+  const uint8_t* q = p + ia;
   const uint8_t* o = prog_[a];
   for (uint16_t pc = 0; pc < plen_[a]; pc += NG_ILEN[o[pc]]) {
     if (o[pc] != op) continue;
     Region ro;
     if (!regionOf(o + pc, &ro) || ro.a != r.a || ro.n != r.n) continue;
-    if (op != NG_BUFFER && NG_ILEN[op] - ib - NG_NIN[op] > 3) {           // looper/granular: ook dezelfde buffer
-      const BufDef &nb = bufs_[slot][q[3]], &ob = bufs_[a][o[pc + ib + NG_NIN[op] + 3]];
+    if (op != NG_BUFFER && NG_ILEN[op] - ia > 3) {                          // looper/granular: ook dezelfde buffer
+      const BufDef &nb = bufs_[slot][q[3]], &ob = bufs_[a][o[pc + ia + 3]];
       if (nb.off != ob.off || nb.size != ob.size) continue;
     }
     return false;
@@ -219,9 +225,9 @@ void NodeGraph::startNew(uint8_t slot) {
     const uint8_t op = p[pc];
     if (op == NG_BUFFER) { memset(word(r.a), 0, r.n * sizeof(float)); continue; }   // een nieuwe buffer begint leeg
 #ifdef NG_DAISYSP
-    const uint8_t* q = p + pc + 2 + NG_NIN[op];
+    const uint8_t* q = p + pc + immAt(op);
     dsp::Buf b = {nullptr, 0};
-    if (NG_ILEN[op] - 2 - NG_NIN[op] > 3 && bufs_[slot][q[3]].size) { b.mem = bufs_[slot][q[3]].mem; b.size = bufs_[slot][q[3]].size; }
+    if (NG_ILEN[op] - immAt(op) > 3 && bufs_[slot][q[3]].size) { b.mem = bufs_[slot][q[3]].mem; b.size = bufs_[slot][q[3]].size; }
     dsp::init(op, word(r.a), sr_, b);
 #endif
   }
@@ -284,16 +290,16 @@ void NodeGraph::handleFrame(uint8_t* data, size_t len) {
 
 void NodeGraph::cmdPing() {
   constexpr int kNdsp = NG_NTYPES - NG_DSP_FIRST;
-  uint8_t b[8 + NG_BITMAP_BYTES + 11 + 10 + 2 * kNdsp];
-  b[0] = NG_PROTOCOL_VERSION; b[1] = NG_MAX_CELLS; b[2] = NG_OUT_CELLS; b[3] = NG_NTYPES;
-  wr16(b + 4, NG_MAX_PROG); wr16(b + 6, NG_META_BYTES);
+  uint8_t b[10 + NG_BITMAP_BYTES + 11 + 10 + 2 * kNdsp];
+  b[0] = NG_PROTOCOL_VERSION; wr16(b + 1, NG_MAX_CELLS); wr16(b + 3, NG_OUT_CELLS); b[5] = NG_NTYPES;
+  wr16(b + 6, NG_MAX_PROG); wr16(b + 8, NG_META_BYTES);
   for (int i = 0; i < NG_BITMAP_BYTES; i++) {
-    b[8 + i] = NG_SUPPORTED[i];
+    b[10 + i] = NG_SUPPORTED[i];
 #ifdef NG_DAISYSP
-    b[8 + i] |= NG_SUPPORTED_DSP[i];
+    b[10 + i] |= NG_SUPPORTED_DSP[i];
 #endif
   }
-  uint8_t* q = b + 8 + NG_BITMAP_BYTES;
+  uint8_t* q = b + 10 + NG_BITMAP_BYTES;
   wr16(q, plen_[active_]); wr16(q + 2, NG_REPORT_HZ); wr16(q + 4, cellsDivMs);
   uint32_t sr = (uint32_t)(sr_ + 0.5f);
   q[6] = (uint8_t)sr; q[7] = (uint8_t)(sr >> 8); q[8] = (uint8_t)(sr >> 16); q[9] = (uint8_t)(sr >> 24);
@@ -314,17 +320,17 @@ void NodeGraph::cmdPing() {
 }
 
 void NodeGraph::cmdMemWrite(const uint8_t* p, size_t len) {
-  if (len < 2) { sendError(NG_ERR_BAD_LEN, 0); return; }
-  unsigned addr = p[0], n = p[1];
-  if (n == 0 || len != 2 + 4 * n) { sendError(NG_ERR_BAD_LEN, 0); return; }
-  if (addr + n > NG_MAX_CELLS) { sendError(NG_ERR_BAD_ADDR, (uint8_t)addr); return; }
-  for (unsigned i = 0; i < n; i++) m_[addr + i] = rdf(p + 2 + 4 * i);
+  if (len < 3) { sendError(NG_ERR_BAD_LEN, 0); return; }
+  unsigned addr = rd16(p), n = p[2];                     // [adres u16][n][n x float32]
+  if (n == 0 || len != 3 + 4 * n) { sendError(NG_ERR_BAD_LEN, 0); return; }
+  if (addr + n > NG_MAX_CELLS) { sendError(NG_ERR_BAD_ADDR, (uint16_t)addr); return; }
+  for (unsigned i = 0; i < n; i++) m_[addr + i] = rdf(p + 3 + 4 * i);
 }
 
 void NodeGraph::cmdProgWrite(const uint8_t* p, size_t len) {
   if (len < 3) { sendError(NG_ERR_BAD_LEN, 0); return; }
   size_t off = rd16(p), n = len - 2;
-  if (off + n > NG_MAX_PROG) { sendError(NG_ERR_TOO_BIG, (uint8_t)off); return; }
+  if (off + n > NG_MAX_PROG) { sendError(NG_ERR_TOO_BIG, (uint16_t)off); return; }
   uint8_t other = active_ ^ 1;
   if (!patching_) {                                      // begin van een wissel: de nieuwe buffer start als kopie van de draaiende
     memcpy(prog_[other], prog_[active_], NG_MAX_PROG);
@@ -340,7 +346,7 @@ void NodeGraph::buildBufTable(uint8_t slot) {
   const uint8_t* p = prog_[slot];
   for (uint16_t pc = 0; pc < plen_[slot]; pc += NG_ILEN[p[pc]]) {
     if (p[pc] != NG_BUFFER) continue;
-    const uint8_t* q = p + pc + 2;                       // [op][dst][id begin(3) grootte(3)], in woorden
+    const uint8_t* q = p + pc + immAt(NG_BUFFER);        // [op][dst][id begin(3) grootte(3)], in woorden
     BufDef& b = bufs_[slot][q[0]];
     b.off = rd24(q + 1); b.size = rd24(q + 4); b.mem = word(b.off);
   }
@@ -354,22 +360,22 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* co
     if (op >= NG_NTYPES) { *code = NG_ERR_BAD_OP; return false; }
     uint8_t il = NG_ILEN[op];
     if (il == 0 || pc + il > len || !supported(op)) { *code = NG_ERR_BAD_OP; return false; }
-    if ((unsigned)p[pc + 1] + NG_NOUT[op] > NG_OUT_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }   // alle uitgangscellen (midi.in: 4)
-    uint8_t nst = NG_NSTATE[op], ib = 2;
+    if ((unsigned)rd16(p + pc + 1) + NG_NOUT[op] > NG_OUT_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }   // alle uitgangscellen (midi.in: 4)
+    uint8_t nst = NG_NSTATE[op], ib = 3;
     if (nst) {
-      if ((unsigned)p[pc + 2] + nst > NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
-      ib = 3;
+      if ((unsigned)rd16(p + pc + 3) + nst > NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
+      ib = 5;
     }
     uint8_t nin = NG_NIN[op];
     for (uint8_t k = 0; k < nin; k++)
-      if (p[pc + ib + k] >= NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
+      if (rd16(p + pc + ib + 2 * k) >= NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
+    const uint8_t* q = p + pc + immAt(op);
     uint8_t lim = NG_IMMLIM[op];
-    if (lim && p[pc + ib + nin] >= lim) { *code = NG_ERR_BAD_IMM; return false; }
-    const uint8_t* q = p + pc + ib + nin;
+    if (lim && q[0] >= lim) { *code = NG_ERR_BAD_IMM; return false; }
     if (op == NG_BUFFER || op == NG_READ || op == NG_WRITE) {
       if (q[0] >= NG_NBUF || (op != NG_BUFFER && q[1] > 3)) { *code = NG_ERR_BAD_IMM; return false; }
     }
-    if (isDsp(op) && il - ib - nin > 3 && q[3] >= NG_NBUF) { *code = NG_ERR_BAD_IMM; return false; }
+    if (isDsp(op) && il - immAt(op) > 3 && q[3] >= NG_NBUF) { *code = NG_ERR_BAD_IMM; return false; }
     Region r;
     if (regionOf(p + pc, &r)) {                          // buffer/DaisySP-object: in de pool, uitgelijnd, en niet over een ander heen
       if (!inPool(r) || (op != NG_BUFFER && (r.a & 1))) { *code = NG_ERR_BAD_ADDR; return false; }
@@ -384,9 +390,9 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* co
 }
 
 void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
-  if (len != 3) { sendError(NG_ERR_BAD_LEN, 0); return; }
+  if (len != 4) { sendError(NG_ERR_BAD_LEN, 0); return; }
   size_t n = rd16(p);
-  uint8_t watch = p[2];
+  uint16_t watch = rd16(p + 2);
   if (n > NG_MAX_PROG) { sendError(NG_ERR_TOO_BIG, 0); return; }
   if (watch > NG_OUT_CELLS) { sendError(NG_ERR_BAD_ADDR, watch); return; }
   uint8_t other = active_ ^ 1;
@@ -397,7 +403,7 @@ void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
   uint8_t code = 0;
   if (!validate(prog_[other], n, &at, &code)) {
     patching_ = false;                                   // de draaiende graph blijft ongemoeid
-    sendError(code, (uint8_t)at);
+    sendError(code, at);
     return;
   }
   plen_[other] = (uint16_t)n;
@@ -405,7 +411,7 @@ void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
   if (!prepare(other, &at)) {                            // een nieuw object over geheugen dat nu nog in gebruik is: het draaiende programma blijft
     plen_[other] = 0;
     patching_ = false;
-    sendError(NG_ERR_BAD_ADDR, (uint8_t)at);
+    sendError(NG_ERR_BAD_ADDR, at);
     return;
   }
   startNew(other);                                       // nieuwe buffers wissen, nieuwe DaisySP-objecten starten (de rest houdt zijn toestand)
@@ -421,7 +427,7 @@ void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
 void NodeGraph::cmdMetaWrite(const uint8_t* p, size_t len) {
   if (len < 3) { sendError(NG_ERR_BAD_LEN, 0); return; }
   size_t off = rd16(p), n = len - 2;
-  if (off + n > NG_META_BYTES) { sendError(NG_ERR_BAD_ADDR, (uint8_t)off); return; }
+  if (off + n > NG_META_BYTES) { sendError(NG_ERR_BAD_ADDR, (uint16_t)off); return; }
   memcpy(meta_ + off, p + 2, n);
 }
 
@@ -444,19 +450,19 @@ bool NodeGraph::send(uint8_t cmd, const uint8_t* payload, size_t len) {
   return write_(enc, n, write_user_);
 }
 
-void NodeGraph::sendError(uint8_t code, uint8_t detail) {
-  uint8_t b[2] = {code, detail};
-  send(NG_EVT_ERROR, b, 2);
+void NodeGraph::sendError(uint8_t code, uint16_t detail) {
+  uint8_t b[3] = {code, (uint8_t)detail, (uint8_t)(detail >> 8)};   // detail u16: celadres of offset in het programma
+  send(NG_EVT_ERROR, b, 3);
 }
 
 bool NodeGraph::sendCells() {
   unsigned n = watch_ - sweep_;
   if (n > 16) n = 16;
-  uint8_t b[2 + 4 * 16];
-  b[0] = sweep_; b[1] = (uint8_t)n;
-  for (unsigned i = 0; i < n; i++) wrf(b + 2 + 4 * i, m_[sweep_ + i]);
-  if (!send(NG_EVT_CELLS, b, 2 + 4 * n)) return false;
-  sweep_ = (uint8_t)(sweep_ + n);
+  uint8_t b[3 + 4 * 16];
+  wr16(b, sweep_); b[2] = (uint8_t)n;
+  for (unsigned i = 0; i < n; i++) wrf(b + 3 + 4 * i, m_[sweep_ + i]);
+  if (!send(NG_EVT_CELLS, b, 3 + 4 * n)) return false;
+  sweep_ = (uint16_t)(sweep_ + n);
   if (sweep_ >= watch_) sweep_ = 0;
   return true;
 }
@@ -469,13 +475,13 @@ void NodeGraph::sendStats() {
 
 // Dump van de huidige graph naar de PC: een bericht per aanroep waar de verzendbuffer ruimte voor heeft.
 void NodeGraph::stepDump() {
-  uint8_t b[3 + 4 * 16 + 70];
+  uint8_t b[4 + 4 * 16 + 70];
   const uint8_t a = active_;
   while (dumpStage_) {
     const uint16_t plen = plen_[a];
     if (dumpStage_ == 1) {
-      b[0] = 0; wr16(b + 1, plen); b[3] = watch_;
-      if (!send(NG_EVT_DUMP, b, 4)) return;
+      b[0] = 0; wr16(b + 1, plen); wr16(b + 3, watch_);
+      if (!send(NG_EVT_DUMP, b, 5)) return;
       dumpStage_ = 2; dumpIdx_ = 0;
     } else if (dumpStage_ == 2) {
       if (dumpIdx_ >= plen) { dumpStage_ = 3; dumpIdx_ = 0; continue; }
@@ -488,9 +494,9 @@ void NodeGraph::stepDump() {
       if (dumpIdx_ >= NG_MAX_CELLS) { dumpStage_ = 4; dumpIdx_ = 0; continue; }
       unsigned n = NG_MAX_CELLS - dumpIdx_;
       if (n > 16) n = 16;
-      b[0] = 2; b[1] = (uint8_t)dumpIdx_; b[2] = (uint8_t)n;
-      for (unsigned i = 0; i < n; i++) wrf(b + 3 + 4 * i, m_[dumpIdx_ + i]);
-      if (!send(NG_EVT_DUMP, b, 3 + 4 * n)) return;
+      b[0] = 2; wr16(b + 1, dumpIdx_); b[3] = (uint8_t)n;
+      for (unsigned i = 0; i < n; i++) wrf(b + 4 + 4 * i, m_[dumpIdx_ + i]);
+      if (!send(NG_EVT_DUMP, b, 4 + 4 * n)) return;
       dumpIdx_ += n;
     } else if (dumpStage_ == 4) {
       if (dumpIdx_ == 0) {                               // de meta is groot (16 kB) maar meestal grotendeels leeg: alleen tot de laatste gebruikte byte
@@ -520,8 +526,8 @@ void NodeGraph::poll(uint32_t now) {
     if (send(NG_EVT_LEARNED, b, learnedLen_)) learned_ = false;
   }
   if (saveReq_ && !patching_) {
-    size_t n = serialize(blob_, sizeof blob_);
-    bool ok = n && save_ && save_(blob_, n, save_user_);
+    size_t n = serialize(g_blob, sizeof g_blob);
+    bool ok = n && save_ && save_(g_blob, n, save_user_);
     saveReq_ = false;
     if (ok) { uint8_t one = 1; send(NG_EVT_SAVED, &one, 1); }
     else sendError(NG_ERR_BAD_CMD, NG_CMD_SAVE);
@@ -549,7 +555,7 @@ void NodeGraph::poll(uint32_t now) {
 }
 
 // ---- permanent geheugen --------------------------------------------------------------
-// Beeld: [0xB8][versie][ntypes][plen u16][watch][div u16][pad..16][programma][cellen x4][meta][crc8]
+// Beeld: [0xB8][versie][ntypes][plen u16][watch u16][div u16][pad..16][programma][cellen x4][meta][crc8]
 size_t NodeGraph::serialize(uint8_t* buf, size_t cap) const {
   const uint8_t a = active_;
   const size_t plen = plen_[a];
@@ -557,7 +563,7 @@ size_t NodeGraph::serialize(uint8_t* buf, size_t cap) const {
   if (cap < total) return 0;
   memset(buf, 0, 16);
   buf[0] = 0xB8; buf[1] = NG_PROTOCOL_VERSION; buf[2] = NG_NTYPES;
-  wr16(buf + 3, (uint16_t)plen); buf[5] = watch_; wr16(buf + 6, cellsDivMs);
+  wr16(buf + 3, (uint16_t)plen); wr16(buf + 5, watch_); wr16(buf + 7, cellsDivMs);
   uint8_t* q = buf + 16;
   memcpy(q, prog_[a], plen); q += plen;
   for (int i = 0; i < NG_MAX_CELLS; i++, q += 4) wrf(q, m_[i]);
@@ -569,12 +575,12 @@ size_t NodeGraph::serialize(uint8_t* buf, size_t cap) const {
 bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
   if (len < 16 + 1 || buf[0] != 0xB8 || buf[1] != NG_PROTOCOL_VERSION || buf[2] != NG_NTYPES) return false;
   size_t plen = rd16(buf + 3);
-  if (plen > NG_MAX_PROG || buf[5] > NG_OUT_CELLS) return false;
+  if (plen > NG_MAX_PROG || rd16(buf + 5) > NG_OUT_CELLS) return false;
   size_t total = 16 + plen + NG_MAX_CELLS * 4 + NG_META_BYTES + 1;
   if (len < total || crc8(buf, total - 1) != buf[total - 1]) return false;
   uint16_t at; uint8_t code;
   if (!validate(buf + 16, plen, &at, &code)) return false;
-  uint16_t div = rd16(buf + 6);
+  uint16_t div = rd16(buf + 7);
   uint8_t other = active_ ^ 1;
   memcpy(prog_[other], buf + 16, plen);
   plen_[other] = (uint16_t)plen;
@@ -584,7 +590,7 @@ bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
   const uint8_t* q = buf + 16 + plen;
   for (int i = 0; i < NG_MAX_CELLS; i++, q += 4) m_[i] = rdf(q);
   memcpy(meta_, q, NG_META_BYTES);
-  watch_ = buf[5]; sweep_ = 0; patching_ = false;
+  watch_ = rd16(buf + 5); sweep_ = 0; patching_ = false;
   if (div) cellsDivMs = div;
   active_ = other;
   return true;
@@ -753,9 +759,11 @@ void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const
     const uint8_t op = p[0];
     const uint8_t il = NG_ILEN[op];
     const uint8_t nst = NG_NSTATE[op];
-    const uint8_t ib = nst ? 3 : 2;
-#define IN(k) m[p[ib + (k)]]
-#define ST(k) m[p[2] + (k)]
+    const uint8_t ib = nst ? 5 : 3;
+    const uint16_t dst = rd16(p + 1);
+    const uint8_t* const imm = p + immAt(op);            // bytes na de celadressen
+#define IN(k) m[rd16(p + ib + 2 * (k))]
+#define ST(k) m[rd16(p + 3) + (k)]
     float v = 0.0f;
     switch (op) {
       case NG_ADD: v = IN(0) + IN(1); break;
@@ -816,7 +824,7 @@ void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const
       }
       case NG_Z: v = IN(0); break;
       case NG_NUM: v = IN(0); break;
-      case NG_SLIDER: v = m[p[1]]; break;
+      case NG_SLIDER: v = m[dst]; break;
       case NG_DELTA: { float x = IN(0); v = x - ST(0); ST(0) = x; break; }
       case NG_CHANGE: { float x = IN(0), o = ST(0); v = x > o ? 1.0f : (x < o ? -1.0f : 0.0f); ST(0) = x; break; }
       case NG_COUNTER: {
@@ -844,9 +852,9 @@ void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const
         v = (float)x * (1.0f / 8388608.0f) - 1.0f;
         break;
       }
-      case NG_BUFFER: v = (float)curBuf_[p[ib]].size; break;
+      case NG_BUFFER: v = (float)curBuf_[imm[0]].size; break;
       case NG_WRITE: case NG_READ: {
-        const uint8_t* q = p + ib + NG_NIN[op];            // [id][modus]
+        const uint8_t* q = imm;                            // [id][modus]
         const BufDef& b = curBuf_[q[0]];
         int64_t i = (int64_t)floorf(IN(0));
         bool inside = b.size != 0;
@@ -905,15 +913,15 @@ void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const
       }
       case NG_SIN: { float x = IN(0); x -= floorf(x); v = sinf(6.28318530718f * x); break; }
       case NG_MTOF: v = 440.0f * exp2f((IN(0) - 69.0f) * (1.0f / 12.0f)); break;
-      case NG_ADC: { const float* src = in ? in[p[ib]] : nullptr; v = src ? src[s] : 0.0f; break; }
-      case NG_DAC: { v = IN(0); float* dst = out ? out[p[ib + 1]] : nullptr; if (dst) dst[s] = v; break; }
+      case NG_ADC: { const float* src = in ? in[imm[0]] : nullptr; v = src ? src[s] : 0.0f; break; }
+      case NG_DAC: { v = IN(0); float* dst = out ? out[imm[0]] : nullptr; if (dst) dst[s] = v; break; }
       case NG_MIDI_CC: v = chan_[chanOf(IN(0))].cc[ccOf(IN(1))] * (1.0f / 127.0f); break;
       case NG_MIDI_PITCH: v = (float)chan_[chanOf(IN(0))].note; break;
       case NG_MIDI_VEL: v = chan_[chanOf(IN(0))].vel * (1.0f / 127.0f); break;
       case NG_MIDI_GATE: v = b2f(chan_[chanOf(IN(0))].depth > 0); break;
       case NG_MIDI_BEND: v = chan_[chanOf(IN(0))].bend * (1.0f / 8192.0f); break;
       case NG_MIDI_IN:                                     // vier uitgangscellen: status, d1, d2, nieuw (validate controleert dst + 4)
-        m[p[1] + 1] = rawD1_; m[p[1] + 2] = rawD2_; m[p[1] + 3] = rawNew_;
+        m[dst + 1] = rawD1_; m[dst + 2] = rawD2_; m[dst + 3] = rawNew_;
         v = rawSt_;
         break;
       case NG_MIDI_CCOUT: {
@@ -975,13 +983,13 @@ void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const
           float x[NG_DSP_MAXIN];
           const uint8_t nin = NG_NIN[op];
           for (uint8_t k = 0; k < nin; k++) x[k] = IN(k);
-          dsp::process(op, word(rd24(p + ib + nin)), x, &m[p[1]]);
-          v = m[p[1]];
+          dsp::process(op, word(rd24(imm)), x, &m[dst]);
+          v = m[dst];
         }
 #endif
         break;
     }
-    m[p[1]] = v;
+    m[dst] = v;
 #undef IN
 #undef ST
     pc += il;
