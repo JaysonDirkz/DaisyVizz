@@ -2,8 +2,8 @@
 TARGET = ng_basic
 CPP_SOURCES = main.cpp ../../core/NodeGraph.cpp
 C_INCLUDES += -I../../core
-# buffers (nodes buffer/read/write) en de grote DaisySP-objecten (delay, chorus, phaser, ...) staan in de SDRAM:
-# 4 MB past niet in het interne RAM (libDaisy's core Makefile leest alleen C_DEFS, niet CPP_DEFS)
+# buffers (nodes buffer/read/write, 4 MB) en de DaisySP-pool (de rest van de SDRAM, op 4 MB na) staan in de SDRAM
+# (libDaisy's core Makefile leest alleen C_DEFS, niet CPP_DEFS). Andere grootte: C_DEFS += -DNG_DSP_POOL_BYTES=... of -DNG_DSP_SDRAM_RESERVE=...
 C_DEFS += -DNG_POOL_SDRAM
 
 LIBDAISY_DIR ?= ../../../../libDaisy

@@ -61,7 +61,7 @@ def slider_limits(node, spec):
 
 
 def is_dsp(spec) -> bool:
-    """DaisySP-node: een object op de MCU met een vast aantal instanties (slot in de instructie)."""
+    """DaisySP-node: een object op de MCU, met een instantienummer in de instructie (geheugen uit de pool van de MCU)."""
     return bool(spec.get("dsp"))
 
 
@@ -72,6 +72,7 @@ def holds_value(spec) -> bool:
 
 POOL = LIM["pool_floats"]
 NBUF = LIM["buffers"]
+DSP_SLOTS = LIM["dsp_slots"]                        # instantienummers voor DaisySP-boxes; het geheugen deelt de MCU zelf uit een pool
 MAXCH = 16                                          # maximaal aantal kanalen van een multikanaals draad
 
 
@@ -562,7 +563,7 @@ class _State:
         self.pend = set()
         self.shadow = {}         # cel -> raw voor cellen die de PC zelf beheert (constanten)
         self.bufs = {}           # buffernaam -> (begin, grootte) in het buffergeheugen van de MCU; blijft staan zolang de grootte gelijk is
-        self.dsp = {}            # uid -> (type, slot, buffer) van een DaisySP-box: de instantie op de MCU (buffer = (begin, grootte) of None)
+        self.dsp = {}            # uid -> (type, nummer, buffer) van een DaisySP-box: de instantie op de MCU (buffer = (begin, grootte) of None)
 
 
 class Device:
@@ -688,26 +689,24 @@ class Device:
                 raise GraphError(f"buffer '{name}' bestaat niet: maak hem met 'buffer {name} grootte'", uid)
             return tuple(bufs[name])
 
-        # DaisySP-instanties: een box houdt zijn slot (en dus de toestand op de MCU) zolang type en buffer gelijk blijven.
-        # De MCU start een instantie opnieuw als haar slot niet in het draaiende programma zat; een slot dat nu vrijkomt
-        # wordt daarom pas bij een volgende compilatie weer uitgedeeld (behalve als er geen ander vrij is).
+        # DaisySP-instanties: een box houdt zijn nummer (en dus geheugen en toestand op de MCU) zolang type en buffer gelijk blijven.
+        # De MCU geeft een instantie nieuw geheugen en start haar opnieuw als haar nummer niet met hetzelfde type in het draaiende
+        # programma zat; een nummer dat nu vrijkomt wordt daarom pas bij een volgende compilatie weer uitgedeeld (behalve als er geen ander is).
         freed = set()
         for uid in list(s.dsp):
             t, sl, b = s.dsp[uid]
             if uid not in nodes or uid in virtual or nodes[uid]["type"] != t or dsp_buffer(uid) != b:
                 del s.dsp[uid]
-                freed.add((t, sl))
+                freed.add(sl)
         for uid in real:
             sp = spec_of[uid]
             if not is_dsp(sp) or uid in s.dsp:
                 continue
-            t = nodes[uid]["type"]
-            taken = {sl for (tt, sl, _b) in s.dsp.values() if tt == t}
-            free = [sl for sl in range(sp["dsp"]["max"]) if sl not in taken]
+            taken = {sl for (_t, sl, _b) in s.dsp.values()}
+            free = [sl for sl in range(DSP_SLOTS) if sl not in taken]
             if not free:
-                raise GraphError(f"maximaal {sp['dsp']['max']} '{sp['name']}'-boxes (DaisySP-instanties op de MCU)", uid)
-            # liefst een slot dat niet in het vorige programma zat; is er geen ander, dan neemt de nieuwe box de toestand van de oude over
-            s.dsp[uid] = (t, min(free, key=lambda sl: ((t, sl) in freed, sl)), dsp_buffer(uid))
+                raise GraphError(f"maximaal {DSP_SLOTS} DaisySP-boxes", uid)
+            s.dsp[uid] = (nodes[uid]["type"], min(free, key=lambda sl: (sl in freed, sl)), dsp_buffer(uid))
 
         def bufbytes(uid):
             """Ruwe bytes achter een buffer/read/write-instructie: id (en begin+grootte, of modus); bij DaisySP: slot (en buffer-id)."""

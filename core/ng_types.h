@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-#define NG_PROTOCOL_VERSION 9
+#define NG_PROTOCOL_VERSION 10
 #define NG_DEFAULT_SAMPLE_RATE 48000
 #define NG_REPORT_HZ 1000
 #define NG_MAX_CELLS 250
@@ -40,6 +40,7 @@
 #define NG_ERR_BAD_IMM 6
 #define NG_ERR_TOO_BIG 7
 #define NG_ERR_BAD_VALUE 8
+#define NG_ERR_NO_MEM 9
 
 enum NgNodeType {
   NG_CONST = 0,
@@ -182,62 +183,11 @@ static const uint8_t NG_NIN[NG_NTYPES] = {0, 2, 1, 2, 2, 2, 2, 2, 1, 1, 2, 2, 2,
 static const uint8_t NG_IMMLIM[NG_NTYPES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NG_NADC, NG_NDAC, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 // aantal uitgangscellen (dst, dst+1, ...): 1, of meer bij een node met meerdere uitgangen (midi.in)
 static const uint8_t NG_NOUT[NG_NTYPES] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 5, 1, 1, 2, 1, 1, 1, 1, 2, 1, 1, 2, 1, 2, 1, 1, 1, 1, 1};
-// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][slot][buffer-id?]
+// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][instantie][buffer-id?]
 #define NG_DSP_FIRST 80
 #define NG_DSP_MAXIN 10
-// aantal instanties per DaisySP-type (de editor deelt de slots uit; 0 = geen DaisySP-node)
-static const uint8_t NG_DSP_MAX[NG_NTYPES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 8, 8, 4, 4, 8, 8, 8, 8, 8, 16, 16, 16, 16, 16, 8, 4, 4, 4, 4, 4, 4, 4, 4, 8, 4, 8, 2, 2, 8, 8, 8, 16, 8, 16, 8, 16, 8, 8, 4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 16, 8};
-#define NG_MAX_DSP_OSC 16
-#define NG_MAX_DSP_FM2 8
-#define NG_MAX_DSP_FORMANT 8
-#define NG_MAX_DSP_HARM 4
-#define NG_MAX_DSP_OSCBANK 4
-#define NG_MAX_DSP_VARSAW 8
-#define NG_MAX_DSP_VARSHAPE 8
-#define NG_MAX_DSP_VOSIM 8
-#define NG_MAX_DSP_ZOSC 8
-#define NG_MAX_DSP_GRAINLET 8
-#define NG_MAX_DSP_ADSR 16
-#define NG_MAX_DSP_ADENV 16
-#define NG_MAX_DSP_METRO 16
-#define NG_MAX_DSP_MAYTRIG 16
-#define NG_MAX_DSP_SAMPLEHOLD 16
-#define NG_MAX_DSP_SMOOTHRAND 8
-#define NG_MAX_DSP_BASSDRUM 4
-#define NG_MAX_DSP_SNARE 4
-#define NG_MAX_DSP_SYNTHBD 4
-#define NG_MAX_DSP_SYNTHSD 4
-#define NG_MAX_DSP_HIHAT 4
-#define NG_MAX_DSP_HIHAT_RING 4
-#define NG_MAX_DSP_AUTOWAH 4
-#define NG_MAX_DSP_CHORUS 4
-#define NG_MAX_DSP_DECIMATOR 8
-#define NG_MAX_DSP_FLANGER 4
-#define NG_MAX_DSP_OVERDRIVE 8
-#define NG_MAX_DSP_PHASER 2
-#define NG_MAX_DSP_PITCHSHIFT 2
-#define NG_MAX_DSP_SRR 8
-#define NG_MAX_DSP_TREMOLO 8
-#define NG_MAX_DSP_WAVEFOLDER 8
-#define NG_MAX_DSP_SVF 16
-#define NG_MAX_DSP_LADDER 8
-#define NG_MAX_DSP_ONEPOLE 16
-#define NG_MAX_DSP_SOAP 8
-#define NG_MAX_DSP_DCBLOCK 16
-#define NG_MAX_DSP_CLOCKEDNOISE 8
-#define NG_MAX_DSP_DUST 8
-#define NG_MAX_DSP_FRACTAL 4
-#define NG_MAX_DSP_PARTICLE 4
-#define NG_MAX_DSP_STRING 4
-#define NG_MAX_DSP_DRIP 4
-#define NG_MAX_DSP_MODAL 4
-#define NG_MAX_DSP_RESONATOR 4
-#define NG_MAX_DSP_STRINGVOICE 4
-#define NG_MAX_DSP_DELAY 4
-#define NG_MAX_DSP_LOOPER 2
-#define NG_MAX_DSP_GRANULAR 4
-#define NG_MAX_DSP_XFADE 16
-#define NG_MAX_DSP_LIMITER 8
+// aantal DaisySP-instanties per programma (instantienummers 0..NG_DSP_SLOTS-1, de editor deelt ze uit; het geheugen komt uit een pool)
+#define NG_DSP_SLOTS 128
 // PONG: welke nodetypes deze firmware kent (bitmap, bit i = type i); de DaisySP-nodes alleen met NG_DAISYSP
 #define NG_BITMAP_BYTES 17
 static const uint8_t NG_SUPPORTED[NG_BITMAP_BYTES] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 227, 0, 0, 0, 0, 0, 0, 0};

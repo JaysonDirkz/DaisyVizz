@@ -1131,12 +1131,12 @@ class Editor:
                 self.on_learned(ev[1], ev[2], ev[3])
             elif kind == "error":
                 name, detail = ev[1], ev[2]
-                uid = self.compiled.offsets.get(detail) if self.compiled and name in ("BAD_OP", "BAD_IMM") else None
+                uid = self.compiled.offsets.get(detail) if self.compiled and name in ("BAD_OP", "BAD_IMM", "NO_MEM") else None
                 if uid is not None:
                     top = self.compiled.owner.get(uid, uid)             # een box in een subpatch: ook de patcher-box rood
                     self.err_until[top] = self.err_until[uid] = time.time() + ERR_SHOW_S
                     uid = top
-                self.set_msg(f"MCU-fout {name} ({detail})"
+                self.set_msg((f"MCU-fout: het DaisySP-geheugen is vol" if name == "NO_MEM" else f"MCU-fout {name} ({detail})")
                              + (f" bij '{self.cv.text_of(uid)}'" if uid in self.cv.graph.nodes else ""))
                 self.resync()
             elif kind == "stats":
@@ -1173,6 +1173,10 @@ class Editor:
             parts.append(f"{s['max_load_us']} us/blok")
             if self.cpu >= LOAD_WARN:
                 color = ERR_RED
+        if s.get("dsp_cap_kb"):                                  # DaisySP-geheugen (pool op de MCU)
+            used, cap = s["dsp_used_kb"], s["dsp_cap_kb"]
+            fmt = (lambda kb: f"{kb / 1024:.1f} MB") if cap >= 4096 else (lambda kb: f"{kb} kB")
+            parts.append(f"DaisySP {fmt(used)} / {fmt(cap)}")
         if s["overruns"]:
             parts.append(f"{s['overruns']} overruns")
             color = ERR_RED

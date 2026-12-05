@@ -1,4 +1,4 @@
-"""Framing en berichten tussen PC en MCU (protocol versie 9).
+"""Framing en berichten tussen PC en MCU (protocol versie 10).
 
 Frame op de draad:  COBS( cmd | payload | crc8 ) + 0x00
 CRC-8: polynoom 0x07, startwaarde 0, over cmd+payload. Alle getallen little-endian.
@@ -209,7 +209,11 @@ def decode_stats(payload: bytes):
     ver, overruns, max_load_us, prog_len = struct.unpack("<BHHH", payload[:7])
     if len(payload) >= 9:
         blocksize = struct.unpack("<H", payload[7:9])[0]
-    return {"version": ver, "overruns": overruns, "max_load_us": max_load_us, "prog_len": prog_len, "blocksize": blocksize}
+    dsp_used = dsp_cap = 0                              # DaisySP-geheugen in kB (versie 10)
+    if len(payload) >= 13:
+        dsp_used, dsp_cap = struct.unpack("<HH", payload[9:13])
+    return {"version": ver, "overruns": overruns, "max_load_us": max_load_us, "prog_len": prog_len, "blocksize": blocksize,
+            "dsp_used_kb": dsp_used, "dsp_cap_kb": dsp_cap}
 
 
 def decode_activity(payload: bytes):

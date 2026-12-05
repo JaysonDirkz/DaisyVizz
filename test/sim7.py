@@ -29,10 +29,11 @@ def daisysp_dir():
 _EXE = {}
 
 
-def build_harness(dsp=False):
-    """Bouwt de harnas (een keer per proces); dsp=True: met DaisySP (-DNG_DAISYSP)."""
-    if dsp in _EXE:
-        return _EXE[dsp]
+def build_harness(dsp=False, defs=()):
+    """Bouwt de harnas (een keer per proces en variant); dsp=True: met DaisySP (-DNG_DAISYSP); defs: extra -D's (bijv. poolgroottes)."""
+    key = (dsp, tuple(defs))
+    if key in _EXE:
+        return _EXE[key]
     tmp = Path(tempfile.mkdtemp())
     exe = tmp / "harness7"
     lib = ROOT / "core"
@@ -47,15 +48,17 @@ def build_harness(dsp=False):
             o = tmp / f"dsp{k}.o"
             subprocess.run(["g++", "-std=c++14", "-O1", "-c", "-I", str(d / "Source"), "-I", str(d / "Source" / "Utility"), "-o", str(o), str(f)], check=True)
             objs.append(str(o))
-        cmd = cmd[:-1] + ["-DNG_DAISYSP", "-isystem", str(d / "Source"), str(lib / "NodeGraph.cpp"), str(lib / "NodeGraphDaisySP.cpp")] + objs
+        # op de PC is er geen SDRAM: geef de grote DaisySP-pool een vaste grootte (16 MB), tenzij de test zelf iets kiest
+        defs = list(defs) or ["NG_DSP_POOL_BYTES=16777216u"]
+        cmd = cmd[:-1] + ["-DNG_DAISYSP"] + [f"-D{d}" for d in defs] + ["-isystem", str(d / "Source"), str(lib / "NodeGraph.cpp"), str(lib / "NodeGraphDaisySP.cpp")] + objs
     subprocess.run(cmd, check=True)
-    _EXE[dsp] = exe
+    _EXE[key] = exe
     return exe
 
 
 class Harness7:
-    def __init__(self, dsp=False):
-        exe = build_harness(dsp)
+    def __init__(self, dsp=False, defs=()):
+        exe = build_harness(dsp, defs)
         self.p = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.parser = proto.FrameParser()
         self.events, self.out, self.midi_out = [], [[] for _ in range(10)], []

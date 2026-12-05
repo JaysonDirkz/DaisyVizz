@@ -73,6 +73,31 @@ static inline uint32_t nrpnKey(int ch, int num) { return 1u + (((uint32_t)ch << 
 #endif
 static float g_defaultPool[NG_POOL_FLOATS] NG_POOL_ATTR;
 
+// ---- geheugen voor de DaisySP-nodes ---------------------------------------------------------------------------------
+// NG_DSP_FAST_BYTES: intern RAM voor kleine objecten; NG_DSP_POOL_BYTES: de grote pool, met NG_POOL_SDRAM in de SDRAM.
+// Standaard krijgt de grote pool alles wat er van de 64 MB SDRAM van de Daisy Seed overblijft na de buffers en NG_DSP_SDRAM_RESERVE
+// (4 MB voor je eigen DSY_SDRAM_BSS-variabelen). Zet ze met -D om, of geef je eigen geheugen met setDspPool().
+#ifdef NG_DAISYSP
+#ifndef NG_DSP_FAST_BYTES
+#define NG_DSP_FAST_BYTES (64u * 1024u)
+#endif
+#ifndef NG_DSP_FAST_OBJ
+#define NG_DSP_FAST_OBJ 4096u                       // objecten tot zo groot gaan bij voorkeur in het snelle interne RAM
+#endif
+#ifndef NG_DSP_POOL_BYTES
+#if defined(NG_POOL_SDRAM)
+#ifndef NG_DSP_SDRAM_RESERVE
+#define NG_DSP_SDRAM_RESERVE (4u * 1024u * 1024u)
+#endif
+#define NG_DSP_POOL_BYTES (64u * 1024u * 1024u - (uint32_t)NG_POOL_FLOATS * 4u - NG_DSP_SDRAM_RESERVE)
+#else
+#define NG_DSP_POOL_BYTES 0u
+#endif
+#endif
+alignas(8) static uint8_t g_dspFast[(NG_DSP_FAST_BYTES) > 0 ? (NG_DSP_FAST_BYTES) : 8];
+alignas(8) static uint8_t g_dspBig[(NG_DSP_POOL_BYTES) > 0 ? (NG_DSP_POOL_BYTES) : 8] NG_POOL_ATTR;
+#endif
+
 NodeGraph::NodeGraph()
     : active_(0), patching_(false), watch_(0), invSr_(1.0f / NG_DEFAULT_SAMPLE_RATE), sr_(NG_DEFAULT_SAMPLE_RATE),
       mo_w_(0), mo_r_(0), learn_(false), learnNrpn_(false), learned_(false), learnedLen_(3), mstatus_(0), mcount_(0), msysex_(false),
@@ -90,6 +115,14 @@ NodeGraph::NodeGraph()
   plen_[0] = plen_[1] = 0;
   memset(bufs_, 0, sizeof bufs_);
   curBuf_ = bufs_[0];
+  memset(dsp_, 0, sizeof dsp_);
+  curDsp_ = dsp_[0];
+#ifdef NG_DAISYSP
+  dspMem_[0] = g_dspFast; dspCap_[0] = NG_DSP_FAST_BYTES;
+  dspMem_[1] = g_dspBig; dspCap_[1] = NG_DSP_POOL_BYTES;
+#else
+  dspMem_[0] = dspMem_[1] = nullptr; dspCap_[0] = dspCap_[1] = 0;
+#endif
   pool_ = g_defaultPool;
   poolN_ = NG_POOL_FLOATS;
   memset(m_, 0, sizeof m_);
@@ -115,36 +148,96 @@ static inline bool supported(uint8_t op) {
   return (NG_SUPPORTED[op >> 3] & (1u << (op & 7))) != 0;
 }
 
-// Start de DaisySP-instanties van programma `slot` die niet al (met dezelfde buffer) in het draaiende programma zitten.
-// Alleen vanuit de hoofdlus, voor de wissel: process() gebruikt die instanties dan nog niet. `all`: alle (deserialize, voor de audio start).
-void NodeGraph::dspStartNew(uint8_t slot, bool all) {
+void NodeGraph::setDspPool(void* fast, size_t fastBytes, void* big, size_t bigBytes) {
+  dspMem_[0] = (uint8_t*)fast; dspCap_[0] = fast ? fastBytes : 0;
+  dspMem_[1] = (uint8_t*)big; dspCap_[1] = big ? bigBytes : 0;
+}
+
+size_t NodeGraph::dspUsed() const {
+  size_t n = 0;
+  for (int i = 0; i < NG_DSP_SLOTS; i++) if (dsp_[active_][i].op) n += dsp_[active_][i].size;
+  return n;
+}
+
+#ifdef NG_DAISYSP
+// Eerste vrije plek van `size` bytes in een pool (pref eerst, dan de andere). Bezet is wat het draaiende programma gebruikt
+// plus wat programma `slot` al heeft; wat alleen in een ouder programma stond is vrij (process() draait in de audio-interrupt
+// op dezelfde kern, dus na de wissel gebruikt niemand het nog).
+bool NodeGraph::dspAlloc(uint8_t slot, uint32_t size, uint8_t pref, uint8_t* pool, uint32_t* off) const {
+  for (int t = 0; t < 2; t++) {
+    const uint8_t pl = (uint8_t)(t ? pref ^ 1 : pref);
+    const size_t cap = dspCap_[pl];
+    if (!dspMem_[pl] || size > cap) continue;
+    // kandidaten: het begin van de pool en het eind van elk bezet blok; de laagste die nergens overlapt
+    bool found = false;
+    uint32_t best = 0;
+    for (int c = -1; c < 2 * NG_DSP_SLOTS; c++) {
+      uint32_t at = 0;
+      if (c >= 0) {
+        const DspInst& e = dsp_[c < NG_DSP_SLOTS ? active_ : slot][c % NG_DSP_SLOTS];
+        if (!e.op || e.pool != pl) continue;
+        at = e.off + e.size;
+      }
+      if ((uint64_t)at + size > cap || (found && at >= best)) continue;
+      bool clash = false;
+      for (int k = 0; k < 2 * NG_DSP_SLOTS && !clash; k++) {
+        const DspInst& e = dsp_[k < NG_DSP_SLOTS ? active_ : slot][k % NG_DSP_SLOTS];
+        if (e.op && e.pool == pl && at < e.off + e.size && e.off < at + size) clash = true;
+      }
+      if (!clash) { best = at; found = true; }
+    }
+    if (found) { *pool = pl; *off = best; return true; }
+  }
+  return false;
+}
+#endif
+
+// Geheugen voor de DaisySP-instanties van programma `slot` (nog niet actief). keep: een instantie met hetzelfde nummer, type en
+// dezelfde buffer in het draaiende programma houdt haar geheugen (en toestand); de rest krijgt nieuw geheugen (fresh).
+// false: de pool is vol bij de instructie op *at; het draaiende programma blijft dan ongemoeid.
+bool NodeGraph::dspPrepare(uint8_t slot, bool keep, uint16_t* at) {
+  memset(dsp_[slot], 0, sizeof dsp_[slot]);
 #ifdef NG_DAISYSP
   const uint8_t a = active_;
   const uint8_t* p = prog_[slot];
   for (uint16_t pc = 0; pc < plen_[slot]; pc += NG_ILEN[p[pc]]) {
     const uint8_t op = p[pc];
     if (!isDsp(op)) continue;
-    const uint8_t* q = p + pc + 2 + NG_NIN[op];          // [slot][buffer-id?]
+    const uint8_t* q = p + pc + 2 + NG_NIN[op];          // [instantie][buffer-id?]
+    const uint8_t id = q[0];
     const bool hasBuf = NG_ILEN[op] - 2 - NG_NIN[op] > 1;
-    BufDef nb = {0, 0};
-    if (hasBuf) nb = bufs_[slot][q[1]];
-    bool running = false;
-    if (!all && slot != a) {
-      const uint8_t* r = prog_[a];
-      for (uint16_t rc = 0; rc < plen_[a] && !running; rc += NG_ILEN[r[rc]]) {
-        if (r[rc] != op || r[rc + 2 + NG_NIN[op]] != q[0]) continue;
-        if (!hasBuf) { running = true; break; }
-        const BufDef& ob = bufs_[a][r[rc + 3 + NG_NIN[op]]];
-        running = ob.off == nb.off && ob.size == nb.size;
-      }
+    DspInst& e = dsp_[slot][id];
+    e.op = op; e.buf = hasBuf ? q[1] : 0xFF; e.size = dsp::size(op);
+    const DspInst& o = dsp_[a][id];
+    bool same = keep && slot != a && o.op == op;
+    if (same && hasBuf) {
+      const BufDef &ob = bufs_[a][o.buf], &nb = bufs_[slot][e.buf];
+      same = ob.off == nb.off && ob.size == nb.size;
     }
-    if (running) continue;
-    dsp::Buf b = {nullptr, 0};
-    if (hasBuf && nb.size) { b.mem = pool_ + nb.off; b.size = nb.size; }
-    dsp::init(op, q[0], sr_, b);
+    if (same) { e.pool = o.pool; e.off = o.off; e.fresh = 0; continue; }
+    e.op = 0;                                            // nog niet bezet tijdens het zoeken
+    uint8_t pool; uint32_t off;
+    if (!dspAlloc(slot, dsp::size(op), dsp::size(op) <= NG_DSP_FAST_OBJ ? 0 : 1, &pool, &off)) { *at = pc; return false; }
+    e.op = op; e.pool = pool; e.off = off; e.fresh = 1;
   }
 #else
-  (void)slot; (void)all;
+  (void)keep; (void)at;
+#endif
+  return true;
+}
+
+// Start de nieuwe instanties van programma `slot`. Alleen vanuit de hoofdlus, voor de wissel: process() gebruikt ze dan nog niet.
+void NodeGraph::dspStartNew(uint8_t slot) {
+#ifdef NG_DAISYSP
+  for (int id = 0; id < NG_DSP_SLOTS; id++) {
+    const DspInst& e = dsp_[slot][id];
+    if (!e.op || !e.fresh) continue;
+    dsp::Buf b = {nullptr, 0};
+    if (e.buf != 0xFF && bufs_[slot][e.buf].size) { b.mem = pool_ + bufs_[slot][e.buf].off; b.size = bufs_[slot][e.buf].size; }
+    dsp::init(e.op, dspMem_[e.pool] + e.off, sr_, b);
+  }
+#else
+  (void)slot;
 #endif
 }
 
@@ -152,6 +245,7 @@ void NodeGraph::reset() {
   uint8_t other = active_ ^ 1;
   plen_[other] = 0;
   memset(bufs_[other], 0, sizeof bufs_[other]);
+  memset(dsp_[other], 0, sizeof dsp_[other]);
   active_ = other;                         // de audio draait vanaf het volgende blok een lege graph
   patching_ = false;
   watch_ = 0;
@@ -292,11 +386,11 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* co
         if (size == 0 || (uint64_t)off + size > poolN_) { *code = NG_ERR_BAD_IMM; return false; }
       } else if (q[1] > 3) { *code = NG_ERR_BAD_IMM; return false; }
     }
-    if (isDsp(op)) {                                     // [slot][buffer-id?]: slot binnen het aantal instanties, en geen twee boxes op een slot
+    if (isDsp(op)) {                                     // [instantie][buffer-id?]: nummer < NG_DSP_SLOTS en uniek in het programma
       const uint8_t* q = p + pc + ib + nin;
-      if (q[0] >= NG_DSP_MAX[op] || (il - ib - nin > 1 && q[1] >= NG_NBUF)) { *code = NG_ERR_BAD_IMM; return false; }
+      if (q[0] >= NG_DSP_SLOTS || (il - ib - nin > 1 && q[1] >= NG_NBUF)) { *code = NG_ERR_BAD_IMM; return false; }
       for (size_t rc = 0; rc < pc; rc += NG_ILEN[p[rc]])
-        if (p[rc] == op && p[rc + ib + nin] == q[0]) { *code = NG_ERR_BAD_IMM; return false; }
+        if (isDsp(p[rc]) && p[rc + 2 + NG_NIN[p[rc]]] == q[0]) { *code = NG_ERR_BAD_IMM; return false; }
     }
     pc += il;
   }
@@ -322,8 +416,13 @@ void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
   }
   plen_[other] = (uint16_t)n;
   buildBufTable(other);
+  if (!dspPrepare(other, true, &at)) {                   // DaisySP-geheugen vol: het draaiende programma blijft
+    patching_ = false;
+    sendError(NG_ERR_NO_MEM, (uint8_t)at);
+    return;
+  }
   clearChangedBuffers(other);
-  dspStartNew(other, false);                             // nieuwe DaisySP-instanties starten (de draaiende behouden hun toestand)
+  dspStartNew(other);                                    // nieuwe DaisySP-instanties starten (de draaiende behouden hun toestand)
   watch_ = watch;
   if (sweep_ >= watch_) sweep_ = 0;
   active_ = other;                                       // de wissel: een enkele schrijfactie, het audioblok erna draait het nieuwe programma
@@ -377,9 +476,11 @@ bool NodeGraph::sendCells() {
 }
 
 void NodeGraph::sendStats() {
-  uint8_t b[9];
+  uint8_t b[13];
   b[0] = NG_PROTOCOL_VERSION; wr16(b + 1, stats.overruns); wr16(b + 3, stats.max_load_us); wr16(b + 5, plen_[active_]); wr16(b + 7, (uint16_t)blk_);
-  if (send(NG_EVT_STATS, b, 9)) stats.max_load_us = 0;
+  size_t used = (dspUsed() + 1023) / 1024, cap = dspCapacity() / 1024;   // DaisySP-geheugen in kB (verzadigt op 65535)
+  wr16(b + 9, (uint16_t)(used > 65535 ? 65535 : used)); wr16(b + 11, (uint16_t)(cap > 65535 ? 65535 : cap));
+  if (send(NG_EVT_STATS, b, 13)) stats.max_load_us = 0;
 }
 
 // Dump van de huidige graph naar de PC: een bericht per aanroep waar de verzendbuffer ruimte voor heeft.
@@ -494,7 +595,8 @@ bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
   memcpy(prog_[other], buf + 16, plen);
   plen_[other] = (uint16_t)plen;
   buildBufTable(other);
-  dspStartNew(other, true);
+  if (!dspPrepare(other, false, &at)) return false;     // past niet (bijv. kleinere pool dan toen het bewaard werd): leeg starten
+  dspStartNew(other);
   const uint8_t* q = buf + 16 + plen;
   for (int i = 0; i < NG_MAX_CELLS; i++, q += 4) m_[i] = rdf(q);
   memcpy(meta_, q, NG_META_BYTES);
@@ -644,6 +746,7 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
   for (int ch = 0; ch < kAudioOut; ch++) if (out && out[ch]) memset(out[ch], 0, n * sizeof(float));
   blk_ = (uint32_t)n;
   curBuf_ = bufs_[a];
+  curDsp_ = dsp_[a];
   if (!plen) { mi_r_ = mi_w_; trackPeaks(in, nullptr, n); ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu; return; }
   for (size_t s = 0; s < n; s++) {
     uint8_t r = mi_r_;                                   // ruwe MIDI: hooguit een bericht per sample, zo ziet midi.in ze allemaal
@@ -885,11 +988,12 @@ void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const
       }
       default:
 #ifdef NG_DAISYSP
-        if (isDsp(op)) {                                   // [op][dst][ingangen...][slot]: uitgangen in dst, dst+1, ...
+        if (isDsp(op)) {                                   // [op][dst][ingangen...][instantie]: uitgangen in dst, dst+1, ...
           float x[NG_DSP_MAXIN];
           const uint8_t nin = NG_NIN[op];
           for (uint8_t k = 0; k < nin; k++) x[k] = IN(k);
-          dsp::process(op, p[ib + nin], x, &m[p[1]]);
+          const DspInst& d = curDsp_[p[ib + nin]];
+          dsp::process(op, dspMem_[d.pool] + d.off, x, &m[p[1]]);
           v = m[p[1]];
         }
 #endif

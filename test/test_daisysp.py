@@ -204,19 +204,58 @@ def test_state_and_slots(h):
     ok("nieuwe osc begint opnieuw (fase 0)", abs(y3[0]) < 1e-6 and abs(y3[1] - math.sin(2 * math.pi * 440 / SR)) < 1e-4, str(y3))
     ok("nieuwe osc: ander slot dan de verwijderde", dev._s.dsp[o2][1] != 0, str(dev._s.dsp))
 
-    # limiet: maximaal NG_MAX instanties per type
-    mx = LOOKUP["osc"]["dsp"]["max"]
+    # veel instanties van een type: alleen het aantal nummers (NG_DSP_SLOTS) en het geheugen begrenzen
     g = Graph()
-    for _ in range(mx):
+    for _ in range(40):
         g.add_node("osc")
     dev, c = load(h, g)
-    ok(f"{mx} osc's passen", not h.errors() and sorted(s for (_t, s, _b) in dev._s.dsp.values()) == list(range(mx)), str(h.errors()))
-    g.add_node("osc")
-    try:
-        dev.compile(g)
-        ok(f"osc nummer {mx + 1} wordt geweigerd", False)
-    except GraphError as e:
-        ok(f"osc nummer {mx + 1} wordt geweigerd", f"maximaal {mx}" in str(e), str(e))
+    ok("40 osc's (geen vast aantal per type meer)", not h.errors() and len(dev._s.dsp) == 40, str(h.errors()))
+
+
+def test_pool():
+    """Een kleine pool: wat niet past wordt geweigerd (NO_MEM) en het draaiende programma blijft; geheugen komt terug na verwijderen."""
+    big = 3 * 384024 + 1024                              # drie delays (DelayLine<float, 96000> + wrapper) en wat ruimte
+    h = Harness7(dsp=True, defs=("NG_DSP_FAST_BYTES=2048u", f"NG_DSP_POOL_BYTES={big}u"))
+    g = Graph()
+    a = g.add_node("adc", [0])
+    dl = []
+    for k in range(3):
+        d = g.add_node("delay", [3 + k]); g.connect(a, d, 0)
+        g.connect(d, g.add_node("dac", [k]), 0)
+        dl.append(d)
+    dev, c = load(h, g)
+    ok("pool: drie delays passen", not h.errors(), str(h.errors()))
+    d4 = g.add_node("delay", [9]); g.connect(a, d4, 0)
+    c2 = dev.compile(g); h.events.clear(); h.send_all(dev.frames(c2))
+    errs = h.errors()
+    ok("pool: de vierde delay -> NO_MEM bij die box", errs and errs[0][0] == "NO_MEM" and c2.offsets.get(errs[0][1]) == d4, str((errs, c2.offsets)))
+    h.adc(0, [1.0]); y = h.run(1)[0]; h.adc(0, [0.0]); y += h.run(8)[0]
+    ok("pool: het oude programma draait door (delay 3)", y[3] == 1.0, str(y))
+    # twee delays houden; de eerste steeds vervangen: dat kost tijdelijk ruimte voor oud en nieuw, en mag niet lekken
+    dev.reset()
+    g.remove_node(d4); g.remove_node(dl[2])
+    d1 = dl[0]
+    fails = 0
+    for k in range(30):
+        g.remove_node(d1)
+        d1 = g.add_node("delay", [3]); g.connect(a, d1, 0)
+        g.connect(d1, g.add_node("dac", [0]), 0)
+        c4 = dev.compile(g); h.events.clear(); h.send_all(dev.frames(c4)); h.run(1)
+        fails += bool(h.errors())
+    ok("pool: 30 keer een delay vervangen zonder NO_MEM (geheugen komt terug)", fails == 0, str(fails))
+    h.adc(0, [1.0]); y = h.run(1)[0]; h.adc(0, [0.0]); y += h.run(8)[0]
+    ok("pool: de vervangen delay werkt", y[3] == 1.0, str(y))
+    # kleine objecten: de snelle pool (2 kB) loopt vol, dan gaan ze naar de grote
+    g = Graph()
+    for _ in range(20):
+        g.add_node("svf")
+    dev, c = load(h, g)
+    ok("pool: kleine objecten passen ook in de grote pool als de snelle vol is", not h.errors(), str(h.errors()))
+    # STATS meldt het gebruik
+    h.events.clear(); h.poll(100000); h.poll(200000)
+    st = [proto.decode_stats(pl) for pl in h.of("STATS")]
+    ok("STATS: DaisySP-geheugen in kB", st and st[-1]["dsp_cap_kb"] == (2048 + big) // 1024 and st[-1]["dsp_used_kb"] > 0, str(st[-1:]))
+    h.close()
 
 
 def test_validation(h):
@@ -229,9 +268,11 @@ def test_validation(h):
         for dst, slot in ins:
             out += bytes([op, dst] + [200] * nin + [slot])
         return bytes(out)
-    for name, p, want in (("slot buiten het aantal instanties", prog((0, LOOKUP["osc"]["dsp"]["max"])), "BAD_IMM"),
-                          ("twee boxes op een slot", prog((0, 3), (1, 3)), "BAD_IMM"),
-                          ("twee slots", prog((0, 3), (1, 4)), None)):
+    slots = proto.SPEC["limits"]["dsp_slots"]
+    for name, p, want in (("instantienummer >= NG_DSP_SLOTS", prog((0, slots)), "BAD_IMM"),
+                          ("twee boxes op een nummer", prog((0, 3), (1, 3)), "BAD_IMM"),
+                          ("osc en adsr op een nummer", prog((0, 3)) + bytes([LOOKUP["adsr"]["id"], 1] + [200] * len(LOOKUP["adsr"]["inputs"]) + [3]), "BAD_IMM"),
+                          ("twee nummers", prog((0, 3), (1, 4)), None)):
         h.send(proto.msg_reset())
         h.events.clear()
         h.send(proto.msg_prog_write(0, p))
@@ -364,15 +405,15 @@ def test_memory_budget():
     root = Path(__file__).resolve().parent.parent
     o = Path(tempfile.mkdtemp()) / "dsp.o"
     subprocess.run(["arm-none-eabi-g++", "-std=gnu++14", "-O2", "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard", "-fno-exceptions", "-fno-rtti",
-                    "-DNG_DAISYSP", "-DNG_POOL_SDRAM", "-I", str(root / "core"), "-isystem", str(daisysp_dir() / "Source"), "-c", str(root / "core" / "NodeGraphDaisySP.cpp"), "-o", str(o)], check=True)
+                    "-DNG_DAISYSP", "-DNG_POOL_SDRAM", "-I", str(root / "core"), "-isystem", str(daisysp_dir() / "Source"), "-c", str(root / "core" / "NodeGraph.cpp"), "-o", str(o)], check=True)
     sec = {}
     for line in subprocess.run(["arm-none-eabi-size", "-A", str(o)], capture_output=True, text=True).stdout.splitlines():
         p = line.split()
         if len(p) >= 2 and p[1].isdigit():
             sec[p[0]] = int(p[1])
-    print(f"(Cortex-M7: DaisySP-instanties {sec.get('.bss', 0)} B intern RAM, {sec.get('.sdram_bss', 0)} B SDRAM)")
-    ok("Seed: kleine DaisySP-objecten < 64 kB intern RAM", sec.get(".bss", 0) < 64 * 1024, str(sec))
-    ok("Seed: grote DaisySP-objecten + buffers < 64 MB SDRAM", sec.get(".sdram_bss", 0) + 4 * proto.SPEC["limits"]["pool_floats"] < 64 * 1024 * 1024, str(sec))
+    print(f"(Cortex-M7, met NG_POOL_SDRAM: {sec.get('.bss', 0)} B intern RAM, {sec.get('.sdram_bss', 0)} B SDRAM)")
+    ok("Seed: snelle DaisySP-pool (+ kern) < 128 kB intern RAM", sec.get(".bss", 0) < 128 * 1024, str(sec))
+    ok("Seed: DaisySP-pool + buffers vullen de SDRAM tot op 4 MB na", 60 * 2**20 <= sec.get(".sdram_bss", 0) <= 64 * 2**20 - 4 * 2**20, str(sec))
 
 
 def main():
@@ -390,6 +431,7 @@ def main():
                 traceback.print_exc()
                 ok(f"{t.__name__} zonder uitzondering", False, repr(e))
         h.close()
+        test_pool()
         test_memory_budget()
     print(f"{PASS} geslaagd, {FAIL} mislukt")
     return 1 if FAIL else 0

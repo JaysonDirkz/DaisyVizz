@@ -24,6 +24,7 @@ def main_daisy():
     lim = spec["limits"]
     assert [n["id"] for n in nodes] == list(range(len(nodes)))
     assert lim["cells"] <= 255 and lim["out_cells"] <= 127 and lim["out_cells"] <= lim["cells"], "mc-verwijzingen >= 128 zijn voor virtuele boxes"
+    assert lim["dsp_slots"] <= 255
     assert lim["meta_bytes"] >= 2 * lim["out_cells"] and lim["prog_bytes"] <= 65535 and lim["meta_bytes"] <= 65535   # u16 offsets in het protocol
     L = [
         "// GENERATED door tools/gen_header.py uit shared/nodes.json - niet met de hand bewerken",
@@ -58,12 +59,11 @@ def main_daisy():
     first = next((i for i, d in enumerate(dsp) if d), len(nodes))
     assert all(dsp[first:]), "DaisySP-nodes staan achteraan in nodes.json"
     assert all(n["immlen"] == 1 + len(n["strs"]) and not n["state"] and not n["imm"] for n in nodes if n.get("dsp"))
-    L.append("// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][slot][buffer-id?]")
+    L.append("// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][instantie][buffer-id?]")
     L.append(f"#define NG_DSP_FIRST {first}")
     L.append(f"#define NG_DSP_MAXIN {max([len(n['inputs']) for n in nodes if n.get('dsp')] or [1])}")
-    L.append("// aantal instanties per DaisySP-type (de editor deelt de slots uit; 0 = geen DaisySP-node)")
-    L.append("static const uint8_t NG_DSP_MAX[NG_NTYPES] = {" + ", ".join(str(n["dsp"]["max"]) if n.get("dsp") else "0" for n in nodes) + "};")
-    L += [f"#define NG_MAX_{n['cname']} {n['dsp']['max']}" for n in nodes if n.get("dsp")]
+    L.append("// aantal DaisySP-instanties per programma (instantienummers 0..NG_DSP_SLOTS-1, de editor deelt ze uit; het geheugen komt uit een pool)")
+    L.append(f"#define NG_DSP_SLOTS {lim['dsp_slots']}")
     nb = (len(nodes) + 7) // 8
 
     def bitmap(sel):

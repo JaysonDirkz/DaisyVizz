@@ -4,10 +4,10 @@
 // (libDaisy: C_DEFS += -DNG_DAISYSP). Zonder NG_DAISYSP is dit bestand leeg en meldt de firmware de DaisySP-nodes niet
 // in PONG; de editor weigert ze dan.
 //
-// Elk DaisySP-type heeft een vast aantal instanties (NG_MAX_DSP_* in ng_types.h, uit "dsp.max" in shared/nodes.json).
-// De editor geeft elke box een eigen slot. Een instantie wordt bij een PROG_COMMIT in de hoofdlus (her)gestart als haar
-// slot nog niet in het draaiende programma zat; zo blijft de toestand (fases, filters, delays) bij het patchen staan.
-// Grote objecten (chorus, phaser, pitchshift, delay, ...) staan met -DNG_POOL_SDRAM in de SDRAM, net als de buffers.
+// Geheugen: NodeGraph deelt elke instantie uit een vaste pool uit (zie NG_DSP_POOL_BYTES / setDspPool in NodeGraph.h).
+// De editor geeft elke box een instantienummer (0..NG_DSP_SLOTS-1). Bij een PROG_COMMIT krijgt een instantie die nog niet
+// (met hetzelfde type en dezelfde buffer) in het draaiende programma zat nieuw geheugen en wordt ze in de hoofdlus gestart;
+// de rest houdt geheugen en toestand. Geheugen van verdwenen instanties komt meteen na de wissel vrij.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -22,12 +22,9 @@ struct Buf {                 // de buffer van een looper/granular (nullptr/0 = g
   uint32_t size;
 };
 
-// (her)start instantie `slot` van DaisySP-type `op` (alleen aanroepen als process() hem niet gebruikt)
-void init(uint8_t op, uint8_t slot, float sampleRate, Buf buf);
-// een sample: `in` heeft NG_NIN[op] waarden, `out` krijgt NG_NOUT[op] waarden
-void process(uint8_t op, uint8_t slot, const float* in, float* out);
-// RAM per type (bytes, alle instanties samen) en in totaal; big = in de SDRAM-sectie (met NG_POOL_SDRAM)
-size_t memoryUsed(bool big);
+uint32_t size(uint8_t op);                                            // bytes per instantie (veelvoud van 8)
+void init(uint8_t op, void* obj, float sampleRate, Buf buf);          // bouwt (placement-new) en start een instantie in `obj`
+void process(uint8_t op, void* obj, const float* in, float* out);     // een sample: NG_NIN[op] ingangen, NG_NOUT[op] uitgangen
 
 }  // namespace dsp
 }  // namespace ng

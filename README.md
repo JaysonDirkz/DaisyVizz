@@ -109,7 +109,7 @@ Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld g
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 
-## Protocol (versie 9)
+## Protocol (versie 10)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`.
@@ -121,8 +121,9 @@ De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 i
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
 
-Versie 9 voegt de DaisySP-nodes toe (nodetypes 80 en hoger): een instructie `[op][dst][ingangen...][slot][buffer-id?]`, met `slot` < `NG_DSP_MAX[op]` en
-nooit twee keer hetzelfde slot van een type in een programma (anders `ERROR(BAD_IMM)`). Een firmware zonder `NG_DAISYSP` meldt ze niet in de PONG-bitmap en weigert ze (`BAD_OP`).
+Versie 10 voegt de DaisySP-nodes toe (nodetypes 80 en hoger): een instructie `[op][dst][ingangen...][instantie][buffer-id?]`, met instantie < `NG_DSP_SLOTS` (128) en
+uniek in het programma (anders `ERROR(BAD_IMM)`). Het geheugen deelt de MCU zelf uit een pool; past een object niet, dan `ERROR(NO_MEM, offset)` en blijft het oude programma.
+`STATS` heeft daarvoor twee extra `u16`'s: DaisySP-geheugen in gebruik en totaal, in kB. Een firmware zonder `NG_DAISYSP` meldt de nodes niet in de PONG-bitmap en weigert ze (`BAD_OP`).
 Versie 8 verschilde van 7 alleen in de nummering van de nodetypes (de Arduino Nano-nodes zijn eruit). Editor en firmware moeten dezelfde versie hebben;
 een graph die een oudere firmware in het flash bewaarde wordt niet geladen (patchbestanden wel: die gebruiken namen).
 

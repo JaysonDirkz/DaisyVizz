@@ -1,8 +1,8 @@
 // DaisyVizz: de DaisySP-objecten van Electrosmith als nodes. Zie NodeGraphDaisySP.h.
 //
 // Alleen met -DNG_DAISYSP (en DaisySP in het include-pad); anders is dit bestand leeg.
-// Geen heap en geen statische constructors: elk type heeft een ruwe, uitgelijnde opslag voor NG_MAX_DSP_* instanties en een
-// instantie wordt met placement-new gebouwd als hij (her)start. Zo mag de opslag in de SDRAM staan, die pas na hw.Init() bruikbaar is.
+// Dit bestand kent alleen de typen: grootte, (her)start en een sample rekenen. Het geheugen komt uit de pools van NodeGraph
+// (NG_DSP_FAST_BYTES intern RAM, NG_DSP_POOL_BYTES SDRAM); een instantie wordt daar met placement-new gebouwd als hij (her)start.
 //
 // Elke wrapper roept een setter alleen aan als zijn ingang veranderd is (setters als Svf::SetFreq rekenen coefficienten uit),
 // en een trigger-ingang reageert op de stijgende flank (van <= 0 naar > 0).
@@ -16,17 +16,6 @@
 #include "daisysp.h"
 
 using namespace daisysp;
-
-// grote objecten (delays, chorus, phaser, ...) in de SDRAM, net als de buffers (zelfde sectie als DSY_SDRAM_BSS uit libDaisy)
-#if (defined(NG_POOL_SDRAM) || defined(NG_DSP_SDRAM)) && !defined(NG_DSP_BIG_ATTR)
-#define NG_DSP_BIG_ATTR __attribute__((section(".sdram_bss")))
-#endif
-#ifndef NG_DSP_BIG_ATTR
-#define NG_DSP_BIG_ATTR
-#endif
-#ifndef NG_DSP_SMALL_ATTR
-#define NG_DSP_SMALL_ATTR
-#endif
 
 namespace ng {
 namespace dsp {
@@ -650,54 +639,41 @@ struct WLimiter {
 };
 
 // ---- tabel ----------------------------------------------------------------------------------------------------------
-// X(cname, wrapper, SMALL/BIG): in dezelfde volgorde als in shared/nodes.json (gecontroleerd door de static_assert hieronder)
+// X(cname, wrapper): in dezelfde volgorde als in shared/nodes.json (gecontroleerd door de static_assert hieronder)
 #define NG_DSP_LIST(X)                                                                                   \
-  X(DSP_OSC, WOsc, SMALL) X(DSP_FM2, WFm2, SMALL) X(DSP_FORMANT, WFormant, SMALL) X(DSP_HARM, WHarm, SMALL) \
-  X(DSP_OSCBANK, WOscBank, SMALL) X(DSP_VARSAW, WVarSaw, SMALL) X(DSP_VARSHAPE, WVarShape, SMALL)          \
-  X(DSP_VOSIM, WVosim, SMALL) X(DSP_ZOSC, WZosc, SMALL) X(DSP_GRAINLET, WGrainlet, SMALL)                  \
-  X(DSP_ADSR, WAdsr, SMALL) X(DSP_ADENV, WAdEnv, SMALL) X(DSP_METRO, WMetro, SMALL)                         \
-  X(DSP_MAYTRIG, WMaytrig, SMALL) X(DSP_SAMPLEHOLD, WSampleHold, SMALL) X(DSP_SMOOTHRAND, WSmoothRand, SMALL) \
-  X(DSP_BASSDRUM, WBassDrum, SMALL) X(DSP_SNARE, WSnare, SMALL) X(DSP_SYNTHBD, WSynthBd, SMALL)             \
-  X(DSP_SYNTHSD, WSynthSd, SMALL) X(DSP_HIHAT, WHiHat, SMALL) X(DSP_HIHAT_RING, WHiHatRing, SMALL)          \
-  X(DSP_AUTOWAH, WAutowah, SMALL) X(DSP_CHORUS, WChorus, BIG) X(DSP_DECIMATOR, WDecimator, SMALL)           \
-  X(DSP_FLANGER, WFlanger, BIG) X(DSP_OVERDRIVE, WOverdrive, SMALL) X(DSP_PHASER, WPhaser, BIG)             \
-  X(DSP_PITCHSHIFT, WPitchShift, BIG) X(DSP_SRR, WSrr, SMALL) X(DSP_TREMOLO, WTremolo, SMALL)              \
-  X(DSP_WAVEFOLDER, WWavefolder, SMALL) X(DSP_SVF, WSvf, SMALL) X(DSP_LADDER, WLadder, SMALL)               \
-  X(DSP_ONEPOLE, WOnePole, SMALL) X(DSP_SOAP, WSoap, SMALL) X(DSP_DCBLOCK, WDcBlock, SMALL)                 \
-  X(DSP_CLOCKEDNOISE, WClockedNoise, SMALL) X(DSP_DUST, WDust, SMALL) X(DSP_FRACTAL, WFractal, SMALL)       \
-  X(DSP_PARTICLE, WParticle, SMALL) X(DSP_STRING, WString, BIG) X(DSP_DRIP, WDrip, SMALL)                   \
-  X(DSP_MODAL, WModal, SMALL) X(DSP_RESONATOR, WResonator, SMALL) X(DSP_STRINGVOICE, WStringVoice, BIG)     \
-  X(DSP_DELAY, WDelay, BIG) X(DSP_LOOPER, WLooper, SMALL) X(DSP_GRANULAR, WGranular, BIG)                \
-  X(DSP_XFADE, WXfade, SMALL) X(DSP_LIMITER, WLimiter, SMALL)
-
-#define NG_ATTR_SMALL NG_DSP_SMALL_ATTR
-#define NG_ATTR_BIG NG_DSP_BIG_ATTR
-#define NG_ISBIG_SMALL false
-#define NG_ISBIG_BIG true
-
-// opslag per type: ruwe bytes, geen constructors (de SDRAM is bij het opstarten nog niet bruikbaar)
-#define NG_STORE(C, W, WHERE) alignas(8) static uint8_t mem_##C[NG_MAX_##C * sizeof(W)] NG_ATTR_##WHERE;
-NG_DSP_LIST(NG_STORE)
-#undef NG_STORE
+  X(DSP_OSC, WOsc) X(DSP_FM2, WFm2) X(DSP_FORMANT, WFormant) X(DSP_HARM, WHarm) \
+  X(DSP_OSCBANK, WOscBank) X(DSP_VARSAW, WVarSaw) X(DSP_VARSHAPE, WVarShape)          \
+  X(DSP_VOSIM, WVosim) X(DSP_ZOSC, WZosc) X(DSP_GRAINLET, WGrainlet)                  \
+  X(DSP_ADSR, WAdsr) X(DSP_ADENV, WAdEnv) X(DSP_METRO, WMetro)                         \
+  X(DSP_MAYTRIG, WMaytrig) X(DSP_SAMPLEHOLD, WSampleHold) X(DSP_SMOOTHRAND, WSmoothRand) \
+  X(DSP_BASSDRUM, WBassDrum) X(DSP_SNARE, WSnare) X(DSP_SYNTHBD, WSynthBd)             \
+  X(DSP_SYNTHSD, WSynthSd) X(DSP_HIHAT, WHiHat) X(DSP_HIHAT_RING, WHiHatRing)          \
+  X(DSP_AUTOWAH, WAutowah) X(DSP_CHORUS, WChorus) X(DSP_DECIMATOR, WDecimator)           \
+  X(DSP_FLANGER, WFlanger) X(DSP_OVERDRIVE, WOverdrive) X(DSP_PHASER, WPhaser)             \
+  X(DSP_PITCHSHIFT, WPitchShift) X(DSP_SRR, WSrr) X(DSP_TREMOLO, WTremolo)              \
+  X(DSP_WAVEFOLDER, WWavefolder) X(DSP_SVF, WSvf) X(DSP_LADDER, WLadder)               \
+  X(DSP_ONEPOLE, WOnePole) X(DSP_SOAP, WSoap) X(DSP_DCBLOCK, WDcBlock)                 \
+  X(DSP_CLOCKEDNOISE, WClockedNoise) X(DSP_DUST, WDust) X(DSP_FRACTAL, WFractal)       \
+  X(DSP_PARTICLE, WParticle) X(DSP_STRING, WString) X(DSP_DRIP, WDrip)                   \
+  X(DSP_MODAL, WModal) X(DSP_RESONATOR, WResonator) X(DSP_STRINGVOICE, WStringVoice)     \
+  X(DSP_DELAY, WDelay) X(DSP_LOOPER, WLooper) X(DSP_GRANULAR, WGranular)                \
+  X(DSP_XFADE, WXfade) X(DSP_LIMITER, WLimiter)
 
 template <class W> void initT(void* p, float sr, Buf b) { (new (p) W())->init(sr, b); }
 template <class W> void runT(void* p, const float* in, float* out) { static_cast<W*>(p)->run(in, out); }
 
 struct Entry {
   uint8_t op;
-  bool big;
-  uint8_t* mem;
-  size_t size;
+  uint32_t size;                                     // bytes, een veelvoud van 8
   void (*init)(void*, float, Buf);
   void (*run)(void*, const float*, float*);
 };
 
-#define NG_ENTRY(C, W, WHERE) {NG_##C, NG_ISBIG_##WHERE, mem_##C, sizeof(W), &initT<W>, &runT<W>},
+#define NG_ENTRY(C, W) {NG_##C, (uint32_t)((sizeof(W) + 7) & ~(size_t)7), &initT<W>, &runT<W>},
 const Entry kTable[] = {NG_DSP_LIST(NG_ENTRY)};
 #undef NG_ENTRY
-const int kCount = (int)(sizeof kTable / sizeof kTable[0]);
 
-#define NG_OPS(C, W, WHERE) NG_##C,
+#define NG_OPS(C, W) NG_##C,
 constexpr uint8_t kOps[] = {NG_DSP_LIST(NG_OPS)};
 #undef NG_OPS
 constexpr bool inOrder(int i) { return i >= (int)sizeof kOps || (kOps[i] == NG_DSP_FIRST + i && inOrder(i + 1)); }
@@ -705,23 +681,11 @@ static_assert(inOrder(0) && sizeof kOps == NG_NTYPES - NG_DSP_FIRST, "NG_DSP_LIS
 
 }  // namespace
 
-void init(uint8_t op, uint8_t slot, float sampleRate, Buf buf) {
-  if (op < NG_DSP_FIRST || op >= NG_NTYPES || slot >= NG_DSP_MAX[op]) return;
-  const Entry& e = kTable[op - NG_DSP_FIRST];
-  e.init(e.mem + (size_t)slot * e.size, sampleRate, buf);
-}
+uint32_t size(uint8_t op) { return kTable[op - NG_DSP_FIRST].size; }
 
-void process(uint8_t op, uint8_t slot, const float* in, float* out) {
-  const Entry& e = kTable[op - NG_DSP_FIRST];           // validate() heeft op en slot al gecontroleerd
-  e.run(e.mem + (size_t)slot * e.size, in, out);
-}
+void init(uint8_t op, void* obj, float sampleRate, Buf buf) { kTable[op - NG_DSP_FIRST].init(obj, sampleRate, buf); }
 
-size_t memoryUsed(bool big) {
-  size_t n = 0;
-  for (int i = 0; i < kCount; i++)
-    if (kTable[i].big == big) n += kTable[i].size * NG_DSP_MAX[kTable[i].op];
-  return n;
-}
+void process(uint8_t op, void* obj, const float* in, float* out) { kTable[op - NG_DSP_FIRST].run(obj, in, out); }
 
 }  // namespace dsp
 }  // namespace ng
