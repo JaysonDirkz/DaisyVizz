@@ -1,86 +1,78 @@
 # DaisyVizz: specificaties
 
-Dit document beschrijft waar elke wijziging zich aan moet houden. Verandert er iets aan een van deze punten, pas dan dit document in
-dezelfde commit aan en zeg in de commit waarom. Getallen die uit `shared/nodes.json` komen staan daar; dit document noemt ze ter
-oriëntatie en verwijst naar de bron.
+specs
+* node editor die een audio mcu live configureerd
+* midi learn mogelijk op GUI objecten en constants
+* ondersteuning voor subpatches:
+    - openen door:
+        - dubbelklik rand van de box
+        - ctrl+linkermuisklik op de box
+* welke objecten (nodes)?
+    * alle c++ operators
+    * alle objecten uit de DaisySP library
+    * GUI bedienings objecten:
+        * slider
+        * potmeter
+        * number box
+        * toggle switch die 0 of 1 geeft
+        * trigger box die een flank geeft van 0 naar 1 naar 0 voor 1 tick
+    * GUI weergave objecten
+        * number box
+        * VU meter verticaal (gewoon een simpele balk zonder getallen)
+* audio IO limiet van 24 in 24 uit
+* feedback mogelijk zonder extra object:
+    * patchkabel wel een duidelijke afwijkend kleur geven.
 
-## 1. Doelplatform
+specs van de c++ core
+* laag cpu verbuik van de mcu bij veel nodes (100+ nodes moet zeker kunnen)
+* geen bugs
+* nooit vastlopen
+* zo veel mogelijk objecten kunnen gebruik
+* midi IO
+* aantal audio kanalen configureerbaar
+* bruikbaar op verschillende mcu's, sbc's of andere software zonder specifiek ondersteuning hiervoor moeten inbouwen en een makkelijk c++ interface is dan fijn. Dat houdt in, makkelijke connectie op:
+    - audio callback
+    - nvs geheugen
+    - midi IO
 
-| | |
-|---|---|
-| MCU | Electrosmith Daisy Seed: STM32H750, Cortex-M7 op 480 MHz, enkele kern, FPU enkelvoudige precisie |
-| Geheugen | intern RAM (budget voor de kern: 128 kB, zie 3), 64 MB SDRAM, QSPI-flash voor opslag |
-| Audio | 48 kHz, blokgrootte 48 (1 ms per blok); 10 ingangen en 10 uitgangen in de kern (`NG_NADC`/`NG_NDAC`) |
-| Verbinding | USB-CDC of UART naar de PC (115200 baud voor UART) |
-| Bibliotheken | de originele libDaisy en DaisySP van Electro-Smith; DaisySP (optioneel, `-DNG_DAISYSP`) vanaf master, niet de tag v1.0.0 (`LadderFilter`, `PitchShifter::Process(const float&)`) |
-| Programma | zonder DaisySP in de interne flash (128 kB, `APP_TYPE = BOOT_NONE`). Met DaisySP is de code ca. 160 kB: via de Daisy-bootloader uit het SRAM (`APP_TYPE = BOOT_SRAM`) met `core/STM32H750IB_sram_bss.lds` (libDaisy's `STM32H750IB_sram.lds` met `.bss` in het SRAM, want de statische data is groter dan het DTCM) |
-| Editor | Python 3 met Dear PyGui (`editor/`); compiler en protocol hebben geen GUI-afhankelijkheden |
-
-Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder DaisySP); draaien op een echte Daisy is **nog niet getest** (zie `core/README.md`).
-
-## 2. Taakverdeling editor en MCU
-
-- **Editor** (PC): compileert de graph naar bytecode, deelt **al het geheugen** in (cellen, DaisySP-objecten, buffers), weigert wat
-  niet past (bij de box), en houdt bij wat de MCU heeft, zodat hij alleen verschillen stuurt.
-- **MCU** (`core/`): voert de bytecode uit, **deelt zelf niets uit** (geen allocator, geen heap) en **controleert** alles wat binnenkomt:
-  een ongeldig programma geeft een `ERROR` en het draaiende programma blijft ongemoeid.
-- De MCU meldt in `PONG` wat de editor moet weten: versie, limieten, ondersteunde nodetypes, poolgroottes en de grootte van elk
-  DaisySP-object op deze firmware. De editor gebruikt die waarden, niet de standaardwaarden uit `nodes.json` (die gelden alleen zonder verbinding).
-
-## 3. Geheugen
-
-- **Een pool** van woorden van 4 bytes, in twee stukken achter elkaar in een adresruimte:
-  - **snel** (intern RAM, `NG_POOL_FAST_BYTES`, standaard `limits.pool_fast_bytes` = 48 kB): eerst de cellen (`limits.cells`), daarna kleine objecten (tot 4 kB);
-  - **groot** (SDRAM met `-DNG_POOL_SDRAM`, `NG_POOL_BIG_BYTES`): grote objecten en buffers. Standaard de hele SDRAM min 4 MB voor de gebruiker
-    (`NG_SDRAM_RESERVE`) min het opslagbeeld.
-- **Adressen:** cellen `u16`; pool-adressen (objecten, buffers) `u24` in woorden. Objecten staan op een even woordadres (8 bytes uitgelijnd).
-- **Budgetten** (afgedwongen door `test/test_daisysp.py`, met `arm-none-eabi-g++`):
-  - snel deel van de pool + `sizeof(ng::NodeGraph)` < 128 kB;
-  - alles in de SDRAM (`.sdram_bss`) ≤ 60 MB.
-- **Vrijgeven:** geheugen dat bij een compilatie vrijkomt wordt pas bij de **volgende** compilatie weer uitgedeeld: het oude programma
-  draait door tot de wissel, en de MCU start nieuwe objecten en wist nieuwe buffers vóór de wissel. De MCU weigert (`BAD_ADDR`) een
-  nieuw object of een nieuwe buffer die iets van het draaiende programma overlapt.
-- **Geen** `malloc`/`new` (behalve placement-new in de pool), geen statische constructors in `core/`, en de SDRAM **niet aanraken in een
-  constructor** (de SDRAM is pas na `hw.Init()` bruikbaar).
-
-## 4. Realtime-regels (`process()` draait in de audio-interrupt)
-
-- Geen allocatie, geen blokkerende aanroepen, geen I/O, geen lussen over de hele pool of het hele programma behalve het uitvoeren zelf.
-- Alles wat een nieuw programma voorbereidt (valideren, buffertabel, `decode()` van adressen naar pointers, objecten starten, buffers wissen)
-  gebeurt in de **hoofdlus, vóór de wissel**. De wissel is een enkele schrijfactie (`active_`).
-- **Programmawissel:** er zijn twee programmabuffers (bytecode en voorbereid programma). Patchen mag geen stilte of klik geven; de toestand
-  van wat blijft (fase, filters, delay-inhoud, buffers) blijft behouden.
-- Aanname: `process()` en de hoofdlus draaien op dezelfde kern (Daisy). Verandert dat, dan moet het vrijgeven van geheugen anders.
-- Een feedbacklus moet een `z` bevatten (precies een sample vertraging); de uitvoering is per sample.
-
-## 5. Bytecode en protocol
-
-- **Een bron:** `shared/nodes.json`. `core/ng_types.h` (`python3 tools/gen_header.py`) en `NODES.md` (`python3 tools/gen_docs.py`) worden
-  daaruit gegenereerd en **niet met de hand bewerkt**. Nieuwe DaisySP-nodes staan achteraan, in dezelfde volgorde als `NG_DSP_LIST`.
-- **Instructie:** `[op][dst u16][toestand u16?][ingangen u16...][imm u8?][ruwe bytes]`; DaisySP: ruwe bytes `[adres u24][buffer-id?]`;
-  `buffer`: `[id][adres u24][grootte u24]`. Lengte per type in `NG_ILEN` (≤ 255).
-- **Frames:** `COBS(cmd | payload | crc8) 0x00`, CRC-8 poly 0x07, little-endian, payload ≤ 200 bytes.
-- **Versie:** verhoog `protocol_version` bij **elke** wijziging aan berichten, bytecode, PONG/STATS of het opslagbeeld, en beschrijf het in de
-  versiegeschiedenis in `README.md` (sectie Protocol). Editor en firmware moeten dezelfde versie hebben; een opgeslagen beeld van een
-  andere versie wordt bij het opstarten geweigerd.
-- **Limieten** (`limits` in `nodes.json`): 2048 cellen waarvan 1024 boxcellen, programma 4096 bytes, meta 16384 bytes (posities en mc-tabel
-  tot byte 4096, daarna de complete patch), 16 buffers.
-
-## 6. Tests (moeten allemaal slagen voor een commit)
-
-```sh
-python3 test/test_daisy.py        # kern tegen float-referenties, protocol, hot-patch, opslaan, dump/adopt (g++ voor de PC)
-python3 test/test_daisysp.py      # DaisySP-nodes, geheugenindeling, validatie, geheugenbudget op de Seed (DaisySP + arm-none-eabi-g++)
-python3 test/test_patchstore.py   # de complete patch in de meta
-python3 test/test_canvas.py       # canvas-logica
-python3 test/test_editor_smoke.py # editor zonder echte GUI
-```
-
-DaisySP staat in `$DAISYSP_DIR` of naast deze repository. Zonder `arm-none-eabi-g++` slaat de geheugentest zichzelf over; draai hem
-dan ergens waar hij wel is voordat een wijziging aan geheugen of limieten wordt samengevoegd.
-
-## 7. Afspraken
-
-- Commentaar, meldingen en documentatie in het Nederlands; commitberichten in het Engels.
-- C++14, geen exceptions of RTTI in `core/`; de kern compileert zonder waarschuwingen met `-Wall -Wextra`.
-- Een wijziging aan het geheugen, de limieten of het protocol werkt ook `core/README.md`, `README.md` en dit document bij.
+specs van de node editor:
+* node editor bruikbaar op windows, mac, linux
+* node editor bevat:
+    - globale signaalweergave van:
+        - alle audio kanalen
+        - midi IO activiteit
+        - laatst ontvangen midi data
+        - laatste uitgaande midi data
+    - weergave terminal van error berichten
+    - opslaan knop voor de patch
+    - openen knop voor een patch
+    - cpu verbruik van de mcu
+    - instellingen interval GUI weergave (nu alleen number box)
+* patch openen door de .json file erin te slepen
+* delen van de patch kunnen kopieren/plakken, ook naar andere openstaande editors toe
+* objecten een nieuwe naam kunnen geven op deze verschillende manieren:
+    - dubbelklik op text
+    - box geselecteerd en dan enter
+    - F2
+    - je kan met je linkermuisknop ook altijd een deel van de text selecteren om te renamen
+* bij een selectie van:
+    - meerdere objecten met wel/niet patchkabels, optie met de rechtermuisknop:
+        - subpatch maken
+        - delete
+    - 1 object:
+        - subpatch maken
+        - rename
+        - delete
+    - subpatch:
+        - subpatch uitklappen
+        - subpatch openen
+        - rename
+        - delete
+* 1 of meerdere patchkabels kunnen selecteren en op een andere input of output kunnen aansluiten met de linkermuisknop, laat op de patchkabels ook altijd handvatten zien waar aan je kan slepen
+* kopieren door linkermuisknop slepen terwijl alt ingedrukt is (volgorde maakt niet uit)
+* ctrl+z, ctrl+y moet werken
+* F1 hulp menu met een lijst van alle objecten
+* nieuw object in canvas zetten met "N"
+* patchkabels altijd om objecten heen routen
+* objecten mogen elkaar niet overlappen
+* objecten snappen naar een uitlijning van uitgelijnde IO punten

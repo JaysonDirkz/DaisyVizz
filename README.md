@@ -134,7 +134,7 @@ Versie 8 verschilde van 7 alleen in de nummering van de nodetypes (de Arduino Na
 een graph die een oudere firmware in het flash bewaarde wordt niet geladen (patchbestanden wel: die gebruiken namen).
 
 ## Tests
-Zie ook [SPEC.md](SPEC.md): de specificaties en regels waar elke wijziging zich aan houdt.
+Zie ook [SPEC.md](SPEC.md) (wat DaisyVizz moet kunnen) en [DESIGN.md](DESIGN.md) (ontwerp en technische regels waar elke wijziging zich aan houdt).
 
 - `python3 test/test_daisysp.py`: de DaisySP-nodes met echte DaisySP-code (DaisySP in `$DAISYSP_DIR` of naast deze repository), plus een geheugencheck voor de Seed met `arm-none-eabi-g++` als die er is
 - `python3 test/test_daisy.py`: de bibliotheek (`test/harness7.cpp`, per sample, `test/sim7.py` met float-referenties): elke node tegen de referentie, audio in/uit, mc.adc/mc.dac, MIDI in/uit, learn,
