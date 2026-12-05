@@ -9,7 +9,7 @@
   "prog_bytes": 4096,
   "meta_bytes": 16384,
   "buffers": 16,
-  "pool_fast_bytes": 65536,
+  "pool_fast_bytes": 49152,
   "pool_big_bytes": 62885864
  },
  "io": {

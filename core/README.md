@@ -79,7 +79,7 @@ Hoe het werkt:
   De MCU meldt in PONG hoe groot de pool is en hoeveel bytes elk DaisySP-object op deze firmware inneemt (`sizeof`); de editor kiest het adres van elk object en elke
   buffer en zet het in de instructie. De MCU deelt zelf niets uit en heeft geen allocator of heap: hij controleert alleen de indeling (binnen de pool, uitgelijnd,
   niets overlapt; anders `BAD_ADDR` en blijft het oude programma). Past iets niet, dan meldt de editor dat bij de box, voordat er iets verstuurd wordt.
-- De pool heeft twee stukken: **snel** (intern RAM, `NG_POOL_FAST_BYTES`, standaard 64 kB, begint met de 2048 cellen = 8 kB) voor kleine objecten (tot 4 kB: oscillatoren,
+- De pool heeft twee stukken: **snel** (intern RAM, `NG_POOL_FAST_BYTES`, standaard 48 kB, begint met de 2048 cellen = 8 kB) voor kleine objecten (tot 4 kB: oscillatoren,
   filters, envelopes, drums, ...) en **groot** (`NG_POOL_BIG_BYTES`) voor grote objecten en buffers; is het ene vol, dan kiest de editor het andere. Met `-DNG_POOL_SDRAM`
   staat het grote stuk in de SDRAM en krijgt het standaard **alles van de 64 MB SDRAM van de Seed** op `NG_SDRAM_RESERVE` na (4 MB voor je eigen `DSY_SDRAM_BSS`) = 60 MB.
   Eigen geheugen: `graph.setPool(fast, n, big, m)` (voor de eerste commit). Ter indicatie (Cortex-M7): een `delay` kost 384 kB, `pitchshift` 128 kB, `phaser` 75 kB,
@@ -112,7 +112,7 @@ Hoe het werkt:
 
 ## Limieten (shared/nodes.json, sectie `daisy`)
 2048 cellen waarvan 1024 boxcellen (celadressen zijn `u16`), programma 4096 bytes (twee keer: de programmawissel), meta 16384 bytes (posities en mc-tabel tot byte 4096,
-daarna de complete patch van de editor), 16-bit offsets in het protocol. De kern zelf (`sizeof(ng::NodeGraph)`) is ca. 30 kB, plus 64 kB voor het snelle deel van de pool.
+daarna de complete patch van de editor), 16-bit offsets in het protocol. De kern zelf (`sizeof(ng::NodeGraph)`) is ca. 62 kB (waarvan 32 kB het voorbereide programma, twee keer), plus 48 kB voor het snelle deel van de pool.
 Opslagbeeld `ng::kBlobMax` (ca. 28,7 kB; de kern bouwt het in de SDRAM op): maak de kopie die je aan `PersistentStorage::Init` geeft `static`, niet op de stack
 (libDaisy's `PersistentStorage` houdt er twee in het RAM). Een beeld van een oudere versie (kleinere meta) wordt bij het opstarten geweigerd: de Daisy start dan een keer leeg.
 Alle waarden zijn float32; delen door 0 geeft 0, `%` is `fmodf`, bit-nodes werken op het gehele deel (naar beneden afgerond).

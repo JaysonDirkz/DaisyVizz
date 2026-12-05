@@ -442,8 +442,14 @@ def test_memory_budget():
         p = line.split()
         if len(p) >= 2 and p[1].isdigit():
             sec[p[0]] = int(p[1])
-    print(f"(Cortex-M7, met NG_POOL_SDRAM: {sec.get('.bss', 0)} B intern RAM, {sec.get('.sdram_bss', 0)} B SDRAM)")
-    ok("Seed: snel deel van de pool (+ kern) < 128 kB intern RAM", sec.get(".bss", 0) < 128 * 1024, str(sec))
+    # sizeof(ng::NodeGraph) (het object maak je zelf aan, dus het staat niet in .bss van NodeGraph.o)
+    src = o.parent / "sz.cpp"
+    src.write_text('#include "NodeGraph.h"\nextern "C" const unsigned ng_sz = sizeof(ng::NodeGraph);\n')
+    asm = subprocess.run(["arm-none-eabi-g++", "-std=gnu++14", "-O2", "-mcpu=cortex-m7", "-mthumb", "-I", str(root / "core"), "-S", str(src), "-o", "-"],
+                         capture_output=True, text=True, check=True).stdout
+    sz = int(asm.split("ng_sz:")[1].split()[1])
+    print(f"(Cortex-M7, met NG_POOL_SDRAM: {sec.get('.bss', 0)} B pool + {sz} B NodeGraph intern RAM, {sec.get('.sdram_bss', 0)} B SDRAM)")
+    ok("Seed: snel deel van de pool + NodeGraph < 128 kB intern RAM", sec.get(".bss", 0) + sz < 128 * 1024, str((sec, sz)))
     ok("Seed: het grote deel vult de SDRAM tot op 4 MB na", 64 * 2**20 - 4 * 2**20 - 64 <= sec.get(".sdram_bss", 0) <= 64 * 2**20 - 4 * 2**20, str(sec))
 
 

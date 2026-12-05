@@ -10,7 +10,7 @@
 #define NG_MAX_PROG 4096
 #define NG_META_BYTES 16384
 // standaardgrootte van de geheugenpool (bytes): snel deel (intern RAM, begint met de cellen) en groot deel (SDRAM, met NG_POOL_SDRAM)
-#define NG_POOL_FAST_DEFAULT 65536u
+#define NG_POOL_FAST_DEFAULT 49152u
 #define NG_POOL_BIG_DEFAULT 62885864u
 #define NG_NBUF 16
 #define NG_NADC 10

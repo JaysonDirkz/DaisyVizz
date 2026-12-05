@@ -75,7 +75,7 @@ class NodeGraph {
   // Adressen zijn woorden van 4 bytes. De pool bestaat uit twee stukken achter elkaar in die adresruimte:
   //   snel  (intern RAM)  woorden 0 .. fast/4-1: de cellen (0 .. NG_MAX_CELLS-1), daarna kleine objecten
   //   groot (SDRAM)       woorden fast/4 .. (fast+big)/4-1: grote objecten en buffers
-  // Standaard eigen arrays van NG_POOL_FAST_BYTES (64 kB) en NG_POOL_BIG_BYTES (met -DNG_POOL_SDRAM in de SDRAM: 64 MB min
+  // Standaard eigen arrays van NG_POOL_FAST_BYTES (48 kB) en NG_POOL_BIG_BYTES (met -DNG_POOL_SDRAM in de SDRAM: 64 MB min
   // NG_SDRAM_RESERVE = 4 MB voor je eigen DSY_SDRAM_BSS, dus 60 MB; zonder SDRAM 4 MB). Eigen geheugen: setPool() voor de eerste
   // PROG_COMMIT / deserialize(); beide 8-byte uitgelijnd, `fast` minstens 4 * NG_MAX_CELLS bytes (anders false en blijft de oude pool).
   bool setPool(void* fast, size_t fastBytes, void* big, size_t bigBytes);
@@ -110,7 +110,9 @@ class NodeGraph {
   bool prepare(uint8_t slot, uint16_t* at);                 // false: een nieuw object/buffer overlapt het draaiende programma
   void startNew(uint8_t slot);                              // nieuwe buffers wissen, nieuwe DaisySP-objecten starten
   // graph
-  void runSample(const uint8_t* prog, uint16_t plen, const float* const* in, float* const* out, size_t s);
+  union DWord { uintptr_t u; float* p; const uint8_t* b; void* v; };   // een woord van het voorbereide programma
+  void decode(uint8_t slot);                                 // bytecode van `slot` -> dec_[slot] (hoofdlus, voor de wissel)
+  void runSample(const DWord* w, const DWord* end, const float* const* in, float* const* out, size_t s);
   // midi
   void midiMsg(uint8_t status, uint8_t d1, uint8_t d2);
   void pushMidiOut(uint8_t a, uint8_t b, uint8_t c);
@@ -136,6 +138,8 @@ class NodeGraph {
   float* m_;                               // de cellen: het begin van het snelle deel van de pool
   uint8_t prog_[2][NG_MAX_PROG];
   uint16_t plen_[2];
+  DWord dec_[2][NG_MAX_PROG];              // voorbereid programma: celadressen als pointers (zie decode())
+  uint16_t dlen_[2];
   volatile uint8_t active_;
   bool patching_;
   uint16_t watch_;

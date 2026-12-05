@@ -69,6 +69,7 @@ static inline uint32_t rd24(const uint8_t* p) { return ((uint32_t)p[0] << 16) | 
 // Instructie: [op][dst u16][toestand u16?][ingangen u16...][imm?][ruwe bytes]. Celadressen zijn u16 (little-endian);
 // immAt(op) is waar de bytes na de celadressen beginnen.
 static inline uint8_t immAt(uint8_t op) { return (uint8_t)((NG_NSTATE[op] ? 5 : 3) + 2 * NG_NIN[op]); }
+static_assert(NG_MAX_PROG <= 4096, "de kop van een voorbereide instructie heeft 12 bits voor de offset");
 
 // ---- de geheugenpool ------------------------------------------------------------------------------------------------
 // Snel deel (intern RAM): de cellen en kleine objecten. Groot deel: met -DNG_POOL_SDRAM in de Daisy SDRAM (zelfde sectie als
@@ -114,7 +115,7 @@ NodeGraph::NodeGraph()
   for (int i = 0; i < kAudioIn; i++) inPk_[i] = 0.0f;
   for (int i = 0; i < kAudioOut; i++) outPk_[i] = 0.0f;
   midiInN_ = midiOutN_ = 0;
-  plen_[0] = plen_[1] = 0;
+  plen_[0] = plen_[1] = 0; dlen_[0] = dlen_[1] = 0;
   memset(bufs_, 0, sizeof bufs_);
   curBuf_ = bufs_[0];
   mem_[0] = g_poolFast; memW_[0] = (NG_POOL_FAST_BYTES) / 4;
@@ -151,7 +152,7 @@ bool NodeGraph::setPool(void* fast, size_t fastBytes, void* big, size_t bigBytes
   mem_[1] = (uint8_t*)big; memW_[1] = (uint32_t)(bigBytes / 8 * 2);
   m_ = (float*)fast;
   memset(m_, 0, NG_MAX_CELLS * sizeof(float));
-  plen_[0] = plen_[1] = 0;                               // een programma in de oude pool klopt niet meer
+  plen_[0] = plen_[1] = 0; dlen_[0] = dlen_[1] = 0;     // een programma in de oude pool klopt niet meer
   memset(bufs_, 0, sizeof bufs_);
   return true;
 }
@@ -235,7 +236,7 @@ void NodeGraph::startNew(uint8_t slot) {
 
 void NodeGraph::reset() {
   uint8_t other = active_ ^ 1;
-  plen_[other] = 0;
+  plen_[other] = 0; dlen_[other] = 0;
   memset(bufs_[other], 0, sizeof bufs_[other]);
   active_ = other;                         // de audio draait vanaf het volgende blok een lege graph
   patching_ = false;
@@ -409,11 +410,12 @@ void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
   plen_[other] = (uint16_t)n;
   buildBufTable(other);
   if (!prepare(other, &at)) {                            // een nieuw object over geheugen dat nu nog in gebruik is: het draaiende programma blijft
-    plen_[other] = 0;
+    plen_[other] = 0; dlen_[other] = 0;
     patching_ = false;
     sendError(NG_ERR_BAD_ADDR, at);
     return;
   }
+  decode(other);                                         // adressen -> pointers (de audio-kant rekent niets meer uit)
   startNew(other);                                       // nieuwe buffers wissen, nieuwe DaisySP-objecten starten (de rest houdt zijn toestand)
   watch_ = watch;
   if (sweep_ >= watch_) sweep_ = 0;
@@ -585,7 +587,8 @@ bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
   memcpy(prog_[other], buf + 16, plen);
   plen_[other] = (uint16_t)plen;
   buildBufTable(other);
-  if (!prepare(other, &at)) { plen_[other] = 0; return false; }
+  if (!prepare(other, &at)) { plen_[other] = 0; dlen_[other] = 0; return false; }
+  decode(other);
   startNew(other);
   const uint8_t* q = buf + 16 + plen;
   for (int i = 0; i < NG_MAX_CELLS; i++, q += 4) m_[i] = rdf(q);
@@ -731,8 +734,9 @@ void NodeGraph::trackPeaks(const float* const* in, float* const* out, size_t n) 
 
 void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
   const uint8_t a = active_;
-  const uint8_t* prog = prog_[a];
   const uint16_t plen = plen_[a];
+  const DWord* const dec = dec_[a];
+  const uint16_t dlen = dlen_[a];
   for (int ch = 0; ch < kAudioOut; ch++) if (out && out[ch]) memset(out[ch], 0, n * sizeof(float));
   blk_ = (uint32_t)n;
   curBuf_ = bufs_[a];
@@ -745,25 +749,24 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
     } else {
       rawNew_ = 0.0f;
     }
-    runSample(prog, plen, in, out, s);
+    runSample(dec, dec + dlen, in, out, s);
   }
   trackPeaks(in, out, n);
   ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu;
 }
 
-void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const* in, float* const* out, size_t s) {
-  float* const m = m_;
-  uint16_t pc = 0;
-  while (pc < plen) {
-    const uint8_t* p = prog + pc;
-    const uint8_t op = p[0];
-    const uint8_t il = NG_ILEN[op];
-    const uint8_t nst = NG_NSTATE[op];
-    const uint8_t ib = nst ? 5 : 3;
-    const uint16_t dst = rd16(p + 1);
-    const uint8_t* const imm = p + immAt(op);            // bytes na de celadressen
-#define IN(k) m[rd16(p + ib + 2 * (k))]
-#define ST(k) m[rd16(p + 3) + (k)]
+// Het voorbereide programma (zie decode()): per instructie een kop, dan pointers naar de cellen, eventueel een extra pointer.
+void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* const* in, float* const* out, size_t s) {
+  while (w < end) {
+    const uint32_t head = (uint32_t)w[0].u;
+    const uint8_t op = (uint8_t)head;
+    const uint32_t pc = (head >> 8) & 0xFFFu;              // offset in de bytecode (noise)
+    const uint8_t ib = NG_NSTATE[op] ? 3 : 2;
+    float* const dst = w[1].p;
+    const DWord extra = w[ib + NG_NIN[op]];               // imm-bytes in de bytecode, of het DaisySP-object
+    const uint8_t* const imm = extra.b;
+#define IN(k) (*w[ib + (k)].p)
+#define ST(k) (w[2].p[k])
     float v = 0.0f;
     switch (op) {
       case NG_ADD: v = IN(0) + IN(1); break;
@@ -824,7 +827,7 @@ void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const
       }
       case NG_Z: v = IN(0); break;
       case NG_NUM: v = IN(0); break;
-      case NG_SLIDER: v = m[dst]; break;
+      case NG_SLIDER: v = *dst; break;
       case NG_DELTA: { float x = IN(0); v = x - ST(0); ST(0) = x; break; }
       case NG_CHANGE: { float x = IN(0), o = ST(0); v = x > o ? 1.0f : (x < o ? -1.0f : 0.0f); ST(0) = x; break; }
       case NG_COUNTER: {
@@ -921,7 +924,7 @@ void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const
       case NG_MIDI_GATE: v = b2f(chan_[chanOf(IN(0))].depth > 0); break;
       case NG_MIDI_BEND: v = chan_[chanOf(IN(0))].bend * (1.0f / 8192.0f); break;
       case NG_MIDI_IN:                                     // vier uitgangscellen: status, d1, d2, nieuw (validate controleert dst + 4)
-        m[dst + 1] = rawD1_; m[dst + 2] = rawD2_; m[dst + 3] = rawNew_;
+        dst[1] = rawD1_; dst[2] = rawD2_; dst[3] = rawNew_;
         v = rawSt_;
         break;
       case NG_MIDI_CCOUT: {
@@ -983,17 +986,48 @@ void NodeGraph::runSample(const uint8_t* prog, uint16_t plen, const float* const
           float x[NG_DSP_MAXIN];
           const uint8_t nin = NG_NIN[op];
           for (uint8_t k = 0; k < nin; k++) x[k] = IN(k);
-          dsp::process(op, word(rd24(imm)), x, &m[dst]);
-          v = m[dst];
+          dsp::process(op, extra.v, x, dst);
+          v = *dst;
         }
 #endif
         break;
     }
-    m[dst] = v;
+    *dst = v;
 #undef IN
 #undef ST
-    pc += il;
+    w += head >> 20;
   }
+}
+
+// Zet de (gevalideerde) bytecode van programma `slot` om naar DWords, zodat process() geen adressen meer hoeft uit te rekenen:
+// [kop: op | pc << 8 | lengte << 20][dst][toestand?][ingang...][extra?]. Een celadres wordt een float*, de bytes na de
+// celadressen een pointer erheen (imm, buffer-id), en een DaisySP-object een pointer naar het object in de pool.
+// Elke instructie heeft minstens een celadres (2 bytes) plus de opcode, dus nooit meer DWords dan bytes: NG_MAX_PROG is genoeg.
+void NodeGraph::decode(uint8_t slot) {
+  const uint8_t* p = prog_[slot];
+  DWord* w = dec_[slot];
+  uint16_t n = 0;
+  for (uint16_t pc = 0; pc < plen_[slot]; pc += NG_ILEN[p[pc]]) {
+    const uint8_t* q = p + pc;
+    const uint8_t op = q[0];
+    const uint8_t nst = NG_NSTATE[op], nin = NG_NIN[op];
+    const bool extra = NG_ILEN[op] > immAt(op);
+    const uint8_t len = (uint8_t)(2 + (nst ? 1 : 0) + nin + (extra ? 1 : 0));
+    DWord* d = w + n;
+    d[0].u = (uintptr_t)op | ((uintptr_t)pc << 8) | ((uintptr_t)len << 20);
+    d[1].p = m_ + rd16(q + 1);
+    uint8_t k = 2;
+    if (nst) d[k++].p = m_ + rd16(q + 3);
+    for (uint8_t i = 0; i < nin; i++) d[k++].p = m_ + rd16(q + (nst ? 5 : 3) + 2 * i);
+    if (extra) {
+      d[k].b = q + immAt(op);
+#ifdef NG_DAISYSP
+      if (isDsp(op)) d[k].v = word(rd24(q + immAt(op)));
+#endif
+    }
+    n = (uint16_t)(n + len);
+  }
+  dlen_[slot] = n;
 }
 
 }  // namespace ng

@@ -1,0 +1,85 @@
+# DaisyVizz: specificaties
+
+Dit document beschrijft waar elke wijziging zich aan moet houden. Verandert er iets aan een van deze punten, pas dan dit document in
+dezelfde commit aan en zeg in de commit waarom. Getallen die uit `shared/nodes.json` komen staan daar; dit document noemt ze ter
+oriëntatie en verwijst naar de bron.
+
+## 1. Doelplatform
+
+| | |
+|---|---|
+| MCU | Electrosmith Daisy Seed: STM32H750, Cortex-M7 op 480 MHz, enkele kern, FPU enkelvoudige precisie |
+| Geheugen | intern RAM (budget voor de kern: 128 kB, zie 3), 64 MB SDRAM, QSPI-flash voor opslag |
+| Audio | 48 kHz, blokgrootte 48 (1 ms per blok); 10 ingangen en 10 uitgangen in de kern (`NG_NADC`/`NG_NDAC`) |
+| Verbinding | USB-CDC of UART naar de PC (115200 baud voor UART) |
+| Bibliotheken | libDaisy (firmware), DaisySP (optioneel, `-DNG_DAISYSP`) |
+| Editor | Python 3 met Dear PyGui (`editor/`); compiler en protocol hebben geen GUI-afhankelijkheden |
+
+Draaien op een echte Daisy en een complete firmware linken met libDaisy zijn **nog niet getest** (zie `core/README.md`).
+
+## 2. Taakverdeling editor en MCU
+
+- **Editor** (PC): compileert de graph naar bytecode, deelt **al het geheugen** in (cellen, DaisySP-objecten, buffers), weigert wat
+  niet past (bij de box), en houdt bij wat de MCU heeft, zodat hij alleen verschillen stuurt.
+- **MCU** (`core/`): voert de bytecode uit, **deelt zelf niets uit** (geen allocator, geen heap) en **controleert** alles wat binnenkomt:
+  een ongeldig programma geeft een `ERROR` en het draaiende programma blijft ongemoeid.
+- De MCU meldt in `PONG` wat de editor moet weten: versie, limieten, ondersteunde nodetypes, poolgroottes en de grootte van elk
+  DaisySP-object op deze firmware. De editor gebruikt die waarden, niet de standaardwaarden uit `nodes.json` (die gelden alleen zonder verbinding).
+
+## 3. Geheugen
+
+- **Een pool** van woorden van 4 bytes, in twee stukken achter elkaar in een adresruimte:
+  - **snel** (intern RAM, `NG_POOL_FAST_BYTES`, standaard `limits.pool_fast_bytes` = 48 kB): eerst de cellen (`limits.cells`), daarna kleine objecten (tot 4 kB);
+  - **groot** (SDRAM met `-DNG_POOL_SDRAM`, `NG_POOL_BIG_BYTES`): grote objecten en buffers. Standaard de hele SDRAM min 4 MB voor de gebruiker
+    (`NG_SDRAM_RESERVE`) min het opslagbeeld.
+- **Adressen:** cellen `u16`; pool-adressen (objecten, buffers) `u24` in woorden. Objecten staan op een even woordadres (8 bytes uitgelijnd).
+- **Budgetten** (afgedwongen door `test/test_daisysp.py`, met `arm-none-eabi-g++`):
+  - snel deel van de pool + `sizeof(ng::NodeGraph)` < 128 kB;
+  - alles in de SDRAM (`.sdram_bss`) ≤ 60 MB.
+- **Vrijgeven:** geheugen dat bij een compilatie vrijkomt wordt pas bij de **volgende** compilatie weer uitgedeeld: het oude programma
+  draait door tot de wissel, en de MCU start nieuwe objecten en wist nieuwe buffers vóór de wissel. De MCU weigert (`BAD_ADDR`) een
+  nieuw object of een nieuwe buffer die iets van het draaiende programma overlapt.
+- **Geen** `malloc`/`new` (behalve placement-new in de pool), geen statische constructors in `core/`, en de SDRAM **niet aanraken in een
+  constructor** (de SDRAM is pas na `hw.Init()` bruikbaar).
+
+## 4. Realtime-regels (`process()` draait in de audio-interrupt)
+
+- Geen allocatie, geen blokkerende aanroepen, geen I/O, geen lussen over de hele pool of het hele programma behalve het uitvoeren zelf.
+- Alles wat een nieuw programma voorbereidt (valideren, buffertabel, `decode()` van adressen naar pointers, objecten starten, buffers wissen)
+  gebeurt in de **hoofdlus, vóór de wissel**. De wissel is een enkele schrijfactie (`active_`).
+- **Programmawissel:** er zijn twee programmabuffers (bytecode en voorbereid programma). Patchen mag geen stilte of klik geven; de toestand
+  van wat blijft (fase, filters, delay-inhoud, buffers) blijft behouden.
+- Aanname: `process()` en de hoofdlus draaien op dezelfde kern (Daisy). Verandert dat, dan moet het vrijgeven van geheugen anders.
+- Een feedbacklus moet een `z` bevatten (precies een sample vertraging); de uitvoering is per sample.
+
+## 5. Bytecode en protocol
+
+- **Een bron:** `shared/nodes.json`. `core/ng_types.h` (`python3 tools/gen_header.py`) en `NODES.md` (`python3 tools/gen_docs.py`) worden
+  daaruit gegenereerd en **niet met de hand bewerkt**. Nieuwe DaisySP-nodes staan achteraan, in dezelfde volgorde als `NG_DSP_LIST`.
+- **Instructie:** `[op][dst u16][toestand u16?][ingangen u16...][imm u8?][ruwe bytes]`; DaisySP: ruwe bytes `[adres u24][buffer-id?]`;
+  `buffer`: `[id][adres u24][grootte u24]`. Lengte per type in `NG_ILEN` (≤ 255).
+- **Frames:** `COBS(cmd | payload | crc8) 0x00`, CRC-8 poly 0x07, little-endian, payload ≤ 200 bytes.
+- **Versie:** verhoog `protocol_version` bij **elke** wijziging aan berichten, bytecode, PONG/STATS of het opslagbeeld, en beschrijf het in de
+  versiegeschiedenis in `README.md` (sectie Protocol). Editor en firmware moeten dezelfde versie hebben; een opgeslagen beeld van een
+  andere versie wordt bij het opstarten geweigerd.
+- **Limieten** (`limits` in `nodes.json`): 2048 cellen waarvan 1024 boxcellen, programma 4096 bytes, meta 16384 bytes (posities en mc-tabel
+  tot byte 4096, daarna de complete patch), 16 buffers.
+
+## 6. Tests (moeten allemaal slagen voor een commit)
+
+```sh
+python3 test/test_daisy.py        # kern tegen float-referenties, protocol, hot-patch, opslaan, dump/adopt (g++ voor de PC)
+python3 test/test_daisysp.py      # DaisySP-nodes, geheugenindeling, validatie, geheugenbudget op de Seed (DaisySP + arm-none-eabi-g++)
+python3 test/test_patchstore.py   # de complete patch in de meta
+python3 test/test_canvas.py       # canvas-logica
+python3 test/test_editor_smoke.py # editor zonder echte GUI
+```
+
+DaisySP staat in `$DAISYSP_DIR` of naast deze repository. Zonder `arm-none-eabi-g++` slaat de geheugentest zichzelf over; draai hem
+dan ergens waar hij wel is voordat een wijziging aan geheugen of limieten wordt samengevoegd.
+
+## 7. Afspraken
+
+- Commentaar, meldingen en documentatie in het Nederlands; commitberichten in het Engels.
+- C++14, geen exceptions of RTTI in `core/`; de kern compileert zonder waarschuwingen met `-Wall -Wextra`.
+- Een wijziging aan het geheugen, de limieten of het protocol werkt ook `core/README.md`, `README.md` en dit document bij.
