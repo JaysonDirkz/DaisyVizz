@@ -1,19 +1,18 @@
-# NodeGraph voor de Daisy Seed
+# DaisyVizz core: integratie
 
 De graph uit de node-editor draait hier als **float-graph per sample** (graph-snelheid = samplerate): `z` is een sample vertraging,
 `phasor`/`lfo` rekenen in Hz van het audiosignaal. Je krijgt **10 audio-ingangen en 10 audio-uitgangen** (`adc 0..9`, `dac 0..9`),
-**MIDI in/uit met learn**, en dezelfde editor als voor de Nano. `din/dout/ain/aout` (en `mc.din/...`) bestaan hier niet.
+**MIDI in/uit met learn**, en de editor uit `editor/`.
 
 De bibliotheek is los van libDaisy: een `.h`/`.cpp` plus een gegenereerde `ng_types.h`, geen heap, geen exceptions, C++11.
 
 ## Toevoegen aan je eigen project
-1. Kopieer de map `NodeGraph/` naar je project (of laat hem staan en verwijs ernaar).
+1. Voeg DaisyVizz toe aan je project (bijv. als git-submodule) en verwijs naar `core/`.
 2. Makefile (libDaisy-stijl):
    ```make
-   CPP_SOURCES += NodeGraph/NodeGraph.cpp
-   C_INCLUDES  += -INodeGraph
+   CPP_SOURCES += DaisyVizz/core/NodeGraph.cpp
+   C_INCLUDES  += -IDaisyVizz/core
    ```
-   Arduino (DaisyDuino): zet de map in `Arduino/libraries/` en `#include <NodeGraph.h>`.
 3. In je code:
    ```cpp
    #include "NodeGraph.h"
@@ -34,7 +33,7 @@ De bibliotheek is los van libDaisy: een `.h`/`.cpp` plus een gegenereerde `ng_ty
    uint8_t m[3]; while (graph.midiOut(m)) { /* stuur m (status, d1, d2) naar je MIDI-uitgang */ }
    graph.poll(System::GetNow());         // waarden, dump, opslaan en statistieken naar de editor
    ```
-   `daisy/examples/ng_basic/` is een volledig voorbeeld (USB-CDC met ringbuffer, UART-MIDI, QSPI-opslag, codec op kanaal 0/1).
+   `examples/seed_basic/` is een volledig voorbeeld (USB-CDC met ringbuffer, UART-MIDI, QSPI-opslag, codec op kanaal 0/1).
 
 Threads: `process()` mag in de audio-interrupt, al het andere (`feed`, `poll`, `midiIn`, `midiOut`, `serialize`) in je hoofdlus. Een nieuw programma wordt in de ongebruikte
 buffer opgebouwd en tussen twee audioblokken omgezet; cellen schrijven (sliders, constanten) gebeurt direct. Een patch kost dus geen stilte en de toestand (fases, filters) blijft behouden.

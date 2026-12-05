@@ -5,7 +5,7 @@
 //   - bewaren: de graph blijft na uitzetten bewaard in de QSPI-flash
 //
 // LET OP: dit voorbeeld is niet op echte hardware getest; de API-namen van libDaisy kunnen per versie verschillen (zie de
-// opmerkingen "libDaisy:"). De bibliotheek zelf (NodeGraph/) is onafhankelijk van libDaisy en wel op de PC getest.
+// opmerkingen "libDaisy:"). De bibliotheek zelf (core/) is onafhankelijk van libDaisy en wel op de PC getest.
 #include "daisy_seed.h"
 #include "NodeGraph.h"
 

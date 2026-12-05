@@ -1,7 +1,7 @@
-// NodeGraph voor de Daisy Seed: een patch uit de node-editor (PC) draait hier als per-sample float-graph.
+// DaisyVizz NodeGraph: een patch uit de node-editor (PC) draait hier als per-sample float-graph.
 //
 // Gebruik in je eigen project (zie README.md):
-//   1. kopieer de map NodeGraph/ naar je project (of voeg hem toe aan C_INCLUDES / CPP_SOURCES)
+//   1. voeg core/ toe aan C_INCLUDES en core/NodeGraph.cpp aan CPP_SOURCES
 //   2. ng.init(samplerate); ng.setWriter(...); ng.setSaver(...)           (eenmalig)
 //   3. in je audio-callback:  ng.process(in, out, size);                   (10 in, 10 uit)
 //   4. in je hoofdlus:        ng.feed(bytes, n) voor alles wat uit USB/UART komt, en ng.poll(System::GetNow());

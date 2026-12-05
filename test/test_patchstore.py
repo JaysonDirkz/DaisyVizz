@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "pc"))
+sys.path.insert(0, str(ROOT / "editor"))
 
 import protocol as proto  # noqa: E402
 from compiler import (Device, Graph, GraphError, TYPES, flatten, n_outlets_of, pack_patch, patch_offset,  # noqa: E402

@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "pc"))
+sys.path.insert(0, str(ROOT / "editor"))
 
 from canvas import (BOX_H, IO_W, MAX_NODES, MIN_W, NAMES, Canvas, BoxTextError, box_text, box_width,  # noqa: E402
                     parse_box_text)

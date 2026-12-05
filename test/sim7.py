@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 import sys
-sys.path.insert(0, str(ROOT / "pc"))
+sys.path.insert(0, str(ROOT / "editor"))
 import protocol as proto  # noqa: E402
 
 SR = 48000.0
@@ -20,7 +20,7 @@ def f32(x):
 class Harness7:
     def __init__(self):
         exe = Path(tempfile.mkdtemp()) / "harness7"
-        lib = ROOT / "daisy" / "NodeGraph"
+        lib = ROOT / "core"
         subprocess.run(["g++", "-std=c++14", "-O1", "-Wall", "-I", str(lib), "-o", str(exe),
                         str(ROOT / "test" / "harness7.cpp"), str(lib / "NodeGraph.cpp")], check=True)
         self.p = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)

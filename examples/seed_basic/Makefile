@@ -1,7 +1,7 @@
 # Voorbeeld-Makefile voor libDaisy. Zet LIBDAISY_DIR op je libDaisy-map (bijv. via een git-submodule).
 TARGET = ng_basic
-CPP_SOURCES = main.cpp ../../NodeGraph/NodeGraph.cpp
-C_INCLUDES += -I../../NodeGraph
+CPP_SOURCES = main.cpp ../../core/NodeGraph.cpp
+C_INCLUDES += -I../../core
 # buffers (nodes buffer/read/write) staan in de SDRAM: 4 MB past niet in het interne RAM
 # (libDaisy's core Makefile leest alleen C_DEFS, niet CPP_DEFS)
 C_DEFS += -DNG_POOL_SDRAM
