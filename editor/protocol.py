@@ -10,11 +10,9 @@ MCU -> PC:  PONG, ERROR(code, detail), STATS, CELLS(first, n, n x float32), COMM
 """
 import json
 import struct
-import sys
 from pathlib import Path
 
-# in de .exe (PyInstaller) staat nodes.json in de uitgepakte bundel, anders in ../shared
-_ROOT = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+_ROOT = Path(__file__).resolve().parent.parent
 SPEC_PATH = _ROOT / "shared" / "nodes.json"
 
 
