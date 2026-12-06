@@ -163,7 +163,8 @@ class NodeGraph {
   uint16_t clen_[2];                       // de eerste clen_ bytes: het blokdeel (een keer per blok, zie process()); de rest per sample
   DWord dec_[2][NG_MAX_PROG];              // voorbereid programma: celadressen als pointers (zie decode())
   uint16_t dlen_[2];
-  uint16_t dctl_[2];                       // waar het blokdeel in dec_ ophoudt
+  uint16_t dctl_[2];                       // kop van de eerste instructie na het blokdeel (of dlen_)
+  uint16_t dfirst_[2];                     // kop van de eerste instructie (er kan toestand/extra voor staan)
   uint16_t ninstr_[2], nctl_[2];           // aantal instructies, en hoeveel daarvan in het blokdeel
   // profiler: steekproeven per instructie over een meetvenster (ongeveer 1 s). profileSample() (timer-interrupt) telt zolang
   // profState_ = kProfRun; de hoofdlus vraagt kProfFreeze, profileSample() bevestigt met kProfFrozen, dan leest en wist alleen de hoofdlus.

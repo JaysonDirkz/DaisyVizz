@@ -68,6 +68,14 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
 - **Overbelasting:** wat er gebeurt als een blok te laat is, hoort bij de firmware (die meet de tijd en kent de buffers); de kern bewaart
   alleen de keuze (`OVERLOAD`, `overloadMode()`, byte 11 van het opslagbeeld), zodat de editor haar on the fly kan wisselen en ze een
   herstart overleeft. Zie `projects/seed_mch_node/main.cpp` (`AudioCallback`) voor de vier modi.
+- **Voorbereid programma (`decode()`):** per instructie `[extra?][toestand?][kop][dst][ingangen...]`, `w` wijst naar de kop. Ingangen staan
+  op `w[2+k]`, toestand op `w[-1]`, extra (imm-bytes of DaisySP-object) op `w[-2]` (met extra is er altijd een toestandsplek). Zo vindt
+  elk type alles op een vaste afstand, zonder `NG_NIN`/`NG_NSTATE` op te zoeken; de kop bevat de stap naar de volgende kop. Elke byte
+  bytecode wordt hooguit een woord, dus `dec_` past altijd. Gemeten op de Daisy (480 MHz, `projects/seed_mch_node/bench`), in cycli per
+  instructie per sample, voor en na deze indeling: `+` 27,5 -> 20,5; `phasor` 68 -> 58; DaisySP `ladder` 729 -> 690; patch.json 31 -> 27.
+  Een grote `switch` tegenover computed goto scheelde in een prototype niets (13,2 tegen 12,9): wat per sample overblijft is de
+  pointer per ingang (ook voor een constante) en de sprong. Blokuitvoering (een box rekent een heel blok) kwam in hetzelfde prototype op
+  4,5 cycli voor `+` en 28 voor `phasor`; een `ladder` kost in DaisySP zelf al ~580.
 
 ## 5. Bytecode en protocol
 
