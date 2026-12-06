@@ -58,6 +58,10 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
 - **Een bron:** `shared/nodes.json`. `core/ng_types.h` (`python3 tools/gen_header.py`) en `NODES.md` (`python3 tools/gen_docs.py`) worden
   daaruit gegenereerd en **niet met de hand bewerkt**. Nieuwe DaisySP-nodes staan achteraan, in dezelfde volgorde als `NG_DSP_LIST`;
   de DaisySP-nodes zijn het laatste blok (de MCU herkent ze aan `op >= NG_DSP_FIRST`), dus een nieuwe gewone node komt ervoor en de nummers erna schuiven op.
+- **Interne nodes** (`"internal": true`, nu alleen `midi.bind`) maakt de compiler zelf; ze zijn niet te typen en staan niet in de hulp of `NODES.md`.
+  `midi.bind` (MIDI-learn op een bedieningsbox) staat vooraan in het programma en schrijft via een ingang-pointer in de cel van de box;
+  zijn eigen cel onthoudt de laatst geziene MIDI-waarde + 1, zodat alleen een nieuw bericht de box zet. De MCU houdt daarvoor per kanaal
+  velocity en polyfone aftertouch per noot, kanaal-aftertouch en program change bij (≈ 4 kB).
 - **Instructie:** `[op][dst u16][toestand u16?][ingangen u16...][imm u8?][ruwe bytes]`; DaisySP: ruwe bytes `[adres u24][buffer-id?]`;
   `buffer`: `[id][adres u24][grootte u24]`. Lengte per type in `NG_ILEN` (≤ 255).
 - **Frames:** `COBS(cmd | payload | crc8) 0x00`, CRC-8 poly 0x07, little-endian, payload ≤ 200 bytes.

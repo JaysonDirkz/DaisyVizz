@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from compiler import LEARN_WIDGETS, midi_bind
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of
 from protocol import SPEC
 
@@ -440,6 +441,8 @@ class Canvas:
             return "audio"
         if name.startswith("midi."):
             return "learned" if self.is_learned(uid) else "midi"
+        if self.widget(uid) in LEARN_WIDGETS and self.is_learned(uid):
+            return "learned"
         return None
 
     def _input_value(self, uid, slot):
@@ -465,6 +468,8 @@ class Canvas:
 
     def midi_label(self, uid):
         """Leesbaar label voor naast een midi-box, bijv. '<- CC 74, kanaal 1' (MIDI-kanalen 1..16; het argument is 0..15)."""
+        if self.widget(uid) in LEARN_WIDGETS:
+            return self.widget_midi_label(uid)
         kind, ch, num = self.midi_binding(uid)
         if kind is None:
             return ""
@@ -478,11 +483,25 @@ class Canvas:
         arrow = "->" if self.kind_of(uid)["name"] in MIDI_OUT else "<-"
         return f"{arrow} {what}, {chs}"
 
+    def widget_midi_label(self, uid):
+        """Label van een bedieningsbox met MIDI-learn, bijv. '<- CC 74, kanaal 1'; leeg zonder koppeling."""
+        n = self.graph.nodes[uid]
+        if midi_bind(n, self.kind_of(uid)) is None:
+            return ""
+        lr = n["learn"]
+        num = int(lr.get("num", 0))
+        note = "noot" if self.widget(uid) in ("toggle", "trigger") else "velocity noot"
+        what = {"cc": f"CC {num}", "nrpn": f"NRPN {num}", "note": f"{note} {num}", "bend": "pitch bend",
+                "at": "aftertouch", "pat": f"aftertouch noot {num}", "prog": "program change"}[lr["kind"]]
+        return f"<- {what}, kanaal {int(lr.get('ch', 0)) + 1}"
+
     def is_learned(self, uid):
         """True als de box via MIDI-learn gekoppeld is en de argumenten nog bij dat bericht horen."""
         lr = self.graph.nodes[uid].get("learn")
         if not lr:
             return False
+        if self.widget(uid) in LEARN_WIDGETS:          # bedieningsbox: de koppeling staat los van de argumenten
+            return midi_bind(self.graph.nodes[uid], self.kind_of(uid)) is not None
         kind, ch, num = self.midi_binding(uid)
         return ch is not None and ch == lr.get("ch") and (kind not in ("cc", "nrpn") or num == lr.get("num"))
 
@@ -1319,6 +1338,25 @@ class Canvas:
             self.events.append(("structure",))
         else:
             self.events.append(("param", uid))
+
+    @_action
+    def set_learn(self, uid, learn):
+        """MIDI-learn van een bedieningsbox zetten ({'kind', 'ch', 'num'}) of loskoppelen (None)."""
+        node = self.graph.nodes[uid]
+        if node.get("learn") == learn:
+            return
+        if learn is None:
+            node.pop("learn", None)
+        else:
+            node["learn"] = dict(learn)
+        self.events.append(("structure",))
+
+    @_action
+    def clear_learn(self, uids):
+        """De MIDI-learn van meerdere boxen loskoppelen, in een ongedaan-maakstap."""
+        for u in uids:
+            if self.graph.nodes[u].pop("learn", None) is not None:
+                self.events.append(("structure",))
 
     def cancel_edit(self):
         self.edit = None

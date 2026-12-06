@@ -117,6 +117,7 @@ class NodeGraph {
   void midiMsg(uint8_t status, uint8_t d1, uint8_t d2);
   void pushMidiOut(uint8_t a, uint8_t b, uint8_t c);
   uint8_t midiOutFree() const { return (uint8_t)((mo_r_ - mo_w_ - 1) & 63); }
+  void learnMsg(uint8_t kind, uint8_t ch, uint8_t d1, bool nrpnPart);   // LEARN: meldt het eerste passende bericht
   void nrpnCC(uint8_t ch, uint8_t d1, uint8_t d2);         // CC 99/98/101/100/6/38: NRPN-parser per kanaal
   int nrpnFind(uint32_t key, bool insert);                 // slot in nrpn_ (of -1)
 
@@ -126,13 +127,16 @@ class NodeGraph {
     uint8_t stack[16];       // ingedrukte noten, laatste bovenop
     uint8_t depth;
     uint8_t note, vel;
+    uint8_t nvel[128];       // velocity van de laatste note-on per noot (voor MIDI-learn)
+    uint8_t pat[128];        // polyfone aftertouch per noot
+    uint8_t press, prog;     // kanaal-aftertouch en het laatste program change
     bool nrpnOn;             // CC 99/98 kwam na de laatste CC 101/100: CC 6/38 horen bij NRPN cc[99]*128 + cc[98]
   };
 
   // NRPN-waarden: open adressering op sleutel 1 + (kanaal << 14 | parameter); 0 = leeg. Alleen de hoofdlus schrijft
   // (eerst de waarde, dan de sleutel), process() leest. Vol: nieuwe parameters worden genegeerd.
   static constexpr int kNrpnSlots = 256;
-  struct NrpnSlot { volatile uint32_t key; volatile uint16_t val; };
+  struct NrpnSlot { volatile uint32_t key; volatile uint16_t val; volatile uint8_t fine; };   // fine: er kwam ooit een CC 38 (14 bit)
   NrpnSlot nrpn_[kNrpnSlots];
 
   float* m_;                               // de cellen: het begin van het snelle deel van de pool
@@ -167,9 +171,12 @@ class NodeGraph {
   uint8_t lastIn_[3], lastSeq_;            // laatst ontvangen bericht en volgnummer, voor de editor (ACTIVITY)
   volatile bool learn_;
   volatile bool learnNrpn_;                // LEARN 2: wacht alleen op een NRPN (CC 99/98 + 6/38), geen losse CC/noot/bend
+  volatile bool learnAny_;                 // LEARN 3: CC, noot, bend of NRPN; de CC's van een NRPN (99/98/101/100, en 6/38 erna) tellen niet los
   volatile bool learned_;
-  uint8_t learnedMsg_[4];                  // soort, kanaal, nummer (NRPN: soort 3, nummer als MSB en LSB)
+  uint8_t learnedMsg_[4];                  // soort (0 CC, 1 noot, 2 bend, 3 NRPN, 4 kanaal-AT, 5 poly-AT, 6 program), kanaal, nummer (NRPN: MSB en LSB)
   uint8_t learnedLen_;
+  int16_t learnHeld_;                      // LEARN 3: de ingedrukte noot die nog wacht (-1 = geen); aftertouch erop gaat voor
+  uint8_t learnHeldCh_;
   uint8_t mstatus_, mdata_[2], mcount_;
   bool msysex_;
 

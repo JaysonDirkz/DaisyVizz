@@ -98,8 +98,8 @@ class SerialLink:
     def ping(self):
         self._send(proto.msg_ping())
 
-    def learn(self, on=True, nrpn=False):
-        self._send(proto.msg_learn(on, nrpn))
+    def learn(self, on=True, nrpn=False, any_msg=False):
+        self._send(proto.msg_learn(on, nrpn, any_msg))
 
     def close(self):
         self._stop.set()

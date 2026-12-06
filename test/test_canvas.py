@@ -63,7 +63,7 @@ check("min en plus blijven nodes", parse_box_text("-")[0]["name"] == "-" and par
 check("geen suggesties bij een getal", __import__("canvas").suggestions("0.5") == [])
 check("lege tekst geweigerd", perr("   ") is not None)
 ok = True
-for n in SPEC["nodes"]:
+for n in [n for n in SPEC["nodes"] if not n.get("internal")]:
     mc = (n.get("mc") or {}).get("role")
     args = (["nm"] + [float(d["default"]) for d in n["nums"]]) if n["strs"] else [0.0] if mc and mc != "combine" else [float(a["default"]) for a in n["args"]] if (n["kind"] == "const" or mc) else (
         [float(n["inputs"][i]["default"]) for i in arg_slots(n)] + ([float(n["imm"]["default"])] if n["imm"] else []) + [float(d["default"]) for d in n["nums"]])
@@ -622,8 +622,8 @@ check("suggesties: typefout geeft toch een voorstel", any(x[0] == "slide" for x 
 check("suggesties: argumentnamen en uitleg", suggestions("map")[0][1] == "inlo inhi outlo outhi" and suggestions("map")[0][2])
 check("suggesties: maximaal 8", len(suggestions("c")) <= 8)
 check("suggesties: onzin geeft niets", suggestions("qqqq") == [])
-check("elke nodenaam geeft zichzelf als eerste suggestie", all(suggestions(n["name"])[0][0] == n["name"] for n in SPEC["nodes"]),
-      [n["name"] for n in SPEC["nodes"] if suggestions(n["name"])[0][0] != n["name"]])
+check("elke nodenaam geeft zichzelf als eerste suggestie", all(suggestions(n["name"])[0][0] == n["name"] for n in SPEC["nodes"] if not n.get("internal")),
+      [n["name"] for n in SPEC["nodes"] if not n.get("internal") and suggestions(n["name"])[0][0] != n["name"]])
 
 # ---- multikanaals boxes: dynamische ingangen, meerdere uitgangen ----------------------------------------------
 check("mc.dac 0 1 2 3 wordt geparsed", parse_box_text("mc.dac 0 1 2 3")[1] == [0, 1, 2, 3])

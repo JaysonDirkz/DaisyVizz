@@ -2,7 +2,13 @@
 
 specs
 * node editor die een audio mcu live configureerd
-* midi learn mogelijk op GUI objecten en constants
+* midi learn mogelijk op GUI objecten
+    * note on/offs op toggles en trigger,
+    * voor sliders, potmeters en numboxes:
+        - cc normaal en cc nrpn
+        - note velocity
+        - pitchbend
+        - aftertouch
 * ondersteuning voor subpatches:
     - openen door:
         - dubbelklik rand van de box

@@ -78,6 +78,12 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **IO-balk bovenin** (naast *Verbind*): peilmeters voor alle 10 audio-ingangen en -uitgangen, lampjes voor MIDI in/uit, samplerate, blokgrootte en cpu-belasting, en het laatst ontvangen MIDI-bericht (leesbaar en ruw, bijv. `CC 74 = 127, kanaal 1  [B0 4A 7F]`; groen als het net binnenkwam).
 - **Kleuren van in- en uitgangen:** audio-IO (`adc`, `dac`, `mc.adc`, `mc.dac`) is groen, MIDI-boxes zijn lila en een via MIDI-learn gekoppelde box is oranje met een dikkere rand. Naast elke midi-box staat waar hij aan gekoppeld is, bijv. `<- CC 74, kanaal 3` (kanalen 1..16 zoals op apparaten; het argument is 0..15) of `-> noten, kanaal 1` bij uitgaande MIDI.
 - **MIDI-learn (L):** de geselecteerde midi-box knippert met `MIDI-learn: wacht op een regelaar (CC)...` erboven en de werkbalk toont dat learn loopt. Speel een noot of beweeg een regelaar: de box krijgt kanaal (en cc-nummer) en wordt oranje. Een noot voor een cc-box wordt genegeerd en learn blijft wachten. Nog eens **L** of **Esc** stopt. Ctrl+Z maakt een learn ongedaan; verander je de argumenten zelf, dan is de box niet meer 'geleerd'.
+- **MIDI-learn op bedieningsboxen (L):** selecteer een box en druk op **L**. Bij een **toggle** of **trigger** wacht hij op een noot: elke aanslag zet de toggle om of geeft een puls.
+  Een **slider**, **knob** of **numbox** neemt een regelaar (CC), een NRPN (14 bit als er CC 38 komt), pitch bend, kanaal- of polyfone aftertouch, program change of de
+  velocity van een noot; de waarde wordt geschaald naar de grenzen van de box (een numbox zonder grenzen krijgt de ruwe waarde, 0..127 of 0..16383).
+  Een noot telt pas als je hem loslaat: geef je terwijl je hem vasthoudt aftertouch, dan wordt het aftertouch. De MCU zet de stand zelf
+  (ook zonder editor); de editor toont hem en bewaart hem. De box houdt zijn stand tot er een nieuw bericht komt (geen sprong bij het laden).
+  **Shift+L** koppelt de geselecteerde boxen los. De koppeling gaat mee in het patchbestand, het klembord en de Daisy.
 - **Uitleg bij in- en uitgangen:** houd de muis stil boven een ingang/uitgang voor naam, beschrijving, standaardwaarde, waar de draad vandaan komt en (bij uitgangen) de actuele waarde.
 - Decimale komma mag (`0,5`). Namen zijn niet hoofdlettergevoelig; `add`, `mul`, `and`, `select` enz. werken als alias.
 
@@ -115,17 +121,24 @@ Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld g
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 
-## Protocol (versie 13)
+## Protocol (versie 14)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`; celadressen, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`.
 MCU -> PC: `PONG` (versie, limieten, bitmap van ondersteunde nodetypes, lengte van het draaiende programma, samplerate, MIDI-vlag, grootte van de geheugenpool en van elk DaisySP-object), `SAVED`, `DUMP(soort, ...)` (kop, programma, alle cellen, meta, einde), `ERROR(code, detail)`, `STATS` (1 Hz),
 `CELLS(eerste, n, waarden)` (de eerste `watch_n` uitgangscellen), `COMMITTED`, `LEARNED(soort, kanaal, nummer)`, `ACTIVITY`.
 `LEARN(2)` wacht alleen op een NRPN (CC 99/98 en dan CC 6/38); dat komt terug als `LEARNED(3, kanaal, MSB, LSB)` (4 bytes, nummer = MSB * 128 + LSB).
+`LEARN(3)` wacht op alles: CC (0), noot (1, pas bij het loslaten), bend (2), NRPN (3), kanaal-aftertouch (4), polyfone aftertouch (5, nummer = noot) en
+program change (6, nummer = programma); de CC's van een NRPN tellen dan niet los.
 `ACTIVITY` (20 keer per seconde): piek van alle audio-in- en uitgangen, aantal MIDI-berichten in/uit, en het laatst ontvangen MIDI-bericht (status, d1, d2) met een volgnummer.
 De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 is. Een instructie mag meer dan een uitgangscel hebben (`midi.in`: `dst` t/m `dst+3`, tabel `NG_NOUT`).
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
+
+Versie 14: **MIDI-learn op bedieningsboxen.** Nieuw intern nodetype `midi.bind` (nummer 85, niet te typen; de DaisySP-nodes beginnen nu bij 86): de editor
+zet per gekoppelde box een `midi.bind` vooraan in het programma, met kanaal, nummer, modus (bron + 8 x actie), grenzen en de doelcel (de stand van de box,
+of de klikteller van een trigger). Zijn eigen cel onthoudt de laatst geziene MIDI-waarde + 1; alleen een verandering zet de box. `LEARN(3)` en
+`LEARNED`-soorten 4 t/m 6 (aftertouch, program change) zijn nieuw.
 
 Versie 13: **bedieningsboxen.** Nieuwe nodetypes `knob`, `toggle`, `trigger`, `numbox` en `meter` (nummers 80 t/m 84); de DaisySP-nodes schuiven
 daardoor vijf nummers op en beginnen nu bij 85 (ze moeten het laatste blok zijn: de MCU herkent ze aan `NG_DSP_FIRST`). Een `trigger` heeft twee

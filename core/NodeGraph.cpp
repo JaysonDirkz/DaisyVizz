@@ -103,7 +103,7 @@ alignas(8) static uint8_t g_poolBig[(NG_POOL_BIG_BYTES) > 0 ? (NG_POOL_BIG_BYTES
 
 NodeGraph::NodeGraph()
     : active_(0), patching_(false), watch_(0), invSr_(1.0f / NG_DEFAULT_SAMPLE_RATE), sr_(NG_DEFAULT_SAMPLE_RATE),
-      mo_w_(0), mo_r_(0), learn_(false), learnNrpn_(false), learned_(false), learnedLen_(3), mstatus_(0), mcount_(0), msysex_(false),
+      mo_w_(0), mo_r_(0), learn_(false), learnNrpn_(false), learnAny_(false), learned_(false), learnedLen_(3), learnHeld_(-1), learnHeldCh_(0), mstatus_(0), mcount_(0), msysex_(false),
       write_(nullptr), write_user_(nullptr), save_(nullptr), save_user_(nullptr),
       rxLen_(0), rxOverflow_(false), pongReq_(false), saveReq_(false), dumpStage_(0), dumpIdx_(0), dumpMetaEnd_(0), sweep_(0),
       lastCells_(0), lastStats_(0), timeInit_(false) {
@@ -283,7 +283,9 @@ void NodeGraph::handleFrame(uint8_t* data, size_t len) {
     case NG_CMD_LEARN:
       if (plen != 1) { sendError(NG_ERR_BAD_LEN, 0); break; }
       learned_ = false;
-      learnNrpn_ = p[0] == 2;              // 1: CC, noot of bend; 2: alleen NRPN
+      learnNrpn_ = p[0] == 2;              // 1: CC, noot of bend; 2: alleen NRPN; 3: alles (een NRPN als NRPN)
+      learnAny_ = p[0] == 3;
+      learnHeld_ = -1;
       learn_ = p[0] != 0;
       break;
     default: sendError(NG_ERR_BAD_CMD, data[0]);
@@ -647,19 +649,19 @@ void NodeGraph::midiMsg(uint8_t status, uint8_t d1, uint8_t d2) {
   }
   Chan& c = chan_[ch];
   if (kind == 0x90 && d2 == 0) kind = 0x80;
-  if (learn_ && !learnNrpn_ && !learned_ && (kind == 0xB0 || kind == 0x90 || kind == 0xE0)) {
-    learnedMsg_[0] = kind == 0xB0 ? 0 : (kind == 0x90 ? 1 : 2);
-    learnedMsg_[1] = ch;
-    learnedMsg_[2] = kind == 0xE0 ? 0 : d1;
-    learnedLen_ = 3;
-    learn_ = false;
-    learned_ = true;
-  }
+  const bool nrpnPart = kind == 0xB0 && (d1 == 99 || d1 == 98 || d1 == 101 || d1 == 100 || ((d1 == 6 || d1 == 38) && c.nrpnOn));
+  if (learn_ && !learned_) learnMsg(kind, ch, d1, nrpnPart);
   if (kind == 0xB0) {
     c.cc[d1] = d2;
     nrpnCC(ch, d1, d2);
   } else if (kind == 0xE0) {
     c.bend = (int16_t)(((d2 << 7) | d1) - 8192);
+  } else if (kind == 0xA0) {
+    c.pat[d1] = d2;
+  } else if (kind == 0xD0) {
+    c.press = d1;
+  } else if (kind == 0xC0) {
+    c.prog = d1;
   } else if (kind == 0x90 || kind == 0x80) {
     uint8_t k = 0;
     for (uint8_t i = 0; i < c.depth; i++) if (c.stack[i] != d1) c.stack[k++] = c.stack[i];   // deze noot eruit
@@ -667,11 +669,39 @@ void NodeGraph::midiMsg(uint8_t status, uint8_t d1, uint8_t d2) {
     if (kind == 0x90) {
       if (c.depth == 16) { for (uint8_t i = 1; i < 16; i++) c.stack[i - 1] = c.stack[i]; c.depth = 15; }
       c.stack[c.depth++] = d1;
-      c.note = d1; c.vel = d2;
+      c.note = d1; c.vel = d2; c.nvel[d1] = d2;
     } else if (c.depth) {
       c.note = c.stack[c.depth - 1];                      // terug naar de vorige ingedrukte noot
     }
   }
+}
+
+// LEARN: het eerste passende bericht melden. Soorten: 0 CC, 1 noot, 2 bend, 3 NRPN (in nrpnCC), 4 kanaal-aftertouch,
+// 5 polyfone aftertouch, 6 program change. LEARN 1 kent alleen CC, noot en bend; LEARN 3 alles, maar een noot pas bij
+// het loslaten, zodat aftertouch die je erna geeft voorgaat. De CC's van een NRPN tellen bij LEARN 3 niet als losse CC.
+void NodeGraph::learnMsg(uint8_t kind, uint8_t ch, uint8_t d1, bool nrpnPart) {
+  int k = -1, num = d1;
+  if (!learnAny_) {
+    if (learnNrpn_) return;
+    if (kind == 0xB0) k = 0;
+    else if (kind == 0x90) k = 1;
+    else if (kind == 0xE0) { k = 2; num = 0; }
+  } else if (kind == 0x90) {
+    if (learnHeld_ < 0) { learnHeld_ = d1; learnHeldCh_ = ch; }
+  } else if (kind == 0x80) {
+    if (learnHeld_ == d1 && learnHeldCh_ == ch) k = 1;
+  } else if (kind == 0xB0) {
+    if (!nrpnPart) k = 0;
+  } else if (kind == 0xE0) { k = 2; num = 0; }
+  else if (kind == 0xD0) { k = 4; num = 0; }
+  else if (kind == 0xA0) k = 5;
+  else if (kind == 0xC0) k = 6;
+  if (k < 0) return;
+  learnedMsg_[0] = (uint8_t)k; learnedMsg_[1] = ch; learnedMsg_[2] = (uint8_t)num;
+  learnedLen_ = 3;
+  learnHeld_ = -1;
+  learn_ = false;
+  learned_ = true;
 }
 
 // ---- NRPN -------------------------------------------------------------------------------
@@ -701,9 +731,10 @@ void NodeGraph::nrpnCC(uint8_t ch, uint8_t d1, uint8_t d2) {
     case 101: case 100: c.nrpnOn = false; break;
     case 6: case 38: {
       if (!c.nrpnOn) break;
-      if (learn_ && learnNrpn_ && !learned_) {           // NRPN-learn: de eerste waarde voor een gekozen NRPN
+      if (learn_ && (learnNrpn_ || learnAny_) && !learned_) {   // NRPN-learn: de eerste waarde voor een gekozen NRPN
         learnedMsg_[0] = 3; learnedMsg_[1] = ch; learnedMsg_[2] = c.cc[99]; learnedMsg_[3] = c.cc[98];
         learnedLen_ = 4;
+        learnHeld_ = -1;
         learn_ = false;
         learned_ = true;
       }
@@ -711,6 +742,7 @@ void NodeGraph::nrpnCC(uint8_t ch, uint8_t d1, uint8_t d2) {
       if (s < 0) break;
       uint16_t v = nrpn_[s].val;
       nrpn_[s].val = d1 == 6 ? (uint16_t)(d2 << 7) : (uint16_t)((v & 0x3F80) | d2);
+      if (d1 == 38) nrpn_[s].fine = 1;
       break;
     }
     default: break;
@@ -834,6 +866,42 @@ void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* c
         float c = ST(0);
         v = c != ST(1) ? 1.0f : 0.0f;
         ST(1) = c;
+        break;
+      }
+      case NG_MIDI_BIND: {
+        // MIDI-learn op een bedieningsbox: bij een nieuwe MIDI-waarde de doelcel (IN(5)) bijwerken. De eigen cel onthoudt de
+        // laatst geziene waarde + 1; 0 = net gemaakt: dan alleen onthouden, zodat de box niet verspringt bij het laden.
+        const int ch = chanOf(IN(0)), mode = (int)(IN(2) + 0.5f), src = mode & 7, act = mode >> 3;
+        const Chan& c = chan_[ch];
+        float x = 0.0f, full = 127.0f;
+        if (src == 0) {
+          x = c.cc[ccOf(IN(1))];
+        } else if (src == 2) {
+          int sl = nrpnFind(nrpnKey(ch, nrpnOf(IN(1))), false);
+          uint16_t val = sl < 0 ? 0 : nrpn_[sl].val;
+          if (sl >= 0 && nrpn_[sl].fine) { x = (float)val; full = 16383.0f; } else { x = (float)(val >> 7); }
+        } else if (src == 1) {
+          x = (float)(c.bend + 8192); full = 16383.0f;
+        } else if (src == 3) {
+          const int nt = ccOf(IN(1));
+          for (uint8_t i = 0; i < c.depth; i++) if (c.stack[i] == nt) x = 1.0f;   // 1 zolang de noot ingedrukt is
+        } else if (src == 4) {
+          x = c.nvel[ccOf(IN(1))];                     // velocity van de laatste aanslag van deze noot
+        } else if (src == 5) {
+          x = c.press;
+        } else if (src == 6) {
+          x = c.pat[ccOf(IN(1))];
+        } else {
+          x = c.prog;
+        }
+        const float last = *dst;
+        v = x + 1.0f;
+        if (last == 0.0f || last == v) break;
+        float* const t = w[ib + 5].p;
+        if (act == 0) *t = IN(3) + x / full * (IN(4) - IN(3));        // schalen naar lo..hi
+        else if (act == 3) *t = x;                                      // ruwe waarde (numbox zonder grenzen)
+        else if (x > 0.0f && last <= 1.0f)                              // indrukken (van 0 naar meer)
+          *t = act == 1 ? (*t != 0.0f ? 0.0f : 1.0f) : *t + 0.5f;       // toggle omzetten / klikteller van een trigger
         break;
       }
       case NG_METER: { float a = fabsf(IN(0)), d = *dst * meterK_; v = a > d ? a : d; break; }   // piek met verval

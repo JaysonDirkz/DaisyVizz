@@ -102,7 +102,7 @@ class FakeLink:
 
     def send_frames(self, frames): self.batches.append(list(frames))
     def ping(self): self.pings += 1
-    def learn(self, on=True, nrpn=False): self.batches.append([proto.msg_learn(on, nrpn)])
+    def learn(self, on=True, nrpn=False, any_msg=False): self.batches.append([proto.msg_learn(on, nrpn, any_msg)])
     def close(self): pass
 
 
@@ -790,7 +790,7 @@ edu.toggle_help()
 check("F1 opent het hulpvenster", edu.help_open and fake.config["help_win"]["show"] is True)
 fake.pressed = {editor.KEY_F1}; edu.handle_input(); fake.pressed = set()
 check("F1 sluit hem weer", not edu.help_open)
-check("hulp: zoeken op woord", [h for h, _, _ in edu.help_entries("clip")][0].startswith("clip") and len(edu.help_entries("zzzzzz")) == 0 and len(edu.help_entries("")) == len(proto.SPEC["nodes"]))
+check("hulp: zoeken op woord", [h for h, _, _ in edu.help_entries("clip")][0].startswith("clip") and len(edu.help_entries("zzzzzz")) == 0 and len(edu.help_entries("")) == sum(1 for n in proto.SPEC["nodes"] if not n.get("internal")))
 edu.pong = dict(PONG, supported={n["id"] for n in proto.SPEC["nodes"] if n["name"] != "adc"})
 check("hulp: nodes die deze MCU niet kent zijn gemarkeerd", any(off for _, _, off in edu.help_entries("adc")) and not any(off for hd, _, off in edu.help_entries("clip") if hd.startswith("clip")))
 edu.zoom = 1.0
@@ -905,6 +905,36 @@ check("toggle aan: een kruis", sum(1 for d in cd if d[0] == "draw_line" and d[2]
 check("trigger licht op na een klik", any(d[0] == "draw_circle" and d[2].get("fill") == editor.SEL for d in cd))
 check("numbox: driehoekje en waarde", any(d[0] == "draw_triangle" for d in cd) and any(d[0] == "draw_text" and d[1][1] == "2.5" for d in cd))
 check("meter: groene balk", any(d[0] == "draw_rectangle" and d[2].get("fill") == editor.GREEN for d in cd))
+
+# ---- MIDI-learn op bedieningsboxen ----------------------------------------------------------------------------
+edl = editor.Editor(); edl.build(); edl.link = FakeLink(); edl.link.events.put(("pong", PONG7)); edl.poll_events()
+kl = edl.cv.graph.add_node("knob", [0, 10], (10, 10)); edl.cv.graph.nodes[kl]["val"] = 2.0
+tl = edl.cv.graph.add_node("toggle", [], (100, 10))
+edl.dirty = True; edl.push_program()
+edl.cv.sel = {kl}; edl.link.batches.clear(); edl.start_learn()
+check("L op een knob: LEARN 3", edl.learn is not None and proto.FrameParser().feed(edl.link.batches[-1][0])[0][1] == b"")
+check("knob wacht op allerlei berichten", "aftertouch" in edl.learn_wait_text(kl))
+edl.link.events.put(("learned", 0, 0, 74)); edl.poll_events()
+check("knob gekoppeld aan CC 74", edl.cv.graph.nodes[kl].get("learn") == {"kind": "cc", "ch": 0, "num": 74} and edl.cv.graph.nodes[kl]["args"] == [0, 10])
+check("knob: oranje en label", edl.cv.io_kind(kl) == "learned" and edl.cv.midi_label(kl) == "<- CC 74, kanaal 1", edl.cv.midi_label(kl))
+edl.push_program()
+check("knob: midi.bind in het programma en de knob in views", edl.compiled.program[0] == __import__("compiler").BIND["id"] and kl in edl.compiled.views)
+edl.dirty = False
+edl.link.events.put(("cells", edl.compiled.views[kl], [7.5])); edl.poll_events()
+check("stand van de MCU komt in de knob, zonder terugschrijven", edl.cv.graph.nodes[kl]["val"] == 7.5
+      and not edl.device.compile(edl.cv.root, dry=True).writes, edl.cv.graph.nodes[kl]["val"])
+edl.cv.sel = {tl}; edl.link.batches.clear(); edl.start_learn()
+check("L op een toggle: LEARN 1 (noten)", proto.FrameParser().feed(edl.link.batches[-1][0])[0][1] == b"" and "noot" in edl.learn_wait_text(tl))
+edl.link.events.put(("learned", 0, 0, 7)); edl.poll_events()
+check("toggle: een CC wordt geweigerd, learn blijft wachten", edl.learn is not None and not edl.cv.graph.nodes[tl].get("learn"), edl.note)
+edl.link.events.put(("learned", 1, 2, 60)); edl.poll_events()
+check("toggle: noot 60 kanaal 3", edl.cv.midi_label(tl) == "<- noot 60, kanaal 3" and edl.learn is None, edl.cv.midi_label(tl))
+edl.cv.sel = {kl, tl}
+edl.unlearn()
+check("Shift+L koppelt los", not edl.cv.graph.nodes[kl].get("learn") and not edl.cv.graph.nodes[tl].get("learn"), edl.note)
+edl.cv.undo()
+check("loskoppelen in een stap ongedaan", edl.cv.graph.nodes[kl].get("learn") and edl.cv.graph.nodes[tl].get("learn"))
+check("velocity-label op een knob", (edl.cv.graph.nodes[kl].update(learn={"kind": "note", "ch": 0, "num": 50}) or edl.cv.midi_label(kl)) == "<- velocity noot 50, kanaal 1")
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

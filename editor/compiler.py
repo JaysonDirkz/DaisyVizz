@@ -21,8 +21,11 @@ from protocol import SPEC, msg_mem_write, msg_prog_commit, msg_prog_write, msg_r
 TYPES = {n["id"]: n for n in SPEC["nodes"]}
 LOOKUP = {}
 for _n in SPEC["nodes"]:
+    if _n.get("internal"):                         # alleen voor de compiler (midi.bind), niet te typen
+        continue
     for _name in [_n["name"]] + _n["aliases"]:
         LOOKUP[_name.lower()] = _n
+BIND = next(n for n in SPEC["nodes"] if n["name"] == "midi.bind")
 LIM = SPEC["limits"]
 IO = SPEC["io"]
 
@@ -63,6 +66,32 @@ def const_value(node, spec) -> float:
         lo, hi = lims
         return lo if v is None else max(min(lo, hi), min(max(lo, hi), v))
     return args[0] if args else spec["args"][0]["default"]
+
+
+# MIDI-learn op bedieningsboxen: de soort uit `learn` -> bron van midi.bind. Een noot is bij toggle/trigger 'ingedrukt'
+# (bron 3), bij slider/knob/numbox de velocity van die noot (bron 4).
+LEARN_WIDGETS = ("slider", "knob", "numbox", "toggle", "trigger")
+BIND_SRC = {"cc": 0, "bend": 1, "nrpn": 2, "note": 4, "at": 5, "pat": 6, "prog": 7}
+LEARN_KINDS_OF = {"toggle": ("note",), "trigger": ("note",)}            # de rest: alles uit BIND_SRC
+NO_NUM = ("bend", "at", "prog")                    # berichten zonder nummer
+
+
+def midi_bind(node, spec):
+    """(kanaal, nummer, modus, lo, hi) van midi.bind voor een bedieningsbox met MIDI-learn, of None.
+    modus = bron + 8 x actie (0 schalen naar lo..hi, 1 toggle omzetten, 2 trigger-teller, 3 ruwe waarde)."""
+    widget, lr = spec.get("widget"), node.get("learn")
+    if widget not in LEARN_WIDGETS or not isinstance(lr, dict):
+        return None
+    kind = lr.get("kind")
+    if kind not in LEARN_KINDS_OF.get(widget, tuple(BIND_SRC)):
+        return None
+    ch, num = int(lr.get("ch", 0)) & 15, 0 if kind in NO_NUM else int(lr.get("num", 0))
+    if widget in ("toggle", "trigger"):
+        return ch, num, 3 + 8 * (1 if widget == "toggle" else 2), 0.0, 1.0
+    lims = widget_limits(node, spec)
+    if lims is None or lims[1] == float("inf"):
+        return ch, num, BIND_SRC[kind] + 8 * 3, 0.0, 1.0
+    return ch, num, BIND_SRC[kind], float(lims[0]), float(lims[1])
 
 
 def slider_limits(node, spec):
@@ -588,6 +617,7 @@ class _State:
         self.shadow = {}         # cel -> raw voor cellen die de PC zelf beheert (constanten)
         self.bufs = {}           # buffernaam -> (adres, grootte) in woorden in de pool; blijft staan zolang de grootte gelijk is
         self.dsp = {}            # uid -> (type, adres, buffer) van een DaisySP-box: het object op de MCU (buffer = (adres, grootte) of None)
+        self.binds = {}          # uid van een bedieningsbox -> (cel van zijn midi.bind, (ch, num, modus, lo, hi als raw, doelcel))
 
 
 class Device:
@@ -859,6 +889,30 @@ class Device:
                         fresh.add(base + k)
                     s.blocks[uid] = (base, spec["state"])
 
+        # MIDI-learn op bedieningsboxen: per box een midi.bind-instructie met een eigen cel (de laatst geziene MIDI-waarde + 1).
+        # Een nieuwe of gewijzigde koppeling krijgt een nieuwe cel (0), zodat de box pas bij het volgende bericht meegaat.
+        binds = {}
+        for uid in real:
+            b = midi_bind(nodes[uid], spec_of[uid])
+            if b is None:
+                continue
+            if self.supported is not None and BIND["id"] not in self.supported:
+                raise GraphError("de MCU-firmware kent MIDI-learn op bedieningsboxen niet (firmware bijwerken)", uid)
+            target = s.blocks[uid][0] if spec_of[uid]["widget"] == "trigger" else s.out[uid][0]
+            binds[uid] = tuple(to_raw(x) for x in b) + (target,)
+        for uid in list(s.binds):
+            if binds.get(uid) != s.binds[uid][1]:
+                s.pend.add(s.binds.pop(uid)[0])
+        for uid in sorted(binds):
+            if uid not in s.binds:
+                cell = self._lowest(s.free, below=self.out_cells)
+                if cell is None:
+                    raise GraphError("geen vrije cel voor MIDI-learn", uid)
+                s.free.discard(cell)
+                fresh.add(cell)
+                writes[cell] = 0
+                s.binds[uid] = (cell, binds[uid])
+
         def cells_of(u):
             return s.chs.get(u) or [s.out[u][0]]
 
@@ -902,6 +956,12 @@ class Device:
 
         # programma als lijst instructies met symbolische constanten
         plan, offsets, pos = [], {}, 0
+        for uid in sorted(s.binds, key=lambda u: s.binds[u][0]):   # eerst MIDI-learn (op celvolgorde: adopt geeft hetzelfde programma): de boxen hebben hun nieuwe stand al in dezelfde sample
+            cell, key = s.binds[uid]
+            ins_bytes = [BIND["id"], ("a", cell)] + [("c", r) for r in key[:5]] + [("a", key[5])]
+            offsets[pos] = uid
+            plan.append(ins_bytes)
+            pos += _enc_len(ins_bytes)
         for uid in an.order:
             n, spec = nodes[uid], spec_of[uid]
             raws, imm = resolved[uid]
@@ -991,6 +1051,9 @@ class Device:
                     prog.append(x)
         out_cell = {u: s.out[u][0] for u in real}
         views = {u: out_cell[u] for u in real if spec_of[u].get("viewer")}   # een getalbox kopieert zijn ingang naar zijn eigen cel
+        for u in s.binds:                                # MIDI-learn: de editor leest de stand terug die de MCU zet
+            if spec_of[u].get("widget") in VALUE_WIDGETS:
+                views[u] = out_cell[u]
         watch_n = max(views.values()) + 1 if views else 0
         return Compiled(bytes(prog), an.order, out_cell, watch_n, set(an.broken), sorted(writes.items()), fresh, offsets, views,
                         {u: list(cells_of(u)) for u in real})
@@ -1052,6 +1115,8 @@ class Device:
                            "ins": [u(pc + ib + 2 * k) for k in range(nin)], "imm": prog[pc + ia] if spec["imm"] else None,
                            "raw": list(prog[pc + ia:pc + il]) if spec["immlen"] else None})
             pc += il
+        bind_ins = [i for i in instrs if i["spec"] is BIND]          # MIDI-learn: horen bij een bedieningsbox, zijn geen eigen box
+        instrs = [i for i in instrs if i["spec"] is not BIND]
         # multikanaals boxes: de instructies van hun kanalen weer samenvoegen
         vboxes, edges = [], []
         if table:
@@ -1226,6 +1291,29 @@ class Device:
                     raise GraphError("toestandscellen buiten het geheugen")
                 s.blocks[ins["uid"]] = (ins["st"], n)
                 s.free -= set(range(ins["st"], ins["st"] + n))
+        src_kind = {v: k for k, v in BIND_SRC.items()}
+        src_kind[3] = "note"
+        for ins in bind_ins:
+            cl = ins["ins"]
+            if ins["dst"] >= self.out_cells or any(c >= self.cells for c in cl):
+                raise GraphError("adres buiten het geheugen")
+            t = cl[5]
+            uid = by_cell.get(t)
+            if uid is None:                                           # trigger: het doel is zijn eerste toestandscel
+                uid = next((u for u, (b, _n) in s.blocks.items() if b == t), None)
+            if uid is None or TYPES[g.nodes[uid]["type"]].get("widget") not in LEARN_WIDGETS:
+                raise GraphError("MIDI-learn zonder bedieningsbox in het programma op de MCU")
+            raw = [cells[c] for c in cl[:5]]
+            kind = src_kind.get(int(raw[2]) & 7)
+            if kind is None:
+                raise GraphError("onbekende MIDI-learn in het programma op de MCU")
+            g.nodes[uid]["learn"] = {"kind": kind, "ch": int(raw[0]), "num": int(raw[1])}
+            if TYPES[g.nodes[uid]["type"]].get("widget") == "numbox" and int(raw[2]) >> 3 == 0:
+                g.nodes[uid]["args"] = [from_raw(raw[3]), from_raw(raw[4])]   # de grenzen staan alleen hier in het programma
+            s.binds[uid] = (ins["dst"], tuple(raw) + (t,))
+            s.free.discard(ins["dst"])
+            for c in cl[:5]:
+                consts[c] = cells[c]
         for c, raw in consts.items():
             s.free.discard(c)
             if raw in s.consts:
@@ -1277,6 +1365,8 @@ class Device:
                         s.blocks[f] = a.blocks[au]
                     if au in a.dsp:
                         s.dsp[f] = a.dsp[au]
+                    if au in a.binds:
+                        s.binds[f] = a.binds[au]
                     used.add(au)
                 else:                                       # een const-box die nergens op aangesloten is (staat niet in het programma)
                     if any(c not in s.free for c in cl) or not holds_value(TYPES[n["type"]]):

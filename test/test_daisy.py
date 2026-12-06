@@ -931,8 +931,115 @@ def test_gui_widgets():
     h.close()
 
 
+def test_widget_learn():
+    """MIDI-learn op bedieningsboxen (midi.bind): CC, noot, bend, velocity, aftertouch, program change en NRPN; LEARN 3."""
+    from compiler import pack_patch, unpack_patch, PATCH_OFF
+    g = Graph()
+    boxes = [("knob", [0, 10], 5.0, {"kind": "cc", "ch": 0, "num": 74}),
+             ("toggle", [], 0.0, {"kind": "note", "ch": 0, "num": 60}),
+             ("trigger", [], None, {"kind": "note", "ch": 0, "num": 61}),
+             ("numbox", [], 0.0, {"kind": "prog", "ch": 0, "num": 0}),
+             ("slider", [0, 1], 0.0, {"kind": "bend", "ch": 1, "num": 0}),
+             ("knob", [0, 127], 0.0, {"kind": "note", "ch": 2, "num": 50}),
+             ("numbox", [0, 1], 0.0, {"kind": "at", "ch": 3, "num": 0}),
+             ("knob", [0, 1], 0.0, {"kind": "pat", "ch": 3, "num": 40}),
+             ("slider", [0, 16383], 0.0, {"kind": "nrpn", "ch": 4, "num": 1000})]
+    us = []
+    for k, (name, args, val, lr) in enumerate(boxes):
+        u = g.add_node(name, args, (60 * k, 0))
+        if val is not None:
+            g.nodes[u]["val"] = val
+        g.nodes[u]["learn"] = lr
+        g.connect(u, g.add_node("dac", [k], (60 * k, 200)), 0)
+        us.append(u)
+    h, dev, c = setup(g)
+    out = h.run(2)
+    ok("learn: geen sprong bij het laden", [o[-1] for o in out[:9]] == [5.0, 0, 0, 0, 0, 0, 0, 0, 0], str([o[-1] for o in out[:9]]))
+    ok("learn: gekoppelde boxen staan in views", all(u in c.views for u in us if TYPES[g.nodes[u]["type"]]["name"] != "trigger"))
+    for m in ("176 74 127", "144 60 100", "192 5 0", "225 0 96", "146 50 64", "211 100 0", "163 40 127",
+              "180 99 7", "180 98 104", "180 6 64", "180 38 1"):
+        h.cmd("MIDI " + m)
+    h.cmd("MIDI 144 61 90")
+    out = h.run(3)
+    last = [o[-1] for o in out[:9]]
+    ok("learn CC 74 -> knob 0..10: 10", last[0] == 10.0, str(last))
+    ok("learn noot 60 -> toggle aan", last[1] == 1.0, str(last))
+    ok("learn noot 61 -> trigger: een sample 1", out[2] == [1.0, 0.0, 0.0], str(out[2]))
+    ok("learn program change -> numbox 5", last[3] == 5.0, str(last))
+    ok("learn bend -> slider 0..1", close(last[4], 12288 / 16383, 1e-6), str(last))
+    ok("learn velocity noot 50 -> knob 0..127: 64", close(last[5], 64.0, 1e-4), str(last))
+    ok("learn kanaal-aftertouch -> numbox 0 1", close(last[6], 100 / 127, 1e-6), str(last))
+    ok("learn polyfone aftertouch noot 40 -> 1", close(last[7], 1.0, 1e-6), str(last))
+    ok("learn NRPN 1000 met CC 38 (14 bit) -> 8193", close(last[8], 8193.0, 1e-2), str(last))
+    h.cmd("MIDI 128 60 0"); out = h.run(2)
+    ok("toggle: loslaten verandert niets", out[1] == [1.0, 1.0], str(out[1]))
+    h.cmd("MIDI 144 60 80"); out = h.run(2)
+    ok("toggle: opnieuw indrukken zet hem uit", out[1] == [0.0, 0.0], str(out[1]))
+    h.cmd("MIDI 144 61 0"); h.run(1); h.cmd("MIDI 144 61 70"); out = h.run(2)
+    ok("trigger: volgende aanslag weer een puls", out[2] == [1.0, 0.0], str(out[2]))
+    h.cmd("MIDI 146 51 127"); h.cmd("MIDI 128 51 0"); out = h.run(1)
+    ok("velocity: een andere noot verandert niets", close(out[5][-1], 64.0, 1e-4), str(out[5]))
+    # de editor klikt de trigger zelf: dat werkt nog naast de MIDI-teller
+    g.nodes[us[2]]["hits"] = 99
+    h.send_all(dev.frames(dev.compile(g)))
+    out = h.run(2)
+    ok("trigger: klik in de editor naast MIDI", out[2] == [1.0, 0.0], str(out[2]))
+    # andere grenzen: nieuwe koppeling, geen sprong
+    g.nodes[us[0]]["args"] = [0, 20]
+    g.nodes[us[0]]["val"] = 3.0
+    h.send_all(dev.frames(dev.compile(g)))
+    out = h.run(2)
+    ok("nieuwe grenzen: geen sprong", out[0] == [3.0, 3.0], str(out[0]))
+    h.cmd("MIDI 176 74 0"); out = h.run(1)
+    ok("nieuwe grenzen: CC 0 -> 0", out[0] == [0.0], str(out[0]))
+    # adopt en recall: de koppelingen komen terug, zelfde programma
+    c = dev.compile(g)
+    h.send_all(dev.frames(c))
+    meta = bytearray(full_meta_flat(c, dev))
+    pk = pack_patch(g, c, dev._s.bufs)
+    meta[PATCH_OFF:PATCH_OFF + len(pk)] = pk
+    send_meta(h, bytes(meta))
+    d = get_dump(h)
+    dev2, _ = connect(h)
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    lrs = sorted((TYPES[n["type"]]["name"], n["learn"]["kind"]) for n in g2.nodes.values() if n.get("learn"))
+    ok("adopt: alle koppelingen terug", len(lrs) == 9 and ("trigger", "note") in lrs and ("slider", "nrpn") in lrs, str(lrs))
+    p2 = dev2.compile(g2, dry=True).program
+    ok("adopt: zelfde programma", p2 == c.program, p2.hex() + " / " + c.program.hex())
+    g3 = dev2.recall(unpack_patch(bytes(d["meta"])), bytes(d["prog"][:d["plen"]]), d["cells"])
+    ok("recall: koppelingen en zelfde programma", g3.nodes[us[8]]["learn"]["num"] == 1000 and dev2.compile(g3, dry=True).program == c.program)
+    # loskoppelen: de instructie verdwijnt
+    del g.nodes[us[0]]["learn"]
+    c2 = dev.compile(g)
+    ok("loskoppelen: programma korter", len(c2.program) < len(c.program))
+    h.close()
+    # LEARN 3: alles, een noot pas bij loslaten, aftertouch gaat voor
+    h = Harness7()
+    connect(h)
+
+    def learned(*msgs):
+        h.events.clear()
+        h.send(proto.msg_learn(True, any_msg=True))
+        for m in msgs:
+            h.cmd("MIDI " + m)
+        h.cmd("POLL 5")
+        ev = h.of("LEARNED")
+        return [proto.decode_learned(e) for e in ev]
+    ok("LEARN 3: noot pas bij loslaten", learned("144 60 100") == [])
+    ok("LEARN 3: noot + loslaten = noot", learned("144 60 100", "128 60 0") == [(1, 0, 60)])
+    ok("LEARN 3: noot + polyfone aftertouch", learned("145 60 100", "161 60 30") == [(5, 1, 60)])
+    ok("LEARN 3: noot + kanaal-aftertouch", learned("145 60 100", "209 30 0") == [(4, 1, 0)])
+    ok("LEARN 3: program change", learned("194 7 0") == [(6, 2, 7)])
+    ok("LEARN 3: NRPN als NRPN", learned("180 99 7", "180 98 104", "180 6 64") == [(3, 4, 1000)])
+    ok("LEARN 3: bend", learned("227 0 64") == [(2, 3, 0)])
+    ok("LEARN 3: CC", learned("178 7 9") == [(0, 2, 7)])
+    h.events.clear(); h.send(proto.msg_learn(True)); h.cmd("MIDI 209 30 0"); h.cmd("MIDI 194 7 0"); h.cmd("POLL 6")
+    ok("LEARN 1: geen aftertouch of program change", not h.of("LEARNED"))
+    h.close()
+
+
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets):
+    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

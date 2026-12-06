@@ -35,7 +35,8 @@ import dearpygui.dearpygui as dpg
 import canvas as canvas_mod
 import dropfiles
 from canvas import (CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions)
-from compiler import Device, Graph, GraphError, TYPES, arg_names, build_mc_table, flatten, pack_patch, patch_offset, unpack_patch
+from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WIDGETS, arg_names, build_mc_table, flatten, pack_patch,
+                      patch_offset, to_raw, unpack_patch, walk_fids)
 from link import SerialLink, list_port_names, list_port_labels
 import protocol as proto
 from protocol import SPEC
@@ -66,7 +67,8 @@ HELP_KEYS = [
     ("Ctrl+A", "alles selecteren"),
     ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
     ("Delete", "selectie of geselecteerde draden verwijderen"),
-    ("L", "MIDI-learn voor de geselecteerde midi-box: de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
+    ("L", "MIDI-learn voor de geselecteerde midi-box of bedieningsbox: de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
+    ("Shift+L", "MIDI-learn van de geselecteerde bedieningsboxen loskoppelen"),
     ("F", "alles in beeld"),
     ("scrollwiel", "zoomen"),
     ("F1", "dit hulpvenster"),
@@ -326,7 +328,7 @@ class Editor:
             elif KEY_N is not None and dpg.is_key_pressed(KEY_N) and not _any_down(KEYS_ALT):
                 self.new_box_at((mx, my) if hovered else None)
             elif KEY_L is not None and dpg.is_key_pressed(KEY_L):
-                self.start_learn()
+                self.unlearn() if shift else self.start_learn()
             elif KEY_F is not None and dpg.is_key_pressed(KEY_F):
                 self.fit_view()
             step = 10 if shift else 1
@@ -1176,6 +1178,7 @@ class Editor:
             if kind == "cells" and not self.dirty:
                 for k, v in enumerate(ev[2]):
                     self.cellvals[ev[1] + k] = v
+                self.sync_bound_widgets()
             elif kind == "pong":
                 if self.pong is not None:
                     continue                                    # een dubbele PONG van een herhaalde ping
@@ -1359,11 +1362,14 @@ class Editor:
             lines.append(f"vast nummer: {spec['imm']['name']}")
         if spec["outs"]:
             lines.append("uitgangen: " + ", ".join(o["name"] for o in spec["outs"]))
-        label = self.cv.midi_label(uid) if spec["name"].startswith("midi.") else ""
+        label = self.cv.midi_label(uid) if spec["name"].startswith("midi.") or self.cv.widget(uid) in LEARN_WIDGETS else ""
         if label:
             lr = n.get("learn") if self.cv.is_learned(uid) else None
             lines.append(f"MIDI: {label[3:]}" + (" (via MIDI-learn)" if lr else "")
-                         + ("" if spec["name"] not in self.LEARN_NODES else "; L = MIDI-learn"))
+                         + ("" if self.learn_mode(uid) is None else "; L = MIDI-learn")
+                         + ("; Shift+L = loskoppelen" if self.cv.widget(uid) in LEARN_WIDGETS else ""))
+        elif self.cv.widget(uid) in LEARN_WIDGETS:
+            lines.append("L = MIDI-learn")
         if self.pong and spec["id"] not in self.pong["supported"] and spec["kind"] in ("op", "mc", "delay"):
             lines.append("! niet beschikbaar op de MCU")
         return lines
@@ -1398,6 +1404,8 @@ class Editor:
         q = (query or "").strip().lower()
         out = []
         for spec in SPEC["nodes"]:
+            if spec.get("internal"):
+                continue
             head = " ".join([display_name(spec)] + arg_names(spec))
             hay = " ".join([spec["name"], *spec["aliases"], spec["doc"]]).lower()
             if q and q not in hay:
@@ -1421,21 +1429,36 @@ class Editor:
     # ---- MIDI-learn ---------------------------------------------------------------------------
     LEARN_NODES = {"midi.cc": "cc", "midi.ccout": "cc", "midi.pitch": "ch", "midi.vel": "ch", "midi.gate": "ch",
                    "midi.bend": "ch", "midi.noteout": "ch", "midi.nrpn": "nrpn", "midi.nrpnout": "nrpn"}
-    LEARN_KINDS = ("controller (CC)", "noot", "pitch bend", "NRPN")   # soort uit LEARNED, leesbaar
+    LEARN_KINDS = ("controller (CC)", "noot", "pitch bend", "NRPN", "kanaal-aftertouch", "polyfone aftertouch",
+                   "program change")                            # soort uit LEARNED, leesbaar
+    LEARN_KEYS = ("cc", "note", "bend", "nrpn", "at", "pat", "prog")   # soort uit LEARNED -> 'kind' in node['learn']
+
+    def learn_mode(self, uid):
+        """Waar een box op wacht bij MIDI-learn: 'cc', 'nrpn', 'ch' (midi-boxen), 'gate' (toggle/trigger: een noot),
+        'value' (slider/knob/numbox: CC, NRPN, bend, velocity, aftertouch of program change) of None."""
+        w = self.cv.widget(uid)
+        if w in ("toggle", "trigger"):
+            return "gate"
+        if w in LEARN_WIDGETS:
+            return "value"
+        return self.LEARN_NODES.get(self.cv.kind_of(uid)["name"])
+
+    def _arm_learn(self, mode):
+        self.link.learn(True, nrpn=mode == "nrpn", any_msg=mode == "value")
 
     def start_learn(self):
-        """L op een geselecteerde midi-box: het volgende MIDI-bericht (controller, noot of bend) vult zijn kanaal (en cc) in.
-        Loopt er al een MIDI-learn, dan stopt L hem (net als Esc)."""
+        """L op een geselecteerde midi-box of bedieningsbox: het volgende MIDI-bericht koppelt hem (bij een midi-box: vult
+        zijn kanaal (en cc) in). Loopt er al een MIDI-learn, dan stopt L hem (net als Esc)."""
         if self.learn:
             return self.stop_learn("MIDI-learn gestopt")
         sel = [u for u in self.cv.sel if u in self.cv.graph.nodes]
-        if len(sel) != 1 or TYPES[self.cv.graph.nodes[sel[0]]["type"]]["name"] not in self.LEARN_NODES:
-            return self.set_msg("MIDI-learn: selecteer eerst een midi-box (midi.cc, midi.pitch, midi.gate, ...) en druk op L")
+        if len(sel) != 1 or self.learn_mode(sel[0]) is None:
+            return self.set_msg("MIDI-learn: selecteer eerst een midi-box (midi.cc, midi.gate, ...) of een bedieningsbox "
+                                "(slider, knob, numbox, toggle, trigger) en druk op L")
         if not self.link or self.pong is None:
             return self.set_msg("MIDI-learn werkt alleen met een verbonden MCU")
-        nrpn = self.LEARN_NODES[TYPES[self.cv.graph.nodes[sel[0]]["type"]]["name"]] == "nrpn"
         try:
-            self.link.learn(True, nrpn=nrpn)
+            self._arm_learn(self.learn_mode(sel[0]))
         except Exception as e:
             return self.disconnect(f"versturen mislukt: {e}")
         self.learn = {"path": tuple(self.cv.path), "uid": sel[0], "t": time.time()}
@@ -1456,9 +1479,38 @@ class Editor:
         """Wacht deze box (in het subpatch dat je nu ziet) op MIDI-learn?"""
         return bool(self.learn and self.learn["uid"] == uid and self.learn["path"] == tuple(self.cv.path))
 
+    def unlearn(self):
+        """Shift+L: de MIDI-learn van de geselecteerde bedieningsboxen loskoppelen."""
+        sel = [u for u in self.cv.sel if u in self.cv.graph.nodes and self.cv.widget(u) in LEARN_WIDGETS
+               and self.cv.graph.nodes[u].get("learn")]
+        if not sel:
+            return self.set_msg("MIDI-learn loskoppelen: selecteer een gekoppelde bedieningsbox en druk op Shift+L")
+        self.cv.clear_learn(sel)
+        self.set_msg(f"MIDI-learn losgekoppeld ({len(sel)} box{'en' if len(sel) > 1 else ''})", False)
+
+    def sync_bound_widgets(self):
+        """MIDI-learn: de stand die de MCU zelf zette (midi.bind) overnemen in de boxen en in wat de compiler denkt dat
+        de MCU heeft, zonder iets terug te sturen. Een box die je nu met de muis bedient, slaat hij over."""
+        c, binds = self.compiled, self.device._s.binds
+        if not c or not binds:
+            return
+        d = self.cv.drag
+        busy = self.cv.fid(d["uid"]) if d and d.get("uid") in self.cv.graph.nodes else None
+        shadow = self.device._s.shadow
+        for f, n in walk_fids(self.cv.root):
+            cell = c.views.get(f)
+            if f not in binds or f == busy or cell is None or TYPES[n["type"]].get("widget") not in VALUE_WIDGETS:
+                continue
+            v = self.cellvals.get(cell)
+            if v is not None and n.get("val") != v:
+                n["val"] = v
+                shadow[cell] = to_raw(v)
+
     def learn_wait_text(self, uid):
-        mode = self.LEARN_NODES.get(self.cv.kind_of(uid)["name"])
-        return {"cc": "wacht op een regelaar (CC)...", "nrpn": "wacht op een NRPN (CC 99/98 + 6)..."}.get(
+        mode = self.learn_mode(uid)
+        return {"cc": "wacht op een regelaar (CC)...", "nrpn": "wacht op een NRPN (CC 99/98 + 6)...",
+                "gate": "wacht op een noot...",
+                "value": "wacht op een regelaar (CC/NRPN), pitch bend, aftertouch, program change of noot (velocity)..."}.get(
             mode, "wacht op een noot, regelaar of pitch bend...")
 
     def update_learn_text(self, now):
@@ -1481,15 +1533,26 @@ class Editor:
             if uid not in cv.graph.nodes:
                 return self.set_msg("MIDI-learn: de box bestaat niet meer")
             node = cv.graph.nodes[uid]
-            name = TYPES[node["type"]]["name"]
-            mode = self.LEARN_NODES.get(name)
+            mode = self.learn_mode(uid)
             args = list(node["args"])
+            if mode in ("gate", "value"):                       # bedieningsbox: de koppeling zelf, de argumenten blijven
+                if mode == "gate" and kind != 1 or kind >= len(self.LEARN_KEYS):
+                    self.learn = lr
+                    try:
+                        self._arm_learn(mode)
+                    except Exception as e:                      # noqa: BLE001
+                        self.learn = None
+                        return self.disconnect(f"versturen mislukt: {e}")
+                    return self.set_msg(f"MIDI-learn: dat was een {self.LEARN_KINDS[min(kind, 6)]}; druk een toets (noot) "
+                                        "voor deze box", False)
+                cv.set_learn(uid, {"kind": self.LEARN_KEYS[kind], "ch": ch, "num": num})
+                return self.set_msg(f"MIDI-learn: '{cv.text_of(uid)}' {cv.midi_label(uid)}", False)
             if mode in ("cc", "nrpn"):
                 want = 0 if mode == "cc" else 3
                 if kind != want:                                # verkeerde soort (bijv. een noot voor een cc-box): blijf wachten
                     self.learn = lr
                     try:
-                        self.link.learn(True, nrpn=mode == "nrpn")
+                        self._arm_learn(mode)
                     except Exception as e:                      # noqa: BLE001
                         self.learn = None
                         return self.disconnect(f"versturen mislukt: {e}")

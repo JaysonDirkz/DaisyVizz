@@ -169,10 +169,11 @@ def msg_meta_write(offset: int, data: bytes) -> bytes:
     return encode_frame(CMD["META_WRITE"], u16(offset) + bytes(data))
 
 
-def msg_learn(on: bool, nrpn: bool = False) -> bytes:
+def msg_learn(on: bool, nrpn: bool = False, any_msg: bool = False) -> bytes:
     """Zet MIDI-learn aan: het eerstvolgende MIDI-bericht komt terug als LEARNED.
-    nrpn: wacht alleen op een NRPN (CC 99/98 met daarna CC 6 of 38); losse CC's, noten en bends tellen dan niet."""
-    return encode_frame(CMD["LEARN"], bytes([(2 if nrpn else 1) if on else 0]))
+    nrpn: wacht alleen op een NRPN (CC 99/98 met daarna CC 6 of 38); losse CC's, noten en bends tellen dan niet.
+    any_msg: ook aftertouch, program change en NRPN (als NRPN); een noot pas bij het loslaten, aftertouch ertussen gaat voor."""
+    return encode_frame(CMD["LEARN"], bytes([(3 if any_msg else 2 if nrpn else 1) if on else 0]))
 
 
 def msg_settings(cells_div: int) -> bytes:
@@ -244,8 +245,8 @@ def decode_pong(payload: bytes):
 
 
 def decode_learned(payload: bytes):
-    """-> (soort, kanaal, nummer): soort 0 = controller, 1 = noot, 2 = pitch bend, 3 = NRPN; nummer = cc/nootnummer
-    (0 bij bend), bij NRPN 0..16383 uit twee bytes (MSB, LSB: het bericht is dan 4 bytes lang)."""
+    """-> (soort, kanaal, nummer): soort 0 = controller, 1 = noot, 2 = pitch bend, 3 = NRPN, 4 = kanaal-aftertouch,
+    5 = polyfone aftertouch, 6 = program change; nummer = cc/nootnummer/programma (0 bij bend en kanaal-aftertouch), bij NRPN 0..16383 uit twee bytes (MSB, LSB: het bericht is dan 4 bytes lang)."""
     if payload[0] == 3 and len(payload) >= 4:
         return 3, payload[1], (payload[2] << 7) | payload[3]
     return payload[0], payload[1], payload[2]
