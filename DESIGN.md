@@ -52,6 +52,11 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   van wat blijft (fase, filters, delay-inhoud, buffers) blijft behouden.
 - Aanname: `process()` en de hoofdlus draaien op dezelfde kern (Daisy). Verandert dat, dan moet het vrijgeven van geheugen anders.
 - Een feedbacklus moet een `z` bevatten (precies een sample vertraging); de uitvoering is per sample.
+- **Blokdeel:** wat binnen een blok niet kan veranderen, draait maar een keer per blok, voor de samples (`control_rate()` in de compiler,
+  `clen_`/`dctl_` in de kern). Bronnen: bedieningsboxen, `const`, MIDI-waarden (die komen tussen de blokken binnen), `samplerate`, `blocksize`;
+  daarop pure bewerkingen zonder toestand (rekenen, vergelijken, `map`, omrekeningen, `num`) en `read`/`write` op een buffer die
+  alleen vanuit het blokdeel beschreven wordt. Een draad in een lus of met vertraging maakt een box per sample, net als toestand
+  (`slide`, `phasor`, DaisySP), audio en `trigger`. Een wijziging van een bedieningswaarde komt zo pas bij het volgende blok aan (1 ms).
 
 ## 5. Bytecode en protocol
 

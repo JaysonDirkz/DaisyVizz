@@ -115,7 +115,7 @@ NodeGraph::NodeGraph()
   for (int i = 0; i < kAudioIn; i++) inPk_[i] = 0.0f;
   for (int i = 0; i < kAudioOut; i++) outPk_[i] = 0.0f;
   midiInN_ = midiOutN_ = 0;
-  plen_[0] = plen_[1] = 0; dlen_[0] = dlen_[1] = 0;
+  plen_[0] = plen_[1] = 0; dlen_[0] = dlen_[1] = 0; clen_[0] = clen_[1] = 0; dctl_[0] = dctl_[1] = 0;
   memset(bufs_, 0, sizeof bufs_);
   curBuf_ = bufs_[0];
   mem_[0] = g_poolFast; memW_[0] = (NG_POOL_FAST_BYTES) / 4;
@@ -154,6 +154,7 @@ bool NodeGraph::setPool(void* fast, size_t fastBytes, void* big, size_t bigBytes
   m_ = (float*)fast;
   memset(m_, 0, NG_MAX_CELLS * sizeof(float));
   plen_[0] = plen_[1] = 0; dlen_[0] = dlen_[1] = 0;     // een programma in de oude pool klopt niet meer
+  clen_[0] = clen_[1] = 0; dctl_[0] = dctl_[1] = 0;
   memset(bufs_, 0, sizeof bufs_);
   return true;
 }
@@ -339,6 +340,7 @@ void NodeGraph::cmdProgWrite(const uint8_t* p, size_t len) {
   if (!patching_) {                                      // begin van een wissel: de nieuwe buffer start als kopie van de draaiende
     memcpy(prog_[other], prog_[active_], NG_MAX_PROG);
     plen_[other] = plen_[active_];
+    clen_[other] = clen_[active_];
     patching_ = true;
   }
   memcpy(prog_[other] + off, p + 2, n);
@@ -393,10 +395,19 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* co
   return true;
 }
 
+bool NodeGraph::onBoundary(const uint8_t* p, size_t len, size_t at) {
+  size_t pc = 0;
+  while (pc < at && pc < len) pc += NG_ILEN[p[pc]];
+  return pc == at;
+}
+
+// PROG_COMMIT(lengte, watch[, blokdeel]): blokdeel = de lengte (bytes) van het begin van het programma dat maar een keer per
+// blok draait; zonder (4 bytes) draait alles per sample.
 void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
-  if (len != 4) { sendError(NG_ERR_BAD_LEN, 0); return; }
+  if (len != 4 && len != 6) { sendError(NG_ERR_BAD_LEN, 0); return; }
   size_t n = rd16(p);
   uint16_t watch = rd16(p + 2);
+  uint16_t ctl = len == 6 ? rd16(p + 4) : 0;
   if (n > NG_MAX_PROG) { sendError(NG_ERR_TOO_BIG, 0); return; }
   if (watch > NG_OUT_CELLS) { sendError(NG_ERR_BAD_ADDR, watch); return; }
   uint8_t other = active_ ^ 1;
@@ -410,7 +421,13 @@ void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
     sendError(code, at);
     return;
   }
+  if (ctl > n || !onBoundary(prog_[other], n, ctl)) {
+    patching_ = false;
+    sendError(NG_ERR_BAD_VALUE, ctl);
+    return;
+  }
   plen_[other] = (uint16_t)n;
+  clen_[other] = ctl;
   buildBufTable(other);
   if (!prepare(other, &at)) {                            // een nieuw object over geheugen dat nu nog in gebruik is: het draaiende programma blijft
     plen_[other] = 0; dlen_[other] = 0;
@@ -485,8 +502,8 @@ void NodeGraph::stepDump() {
   while (dumpStage_) {
     const uint16_t plen = plen_[a];
     if (dumpStage_ == 1) {
-      b[0] = 0; wr16(b + 1, plen); wr16(b + 3, watch_);
-      if (!send(NG_EVT_DUMP, b, 5)) return;
+      b[0] = 0; wr16(b + 1, plen); wr16(b + 3, watch_); wr16(b + 5, clen_[a]);
+      if (!send(NG_EVT_DUMP, b, 7)) return;
       dumpStage_ = 2; dumpIdx_ = 0;
     } else if (dumpStage_ == 2) {
       if (dumpIdx_ >= plen) { dumpStage_ = 3; dumpIdx_ = 0; continue; }
@@ -560,7 +577,7 @@ void NodeGraph::poll(uint32_t now) {
 }
 
 // ---- permanent geheugen --------------------------------------------------------------
-// Beeld: [0xB8][versie][ntypes][plen u16][watch u16][div u16][pad..16][programma][cellen x4][meta][crc8]
+// Beeld: [0xB8][versie][ntypes][plen u16][watch u16][div u16][blokdeel u16][pad..16][programma][cellen x4][meta][crc8]
 size_t NodeGraph::serialize(uint8_t* buf, size_t cap) const {
   const uint8_t a = active_;
   const size_t plen = plen_[a];
@@ -568,7 +585,7 @@ size_t NodeGraph::serialize(uint8_t* buf, size_t cap) const {
   if (cap < total) return 0;
   memset(buf, 0, 16);
   buf[0] = 0xB8; buf[1] = NG_PROTOCOL_VERSION; buf[2] = NG_NTYPES;
-  wr16(buf + 3, (uint16_t)plen); wr16(buf + 5, watch_); wr16(buf + 7, cellsDivMs);
+  wr16(buf + 3, (uint16_t)plen); wr16(buf + 5, watch_); wr16(buf + 7, cellsDivMs); wr16(buf + 9, clen_[a]);
   uint8_t* q = buf + 16;
   memcpy(q, prog_[a], plen); q += plen;
   for (int i = 0; i < NG_MAX_CELLS; i++, q += 4) wrf(q, m_[i]);
@@ -585,10 +602,13 @@ bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
   if (len < total || crc8(buf, total - 1) != buf[total - 1]) return false;
   uint16_t at; uint8_t code;
   if (!validate(buf + 16, plen, &at, &code)) return false;
+  const uint16_t ctl = rd16(buf + 9);
+  if (ctl > plen || !onBoundary(buf + 16, plen, ctl)) return false;
   uint16_t div = rd16(buf + 7);
   uint8_t other = active_ ^ 1;
   memcpy(prog_[other], buf + 16, plen);
   plen_[other] = (uint16_t)plen;
+  clen_[other] = ctl;
   buildBufTable(other);
   if (!prepare(other, &at)) { plen_[other] = 0; dlen_[other] = 0; return false; }
   decode(other);
@@ -769,11 +789,12 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
   const uint8_t a = active_;
   const uint16_t plen = plen_[a];
   const DWord* const dec = dec_[a];
-  const uint16_t dlen = dlen_[a];
+  const uint16_t dlen = dlen_[a], dctl = dctl_[a];
   for (int ch = 0; ch < kAudioOut; ch++) if (out && out[ch]) memset(out[ch], 0, n * sizeof(float));
   blk_ = (uint32_t)n;
   curBuf_ = bufs_[a];
   if (!plen) { mi_r_ = mi_w_; trackPeaks(in, nullptr, n); ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu; return; }
+  runSample(dec, dec + dctl, in, out, 0);              // blokdeel: bedieningswaarden, een keer per blok (de compiler kiest wat)
   for (size_t s = 0; s < n; s++) {
     uint8_t r = mi_r_;                                   // ruwe MIDI: hooguit een bericht per sample, zo ziet midi.in ze allemaal
     if (r != mi_w_) {
@@ -782,7 +803,7 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
     } else {
       rawNew_ = 0.0f;
     }
-    runSample(dec, dec + dlen, in, out, s);
+    runSample(dec + dctl, dec + dlen, in, out, s);
   }
   trackPeaks(in, out, n);
   ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu;
@@ -1084,7 +1105,9 @@ void NodeGraph::decode(uint8_t slot) {
   const uint8_t* p = prog_[slot];
   DWord* w = dec_[slot];
   uint16_t n = 0;
+  dctl_[slot] = 0;
   for (uint16_t pc = 0; pc < plen_[slot]; pc += NG_ILEN[p[pc]]) {
+    if (pc == clen_[slot]) dctl_[slot] = n;
     const uint8_t* q = p + pc;
     const uint8_t op = q[0];
     const uint8_t nst = NG_NSTATE[op], nin = NG_NIN[op];
@@ -1104,6 +1127,7 @@ void NodeGraph::decode(uint8_t slot) {
     }
     n = (uint16_t)(n + len);
   }
+  if (clen_[slot] >= plen_[slot]) dctl_[slot] = n;
   dlen_[slot] = n;
 }
 

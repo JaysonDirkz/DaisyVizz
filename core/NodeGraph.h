@@ -96,6 +96,7 @@ class NodeGraph {
   void cmdMetaWrite(const uint8_t* p, size_t len);
   void cmdSettings(const uint8_t* p, size_t len);
   bool validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* code) const;
+  static bool onBoundary(const uint8_t* p, size_t len, size_t at);   // begint er een instructie op `at` (of is het het einde)?
   void stepDump();
   bool sendCells();
   void sendStats();
@@ -142,8 +143,10 @@ class NodeGraph {
   float* m_;                               // de cellen: het begin van het snelle deel van de pool
   uint8_t prog_[2][NG_MAX_PROG];
   uint16_t plen_[2];
+  uint16_t clen_[2];                       // de eerste clen_ bytes: het blokdeel (een keer per blok, zie process()); de rest per sample
   DWord dec_[2][NG_MAX_PROG];              // voorbereid programma: celadressen als pointers (zie decode())
   uint16_t dlen_[2];
+  uint16_t dctl_[2];                       // waar het blokdeel in dec_ ophoudt
   volatile uint8_t active_;
   bool patching_;
   uint16_t watch_;

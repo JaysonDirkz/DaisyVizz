@@ -373,7 +373,7 @@ def test_save_adopt(h):
     ok("opslaan-test: band-uitgang klinkt", max(abs(v) for v in y[1]) > 0, str(y[1][:4]))
     d = get_dump(h)
     dev2, _ = connect(h)
-    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
     by = {}
     for n in g2.nodes.values():
         by.setdefault(TYPES[n["type"]]["name"], []).append(n["args"])
@@ -412,7 +412,7 @@ def test_recall(h):
     d = get_dump(h)
     rec = unpack_patch(bytes(d["meta"]))
     dev2, _ = connect(h)
-    dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
     g2 = dev2.recall(rec, bytes(d["prog"][:d["plen"]]), d["cells"])
     c2 = dev2.compile(g2)
     ok("recall: zelfde programma met osc in een subpatch en looper op 'loop'", c2.program == c.program, (c.program.hex(), c2.program.hex()))

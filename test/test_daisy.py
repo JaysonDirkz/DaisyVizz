@@ -305,7 +305,7 @@ def test_buffer_adopt():
     h.run(8)
     d = get_dump(h)
     dev2, _ = connect(h)
-    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
     by = {}
     for n in g2.nodes.values(): by.setdefault(TYPES[n["type"]]["name"], []).append(n["args"])
     ok("adopt: buffer b0 100, write b0 fold, read b0", by.get("buffer") == [["b0", 100.0]] and by.get("write") == [["b0", "fold"]] and len(by.get("read", [])) == 3, str(by))
@@ -400,7 +400,7 @@ def test_patch_in_meta():
     rec = unpack_patch(bytes(d["meta"]))
     ok("na herstart: patch terug uit de dump", rec is not None and rec["patch"] == g.to_dict())
     dev2, _ = connect(h)
-    dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
     g2 = dev2.recall(rec, bytes(d["prog"][:d["plen"]]), d["cells"])
     ok("recall: subpatch 'gain' en zelfde programma", g2.nodes[p_]["args"] == ["gain"] and dev2.compile(g2, dry=True).program == c.program)
     h.close()
@@ -777,7 +777,7 @@ def get_dump(h):
         if c != proto.EVT["DUMP"]:
             continue
         kind, data = proto.decode_dump(pl)
-        if kind == proto.DUMP_HEAD: d["plen"], d["watch"] = data
+        if kind == proto.DUMP_HEAD: d["plen"], d["watch"], d["ctrl"] = data
         elif kind == proto.DUMP_PROG: d["prog"][data[0]:data[0] + len(data[1])] = data[1]
         elif kind == proto.DUMP_CELLS: d["cells"][data[0]:data[0] + len(data[1])] = data[1]
         elif kind == proto.DUMP_META: d["meta"][data[0]:data[0] + len(data[1])] = data[1]
@@ -825,7 +825,7 @@ def test_save_dump():
     ok("dump: programmalengte en cellen kloppen", d["plen"] == len(c.program) and bytes(d["prog"][:d["plen"]]) == c.program)
     ok("dump: sliderwaarde 3.25 in zijn cel", d["cells"][c.out_cell[[u for u, n in g.nodes.items() if n["type"] == [t for t in TYPES if TYPES[t]["name"] == "slider"][0]][0]]] == 3.25)
     dev2, _ = connect(h)
-    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
     names = sorted(TYPES[n["type"]]["name"] for n in g2.nodes.values())
     ok("adopt: mc.dac/mc.==/mc.split/mc.combine/midi.cc komen terug", all(x in names for x in ("mc.dac", "mc.==", "mc.split", "mc.combine", "midi.cc", "phasor", "slider", "num")) and "dac" not in names[:0], str(names))
     byname = {TYPES[n["type"]]["name"]: n for n in g2.nodes.values()}
@@ -925,7 +925,7 @@ def test_gui_widgets():
     ok("toggle uit: 0", out[1] == [0.0] * 3, str(out[1]))
     d = get_dump(h)
     dev2, _ = connect(h)
-    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
     vals = {TYPES[n["type"]]["name"]: n.get("val") for n in g2.nodes.values() if TYPES[n["type"]]["name"] in ("knob", "numbox")}
     ok("adopt: knob en numbox komen terug met hun stand", vals.get("knob") == 7.5 and "numbox" in vals, str(vals))
     h.close()
@@ -1001,7 +1001,7 @@ def test_widget_learn():
     send_meta(h, bytes(meta))
     d = get_dump(h)
     dev2, _ = connect(h)
-    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]))
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
     lrs = sorted((TYPES[n["type"]]["name"], n["learn"]["kind"]) for n in g2.nodes.values() if n.get("learn"))
     ok("adopt: alle koppelingen terug", len(lrs) == 9 and ("trigger", "note") in lrs and ("slider", "nrpn") in lrs, str(lrs))
     p2 = dev2.compile(g2, dry=True).program
@@ -1038,8 +1038,55 @@ def test_widget_learn():
     h.close()
 
 
+def test_control_rate():
+    """Blokdeel: bedieningswaarden en pure bewerkingen erop een keer per blok; lussen, toestand en audio per sample."""
+    from compiler import PATCH_OFF  # noqa: F401
+    g = Graph()
+    sl = g.add_node("slider", [0, 10], (0, 0)); g.nodes[sl]["val"] = 4.0
+    m = g.add_node("*", [0.5], (0, 40)); g.connect(sl, m, 0)                       # blokdeel
+    ad = g.add_node("adc", [0], (100, 0)); ma = g.add_node("*", [], (100, 40))       # audio x blokwaarde: per sample
+    g.connect(ad, ma, 0); g.connect(m, ma, 1); g.connect(ma, g.add_node("dac", [0], (100, 80)), 0)
+    acc = g.add_node("+", [1], (200, 0)); g.connect(acc, acc, 0)                     # lus: telt per sample, blijft per sample
+    g.connect(acc, g.add_node("dac", [1], (200, 80)), 0)
+    bf = g.add_node("buffer", ["b", 4], (300, 0))
+    wr = g.add_node("write", ["b"], (300, 40)); g.connect(sl, wr, 1)                 # index 0 (constante), waarde uit de slider
+    rd = g.add_node("read", ["b"], (300, 80)); g.connect(rd, g.add_node("dac", [2], (300, 120)), 0)
+    bf2 = g.add_node("buffer", ["c", 4], (400, 0))                                   # buffer c: ook per sample beschreven
+    w1 = g.add_node("write", ["c"], (400, 40)); g.connect(sl, w1, 1)
+    w2 = g.add_node("write", ["c", 1], (400, 80)); g.connect(ad, w2, 1)
+    h, dev, c = setup(g)
+    ok("blokdeel: slider, *, write en read op b", {sl, m, wr, rd} <= c.ctrl and c.ctrl_len > 0, str(c.ctrl))
+    ok("per sample: audio, lus, buffer met een write per sample", not ({ma, acc, w1, w2, ad} & c.ctrl), str(c.ctrl))
+    ok("buffers in het blokdeel", bf in c.ctrl and bf2 in c.ctrl)
+    h.adc(0, [1.0, 2.0, 3.0])
+    out = h.run(3)
+    ok("audio x blokwaarde", out[0] == [2.0, 4.0, 6.0], str(out[0]))
+    ok("lus telt per sample", out[1] == [1.0, 2.0, 3.0], str(out[1]))
+    ok("read uit het blokdeel", out[2] == [4.0] * 3, str(out[2]))
+    g.nodes[sl]["val"] = 8.0
+    h.send_all(dev.frames(dev.compile(g)))
+    out = h.run(2)
+    ok("nieuwe slider-stand in het volgende blok", out[0] == [4.0, 8.0] and out[2] == [8.0, 8.0], str(out[:3]))
+    d = get_dump(h)
+    ok("dump geeft het blokdeel mee", d["ctrl"] == c.ctrl_len, str((d["ctrl"], c.ctrl_len)))
+    dev2, _ = connect(h)
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d["ctrl"])
+    c2 = dev2.compile(g2)
+    ok("adopt: zelfde programma en blokdeel, niets te sturen", c2.program == c.program and c2.ctrl_len == c.ctrl_len
+       and not [f for f in dev2.frames(c2) if proto.FrameParser().feed(f)[0][0] == proto.CMD["PROG_COMMIT"]])
+    h.events.clear(); h.send(proto.msg_save()); h.poll(3000)
+    h.cmd("REBOOT")
+    h.adc(0, [1.0, 1.0])
+    out = h.run(2)
+    ok("na herstart: blokdeel werkt nog", out[0] == [4.0, 4.0] and out[2] == [8.0, 8.0], str(out[:3]))
+    h.events.clear()
+    h.send(proto.msg_prog_commit(len(c.program), c.watch_n, 1))                     # midden in een instructie
+    ok("blokdeel niet op een instructiegrens: geweigerd", h.of("ERROR"), str(h.events[-3:]))
+    h.close()
+
+
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn):
+    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

@@ -9,6 +9,7 @@ specs
         - note velocity
         - pitchbend
         - aftertouch
+        - program change
 * ondersteuning voor subpatches:
     - openen door:
         - dubbelklik rand van de box
@@ -82,3 +83,11 @@ specs van de node editor:
 * patchkabels altijd om objecten heen routen
 * objecten mogen elkaar niet overlappen
 * objecten snappen naar een uitlijning van uitgelijnde IO punten
+
+toekomst
+* sample player met mogelijkheid:
+    - om samples in te laden vanuit de editor
+    - om een audio sample op te nemen uit de mcu
+    - samples af te spelen uit flash of sd kaart
+    - nvs opslag in flash of sd kaart
+* mogelijkheid om subpatch te compileren tot een object die meegenomen kan worden in de compilatie van de c++ core, wat de cpu efficientie toen goede komt en waardoor je het gewoon als object kan kiezen in de editor

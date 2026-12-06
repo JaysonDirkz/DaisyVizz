@@ -156,8 +156,9 @@ def msg_prog_write(offset: int, data: bytes) -> bytes:
     return encode_frame(CMD["PROG_WRITE"], u16(offset) + bytes(data))
 
 
-def msg_prog_commit(length: int, watch_n: int) -> bytes:
-    return encode_frame(CMD["PROG_COMMIT"], u16(length) + u16(watch_n))
+def msg_prog_commit(length: int, watch_n: int, ctrl_len: int = 0) -> bytes:
+    """ctrl_len: de eerste bytes van het programma die maar een keer per blok draaien (het blokdeel)."""
+    return encode_frame(CMD["PROG_COMMIT"], u16(length) + u16(watch_n) + u16(ctrl_len))
 
 
 def msg_save() -> bytes:
@@ -260,10 +261,10 @@ DUMP_HEAD, DUMP_PROG, DUMP_CELLS, DUMP_META, DUMP_END = range(5)
 
 
 def decode_dump(payload: bytes):
-    """-> (soort, gegevens). HEAD: (plen, watch); PROG/META: (offset, bytes); CELLS: (eerste, [waarden]); END: None."""
+    """-> (soort, gegevens). HEAD: (plen, watch, blokdeel); PROG/META: (offset, bytes); CELLS: (eerste, [waarden]); END: None."""
     kind = payload[0]
     if kind == DUMP_HEAD:
-        return kind, (u16_at(payload, 1), u16_at(payload, 3))
+        return kind, (u16_at(payload, 1), u16_at(payload, 3), u16_at(payload, 5) if len(payload) >= 7 else 0)
     if kind in (DUMP_PROG, DUMP_META):
         return kind, (u16_at(payload, 1), bytes(payload[3:]))
     if kind == DUMP_CELLS:

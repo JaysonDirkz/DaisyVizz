@@ -1031,7 +1031,8 @@ class Editor:
         if d is None or self.sync_state != "dump":
             return
         if kind == proto.DUMP_HEAD:
-            d["plen"], d["watch"] = data
+            d["plen"], d["watch"] = data[:2]
+            d["ctrl"] = data[2] if len(data) > 2 else 0
         elif kind == proto.DUMP_PROG:
             d["prog"][data[0]:data[0] + len(data[1])] = data[1]
         elif kind == proto.DUMP_CELLS:
@@ -1042,7 +1043,7 @@ class Editor:
             self.sync_state = None
             prog, how = bytes(d["prog"][:d["plen"]]), ""
             try:
-                g = self.device.adopt(d["plen"], d["watch"], prog, d["cells"], bytes(d["meta"]))
+                g = self.device.adopt(d["plen"], d["watch"], prog, d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
                 rec = unpack_patch(bytes(d["meta"]))            # de complete patch (subpatches, namen), als de editor hem bewaard heeft
                 self._recalled_file = None
                 if rec is not None:

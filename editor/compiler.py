@@ -118,6 +118,55 @@ def is_dsp(spec) -> bool:
     return bool(spec.get("dsp"))
 
 
+# ---- blokdeel: wat maar een keer per blok hoeft -------------------------------------------------------------------------
+# Bronnen die binnen een blok niet veranderen (bedieningsboxen, MIDI-waarden: die komen tussen de blokken binnen) en
+# bewerkingen zonder toestand of bijwerking. Een box met alleen zulke ingangen draait in het blokdeel (eerst, een keer per blok).
+CTRL_SOURCES = {"slider", "knob", "toggle", "numbox", "samplerate", "blocksize",
+                "midi.cc", "midi.pitch", "midi.vel", "midi.gate", "midi.bend", "midi.nrpn"}
+CTRL_PURE = {"+", "-", "*", "/", "%", "neg", "abs", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "!", "&", "|", "^", "~",
+             "<<", ">>", "?:", "min", "max", "clip", "wrap", "fold", "map", "sin", "mtof",
+             "s2ms", "ms2s", "ms2hz", "hz2ms", "s2hz", "hz2s", "num", "buffer"}
+
+
+def base_name(spec):
+    """Naam van het type dat de MCU uitvoert (bij een multikanaals box: het basistype per kanaal)."""
+    return spec["mc"]["base"] if mc_role(spec) == "chan" else spec["name"]
+
+
+def control_rate(g, an, nodes, spec_of) -> set:
+    """De boxen die in het blokdeel kunnen: een bron of een pure bewerking waarvan alle ingangen uit het blokdeel komen (via
+    een gewone, niet vertraagde draad: een lus blijft per sample). `read`/`write` alleen op een buffer die uitsluitend vanuit
+    het blokdeel beschreven wordt (geen `write` per sample, geen looper/granular): schrijven met steeds dezelfde waarde op
+    dezelfde plek is per blok hetzelfde als per sample."""
+    pos = {u: k for k, u in enumerate(an.order)}
+    ins = {}
+    for l in g.links:
+        ins.setdefault(l[1], []).append(l)
+
+    def buf(u):
+        return split_args(nodes[u]["args"])[0][0]
+    names = {u: base_name(spec_of[u]) for u in an.order}
+    writes = {}
+    for u in an.order:
+        if names[u] == "write":
+            writes.setdefault(buf(u), []).append(u)
+    safe = set(writes) | {buf(u) for u in an.order if names[u] == "read"}
+    safe -= {buf(u) for u in an.order if is_dsp(spec_of[u]) and spec_of[u]["strs"]}
+    while True:
+        ctrl = set()
+        for u in an.order:
+            name = names[u]
+            if not all(spec_of[l[0]]["kind"] == "const" or (l[0] in ctrl and pos[l[0]] < pos[u] and l not in an.broken)
+                       for l in ins.get(u, ())):
+                continue
+            if name in CTRL_SOURCES or name in CTRL_PURE or (name in ("read", "write") and buf(u) in safe):
+                ctrl.add(u)
+        still = {b for b in safe if all(w in ctrl for w in writes.get(b, ()))}
+        if still == safe:
+            return ctrl
+        safe = still
+
+
 def holds_value(spec) -> bool:
     """Boxen waarvan de waarde in hun eigen cel staat en door de PC geschreven wordt (const, slider, knob, toggle, numbox)."""
     return spec["kind"] == "const" or spec.get("widget") in VALUE_WIDGETS
@@ -599,6 +648,8 @@ class Compiled:
     offsets: dict = field(default_factory=dict)   # byte-offset van een instructie -> uid (voor foutmeldingen)
     views: dict = field(default_factory=dict)     # uid van een getalbox -> cel die hij toont
     chan: dict = field(default_factory=dict)      # uid -> cellen van alle kanalen van de box (een cel voor gewone boxes)
+    ctrl_len: int = 0                             # bytes aan het begin van het programma die een keer per blok draaien
+    ctrl: set = field(default_factory=set)        # de boxen in dat blokdeel
 
     owner: dict = field(default_factory=dict)     # box in een subpatch -> patcher-box op het hoogste niveau
 
@@ -962,7 +1013,12 @@ class Device:
             offsets[pos] = uid
             plan.append(ins_bytes)
             pos += _enc_len(ins_bytes)
-        for uid in an.order:
+        ctrl = control_rate(eg, an, nodes, spec_of)       # eerst het blokdeel, dan wat per sample moet (elk in de volgorde van de graph)
+        seq = [u for u in an.order if u in ctrl] + [u for u in an.order if u not in ctrl]
+        ctrl_len = None
+        for k, uid in enumerate(seq):
+            if k == len(ctrl):
+                ctrl_len = pos
             n, spec = nodes[uid], spec_of[uid]
             raws, imm = resolved[uid]
             cells = cells_of(uid)
@@ -991,6 +1047,8 @@ class Device:
             offsets[pos] = uid
             plan.append(ins_bytes)
             pos += _enc_len(ins_bytes)
+        if ctrl_len is None:
+            ctrl_len = pos
         if pos > self.prog_bytes:
             raise GraphError(f"programma te groot: {pos} bytes (max {self.prog_bytes})")
 
@@ -1055,8 +1113,8 @@ class Device:
             if spec_of[u].get("widget") in VALUE_WIDGETS:
                 views[u] = out_cell[u]
         watch_n = max(views.values()) + 1 if views else 0
-        return Compiled(bytes(prog), an.order, out_cell, watch_n, set(an.broken), sorted(writes.items()), fresh, offsets, views,
-                        {u: list(cells_of(u)) for u in real})
+        return Compiled(bytes(prog), seq, out_cell, watch_n, set(an.broken), sorted(writes.items()), fresh, offsets, views,
+                        {u: list(cells_of(u)) for u in real}, ctrl_len, ctrl)
 
     # ---- overnemen van wat er al op de MCU staat ------------------------------------
     def _parse_mc_table(self, meta):
@@ -1087,17 +1145,17 @@ class Device:
             return None
         return (vb, ch, ed) if (vb or ch or ed) else None
 
-    def adopt(self, plen: int, watch: int, prog: bytes, cells: list, meta: bytes = b"") -> Graph:
+    def adopt(self, plen: int, watch: int, prog: bytes, cells: list, meta: bytes = b"", ctrl: int = 0) -> Graph:
         """Bouwt een Graph uit het programma en de cellen van de MCU en neemt diens celindeling over, zodat de
         volgende compilatie alleen verschillen stuurt (zonder RESET). Posities komen uit `meta`
         (per uitgangscel x/16 en y/16), anders worden de boxes automatisch gerangschikt. Een mc-tabel in `meta` brengt
         de multikanaals boxes en hun draden terug; klopt die niet met het programma, dan worden het gewone boxes."""
         try:
-            return self._adopt(plen, watch, prog, cells, meta, self._parse_mc_table(meta) if len(meta) > 2 * self.out_cells else None)
+            return self._adopt(plen, watch, prog, cells, meta, self._parse_mc_table(meta) if len(meta) > 2 * self.out_cells else None, ctrl)
         except (GraphError, KeyError, IndexError, ValueError, TypeError):
-            return self._adopt(plen, watch, prog, cells, meta, None)
+            return self._adopt(plen, watch, prog, cells, meta, None, ctrl)
 
-    def _adopt(self, plen, watch, prog, cells, meta, table):
+    def _adopt(self, plen, watch, prog, cells, meta, table, ctrl=0):
         prog = bytes(prog[:plen])
         instrs, pc = [], 0
         while pc < len(prog):
@@ -1323,7 +1381,7 @@ class Device:
                 s.shadow[c] = raw
         self._s = s
         self._need_reset = False
-        self._sent = (prog, watch)
+        self._sent = (prog, watch, ctrl)
 
         # posities
         have = len(meta) >= 2 * self.out_cells
@@ -1419,7 +1477,7 @@ class Device:
             run.append((addr, raw))
         if run:
             out.append(msg_mem_write(run[0][0], [r for _, r in run]))
-        if self._sent != (c.program, c.watch_n):          # alleen een programmawissel als er echt iets veranderd is
+        if self._sent != (c.program, c.watch_n, c.ctrl_len):          # alleen een programmawissel als er echt iets veranderd is
             # De MCU heeft een enkele programmabuffer en staat stil tussen de eerste PROG_WRITE en de COMMIT:
             # stuur dus alleen de stukken die veranderd zijn.
             old = self._sent[0] if self._sent else b""
@@ -1427,8 +1485,8 @@ class Device:
                 new = c.program[off:off + proto.PROG_CHUNK]
                 if old[off:off + proto.PROG_CHUNK] != new:
                     out.append(msg_prog_write(off, new))
-            out.append(msg_prog_commit(len(c.program), c.watch_n))
-            self._sent = (c.program, c.watch_n)
+            out.append(msg_prog_commit(len(c.program), c.watch_n, c.ctrl_len))
+            self._sent = (c.program, c.watch_n, c.ctrl_len)
         return out
 
 
