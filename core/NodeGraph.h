@@ -27,8 +27,8 @@ constexpr int kAudioOut = NG_NDAC;    // 10
 typedef bool (*WriteFn)(const uint8_t* data, size_t len, void* user);
 // Bewaar de blob (permanent: QSPI-flash, SD, ...). true = gelukt. Laad hem bij het opstarten terug met deserialize().
 typedef bool (*SaveFn)(const uint8_t* blob, size_t len, void* user);
-// Een oplopende 32-bit teller (bijv. de cyclusteller van de processor), voor de profiler: rekentijd per box.
-typedef uint32_t (*ClockFn)();
+// Profiler: zet je steekproeftimer aan (true) of uit (false). Wordt in de hoofdlus aangeroepen (vanuit feed()).
+typedef void (*ProfilerFn)(bool on);
 
 struct Stats {
   uint16_t overruns = 0;       // zet zelf als je ze telt
@@ -43,9 +43,13 @@ class NodeGraph {
   void init(float sampleRate);                       // roep voor de eerste process() aan
   void setWriter(WriteFn fn, void* user = nullptr) { write_ = fn; write_user_ = user; }
   void setSaver(SaveFn fn, void* user = nullptr) { save_ = fn; save_user_ = user; }
-  // Optioneel: een klok met `hz` tikken per seconde. Dan kan de editor de rekentijd per box laten meten (PROFILE); zonder klok
-  // weigert de kern dat. Meten kost zelf ook tijd (een klokuitlezing per instructie), alleen zolang de editor het aan heeft.
-  void setClock(ClockFn fn, uint32_t hz) { clock_ = fn; clockHz_ = hz; }
+  // Optioneel: de profiler (rekentijd per box, PROFILE). De kern roept `fn(true)` aan als de editor hem aanzet en `fn(false)` bij uit;
+  // zet dan een timer aan die profileSample() zo'n 20000 keer per seconde aanroept, met een hogere interruptprioriteit dan de audio
+  // (anders ziet hij nooit wat process() doet). Kies een frequentie die geen veelvoud van de bloksnelheid is (bijv. 19997 Hz).
+  // Zonder setProfiler weigert de kern PROFILE.
+  void setProfiler(ProfilerFn fn) { profiler_ = fn; }
+  void profileSample();                              // vanuit de timer-interrupt: telt bij de instructie die nu draait
+  bool profiling() const { return profState_ != kProfOff; }
 
   // ---- audio ----------------------------------------------------------------
   // in[0..9] en out[0..9]: pointers naar `n` samples; `in` zelf of een nullptr-ingang is stilte, een nullptr-uitgang wordt overgeslagen.
@@ -119,7 +123,7 @@ class NodeGraph {
   // graph
   union DWord { uintptr_t u; float* p; const uint8_t* b; void* v; };   // een woord van het voorbereide programma
   void decode(uint8_t slot);                                 // bytecode van `slot` -> dec_[slot] (hoofdlus, voor de wissel)
-  template <bool P>   // P: per instructie de klok aflezen en optellen in profAcc_ vanaf index `idx` (de profiler)
+  template <bool P>   // P: per instructie het nummer in cur_ zetten (vanaf `idx`), voor de steekproeven van de profiler
   void runSample(const DWord* w, const DWord* end, const float* const* in, float* const* out, size_t s, uint16_t idx = 0);
   // midi
   void midiMsg(uint8_t status, uint8_t d1, uint8_t d2);
@@ -155,18 +159,19 @@ class NodeGraph {
   uint16_t dlen_[2];
   uint16_t dctl_[2];                       // waar het blokdeel in dec_ ophoudt
   uint16_t ninstr_[2], nctl_[2];           // aantal instructies, en hoeveel daarvan in het blokdeel
-  // profiler: cycli per instructie, opgeteld over een meetvenster (ongeveer 1 s). De audio-kant telt op zolang profState_ = kProfRun;
-  // de hoofdlus vraagt kProfFreeze, de audio-kant bevestigt aan het begin van een blok met kProfFrozen, dan leest en wist alleen de hoofdlus.
+  // profiler: steekproeven per instructie over een meetvenster (ongeveer 1 s). profileSample() (timer-interrupt) telt zolang
+  // profState_ = kProfRun; de hoofdlus vraagt kProfFreeze, profileSample() bevestigt met kProfFrozen, dan leest en wist alleen de hoofdlus.
   static constexpr int kMaxInstr = NG_MAX_PROG / 3 + 1;   // de kortste instructie is 3 bytes
   enum : uint8_t { kProfOff, kProfRun, kProfFreeze, kProfFrozen };
   uint32_t profAcc_[kMaxInstr];
+  enum : uint16_t { kCurRest = 0xFFFE, kCurIdle = 0xFFFF };   // cur_: in process() maar tussen de instructies / buiten process()
+  volatile uint16_t cur_;                  // de instructie die nu draait (alleen bijgehouden zolang de profiler aan staat)
+  volatile uint32_t profTotal_, profRest_; // alle steekproeven in het venster / die in process() buiten de instructies
   volatile uint8_t profState_;
-  volatile uint16_t profBlocks_;
   bool profDirty_;                         // het programma wisselde in dit venster: niet sturen
   int32_t profSend_;                       // volgende instructie om te sturen (-1 = niet aan het sturen)
   uint32_t lastProf_;
-  ClockFn clock_;
-  uint32_t clockHz_;
+  ProfilerFn profiler_;
   volatile uint8_t active_;
   bool patching_;
   uint16_t watch_;

@@ -5,7 +5,9 @@
 //   MIDI <s> <d1> <d2>   midiIn;  MIDIRAW <hex>   ruwe stroom;  MOUT   haal alle uitgaande MIDI op ("MO s d1 d2")
 //   POLL <ms>        poll(ms);  SER <0|1>  verzendbuffer vol (0) of vrij (1)
 //   SAVE             bewaar het laatste SAVE-beeld in het "flash"-geheugen is automatisch (saver)
-//   CLOCK 1/0        nepklok voor de profiler (7 tikken per aflezing, 1000000 Hz) aan/uit
+//   PROFILER 1/0     profiler beschikbaar (setProfiler) of niet; de kern meldt het aan/uitzetten van de timer als "TIMER 1/0"
+//   PTICK <n>        n steekproeven buiten process() (de timer-interrupt). Gebouwd met NG_PROFILE_EACH_INSTR: elke uitgevoerde
+//                    instructie geeft ook een steekproef, zodat de tellingen vastliggen
 //   REBOOT           nieuwe NodeGraph, deserialize uit het opgeslagen beeld ("BOOT 1/0")
 //   V                print "VAL <cellen>" en "PLEN <n>" (afsluiter)
 #include <cstdio>
@@ -28,13 +30,12 @@ static bool wr(const uint8_t* d, size_t n, void*) {
   printf("\n");
   return true;
 }
-static uint32_t fakeTicks = 0;
-static uint32_t fakeClock() { return fakeTicks += 7; }
+static void fakeTimer(bool on) { printf("TIMER %d\n", on ? 1 : 0); }
 static bool sv(const uint8_t* d, size_t n, void*) { flash.assign(d, d + n); printf("FLASH %zu\n", n); return true; }
 
 int main() {
   ng::NodeGraph* g = new ng::NodeGraph();
-  g->init(sr); g->setWriter(wr); g->setSaver(sv); g->setClock(fakeClock, 1000000);
+  g->init(sr); g->setWriter(wr); g->setSaver(sv); g->setProfiler(fakeTimer);
   g->cellsDivMs = 0xFFFF;
   char line[8192];
   while (fgets(line, sizeof line, stdin)) {
@@ -82,11 +83,12 @@ int main() {
     else if (!strcmp(cmd, "POLL")) { unsigned ms; if (sscanf(rest, "%u", &ms) == 1) g->poll(ms); }
     else if (!strcmp(cmd, "SER")) { int v; if (sscanf(rest, "%d", &v) == 1) serOk = v != 0; }
     else if (!strcmp(cmd, "DIV")) { int v; if (sscanf(rest, "%d", &v) == 1) g->cellsDivMs = (uint16_t)v; }
-    else if (!strcmp(cmd, "CLOCK")) { int v; if (sscanf(rest, "%d", &v) == 1) g->setClock(v ? fakeClock : nullptr, v ? 1000000 : 0); }
+    else if (!strcmp(cmd, "PROFILER")) { int v; if (sscanf(rest, "%d", &v) == 1) g->setProfiler(v ? fakeTimer : nullptr); }
+    else if (!strcmp(cmd, "PTICK")) { int v; if (sscanf(rest, "%d", &v) == 1) while (v-- > 0) g->profileSample(); }
     else if (!strcmp(cmd, "LEARNING")) { printf("LEARNING %d\n", g->learning() ? 1 : 0); }
     else if (!strcmp(cmd, "REBOOT")) {
       delete g; g = new ng::NodeGraph();
-      g->init(sr); g->setWriter(wr); g->setSaver(sv); g->setClock(fakeClock, 1000000); g->cellsDivMs = 0xFFFF;
+      g->init(sr); g->setWriter(wr); g->setSaver(sv); g->setProfiler(fakeTimer); g->cellsDivMs = 0xFFFF;
       printf("BOOT %d\n", (!flash.empty() && g->deserialize(flash.data(), flash.size())) ? 1 : 0);
     } else if (!strcmp(cmd, "CORRUPT")) { if (!flash.empty()) flash[flash.size() / 2] ^= 0x55; }
     else if (!strcmp(cmd, "V")) {

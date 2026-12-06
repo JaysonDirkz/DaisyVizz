@@ -1086,7 +1086,8 @@ def test_control_rate():
 
 
 def test_profiler():
-    """PROFILE: cycli per instructie (nepklok: 7 tikken per aflezing), het blokdeel een keer per blok, de rest per sample."""
+    """PROFILE: steekproeven per instructie. De harnas is gebouwd met NG_PROFILE_EACH_INSTR: elke uitgevoerde instructie is een
+    steekproef, dus het blokdeel telt een keer per blok en de rest per sample. PTICK = steekproeven buiten process()."""
     g = Graph()
     sl = g.add_node("slider", [0, 10], (0, 0)); g.nodes[sl]["val"] = 2.0
     ad = g.add_node("adc", [0], (100, 0)); ma = g.add_node("*", [], (100, 40))
@@ -1098,19 +1099,25 @@ def test_profiler():
     h.poll(1)
     h.events.clear()
     h.send(proto.msg_profile(True))
+    ok("PROFILE 1 zet de timer aan", h.timer == [True], str(h.timer))
+    h.send(proto.msg_profile(True))
+    ok("nog eens PROFILE 1: niet opnieuw", h.timer == [True], str(h.timer))
     for _ in range(3):
         h.run(4)
-    h.poll(1500)                                   # venster dicht na het volgende blok
+    h.cmd("PTICK 5")                               # buiten process(): telt alleen mee in het totaal
+    h.poll(1500)                                   # venster dicht bij de volgende steekproef
     h.run(4)
     h.poll(1501)
     ev = [proto.decode_profile(pl) for pl in h.of("PROFILE")]
     ok("PROFILE komt na een seconde", ev, str(h.events[-5:]))
     if ev:
         e = ev[0]
-        cyc = [x for p_ in ev for x in p_["cycles"]]
-        ok("PROFILE: aantal instructies, blokken en klok", e["ninstr"] == len(order) and e["blocks"] == 3 and e["hz"] == 1000000, str(e))
-        ok("PROFILE: blokdeel 7 per blok, de rest 7 per sample", cyc[:nctl] == [21] * nctl and cyc[nctl:] == [84] * (len(order) - nctl),
-           str((nctl, cyc)))
+        hits = [x for p_ in ev for x in p_["hits"]]
+        na = len(order) - nctl
+        ok("PROFILE: aantal instructies, steekproeven en rest", e["ninstr"] == len(order) and e["total"] == 3 * nctl + 12 * na + 5
+           and e["rest"] == 0, str(e))
+        ok("PROFILE: blokdeel een keer per blok, de rest per sample", hits[:nctl] == [3] * nctl and hits[nctl:] == [12] * na,
+           str((nctl, hits)))
     h.events.clear()
     h.run(4); h.run(4)
     h.send_all(dev.frames(dev.compile(g)))         # niets veranderd: geen wissel, het venster blijft geldig
@@ -1122,10 +1129,13 @@ def test_profiler():
     ok("daarna weer wel", h.of("PROFILE"))
     h.events.clear()
     h.send(proto.msg_profile(False)); h.run(4); h.poll(5000); h.run(4); h.poll(5001)
-    ok("PROFILE uit: niets meer", not h.of("PROFILE"))
-    h.cmd("CLOCK 0")
+    ok("PROFILE uit: niets meer en de timer uit", not h.of("PROFILE") and h.timer == [True, False], str(h.timer))
+    h.send(proto.msg_profile(False))
+    ok("nog eens PROFILE 0: niet opnieuw", h.timer == [True, False], str(h.timer))
+    h.cmd("PROFILER 0")
     h.send(proto.msg_profile(True))
-    ok("zonder klok: geweigerd", h.errors() and h.errors()[-1] == ("BAD_CMD", proto.SPEC["commands"]["PROFILE"]), str(h.errors()))
+    ok("zonder profiler: geweigerd", h.errors() and h.errors()[-1] == ("BAD_CMD", proto.SPEC["commands"]["PROFILE"]), str(h.errors()))
+    ok("zonder profiler: PONG-bit 1 uit", not connect(h)[1]["flags"] & 2)
     h.close()
 
 

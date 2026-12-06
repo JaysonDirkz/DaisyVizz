@@ -37,7 +37,7 @@ def build_harness(dsp=False, defs=()):
     tmp = Path(tempfile.mkdtemp())
     exe = tmp / "harness7"
     lib = ROOT / "core"
-    cmd = ["g++", "-std=c++14", "-O1", "-Wall", "-I", str(lib), "-o", str(exe), str(ROOT / "test" / "harness7.cpp"), str(lib / "NodeGraph.cpp")]
+    cmd = ["g++", "-std=c++14", "-O1", "-Wall", "-DNG_PROFILE_EACH_INSTR", "-I", str(lib), "-o", str(exe), str(ROOT / "test" / "harness7.cpp"), str(lib / "NodeGraph.cpp")]
     if dsp:
         d = daisysp_dir()
         if d is None:
@@ -66,6 +66,7 @@ class Harness7:
         self.parser = proto.FrameParser()
         self.events, self.out, self.midi_out = [], [[] for _ in range(10)], []
         self.cells, self.plen, self.booted, self.flash, self.learning = [0.0] * proto.SPEC["limits"]["cells"], 0, None, 0, None
+        self.timer = []                 # profiler: aan/uitzetten van de timer (setProfiler), in volgorde
 
     def cmd(self, line):
         self.p.stdin.write(line + "\nV\n")
@@ -89,6 +90,8 @@ class Harness7:
                 self.booted = bool(int(o.split()[1]))
             elif o.startswith("FLASH"):
                 self.flash = int(o.split()[1])
+            elif o.startswith("TIMER"):
+                self.timer.append(bool(int(o.split()[1])))
             elif o.startswith("LEARNING"):
                 self.learning = bool(int(o.split()[1]))
             elif o == "":

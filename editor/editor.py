@@ -68,7 +68,7 @@ HELP_KEYS = [
     ("Ctrl+A", "alles selecteren"),
     ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
     ("Delete", "selectie of geselecteerde draden verwijderen"),
-    ("cpu per box", "vinkje in de werkbalk: de MCU meet elke seconde hoeveel van een blok elke box kost en zet dat boven de box (een patcher telt zijn inhoud op); kost zelf ook wat rekentijd, dus zet hem uit als je klaar bent"),
+    ("cpu per box", "vinkje in de werkbalk: de MCU meet elke seconde hoeveel van een blok elke box kost en zet dat boven de box (een patcher telt zijn inhoud op); steekproeven, dus de getallen schommelen wat; kost bijna niets"),
     ("L", "MIDI-learn voor de geselecteerde midi-box of bedieningsbox: de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
     ("Shift+L", "MIDI-learn van de geselecteerde bedieningsboxen loskoppelen"),
     ("F", "alles in beeld"),
@@ -1207,6 +1207,8 @@ class Editor:
                     self.device.configure(self.pong)            # limieten en ondersteunde nodes, en nieuwe sessie
                     canvas_mod.MAX_NODES = self.device.out_cells
                     self.set_status("* MCU verbonden", OK_GREEN)
+                    if self.pong["flags"] & 2:
+                        self.link.profile(False)                # een profiler van een vorige sessie stoppen
                     theirs, mine = self.pong["prog_len"] > 0, len(self.cv.root.nodes) > 0
                     if theirs and mine:
                         self.ask_sync()
@@ -1224,7 +1226,7 @@ class Editor:
             elif kind == "profile":
                 self.on_profile(ev[1])
             elif kind == "error" and ev[1] == "BAD_CMD" and ev[2] == SPEC["commands"]["PROFILE"]:
-                self.stop_profile("de firmware kan niet meten: geen klok (setClock) ingesteld")
+                self.stop_profile("de firmware kan niet meten: geen klok voor de profiler (setProfiler) ingesteld")
             elif kind == "error":
                 name, detail = ev[1], ev[2]
                 uid = self.compiled.offsets.get(detail) if self.compiled and name in ("BAD_OP", "BAD_IMM", "BAD_ADDR") else None
@@ -1259,7 +1261,7 @@ class Editor:
         if on and (not self.link or self.pong is None):
             return self.stop_profile("cpu per box: kies eerst een poort en verbind")
         if on and not self.pong["flags"] & 2:
-            return self.stop_profile("cpu per box: deze firmware heeft geen klok voor de profiler (setClock)")
+            return self.stop_profile("cpu per box: deze firmware heeft geen klok voor de profiler (setProfiler)")
         self.prof_on, self.prof, self._prof_buf = on, {}, None
         if self.link:
             self.link.profile(on)
@@ -1271,7 +1273,7 @@ class Editor:
         self.set_msg(text)
 
     def on_profile(self, d):
-        """Een stuk van een meting: cycli per instructie in programmavolgorde. Compleet: per box het deel van een blok."""
+        """Een stuk van een meting: steekproeven per instructie in programmavolgorde. Compleet: per box het deel van de rekentijd."""
         if not self.prof_on:
             return
         if d["first"] == 0:
@@ -1280,19 +1282,17 @@ class Editor:
         if buf is None or len(buf) != d["first"]:
             self._prof_buf = None                               # een stuk gemist: wacht op de volgende meting
             return
-        buf.extend(d["cycles"])
+        buf.extend(d["hits"])
         if len(buf) < d["ninstr"]:
             return
         self._prof_buf = None
         c = self.compiled
-        if c is None or self.dirty or d["ninstr"] != len(c.offsets) or not d["blocks"] or not self.blocksize:
+        if c is None or self.dirty or d["ninstr"] != len(c.offsets) or not d["total"]:
             return                                              # ander programma dan wat de editor nu heeft
-        sr = self.pong["sample_rate"] if self.pong else SPEC["sample_rate"]
-        per_block = d["hz"] * self.blocksize / sr             # cycli die een blok mag kosten
-        prof = {}
-        for off, cyc in zip(sorted(c.offsets), buf):
+        prof = {}                                               # deel van de rekentijd = deel van een blok
+        for off, hits in zip(sorted(c.offsets), buf):
             uid = c.offsets[off]
-            prof[uid] = prof.get(uid, 0.0) + 100.0 * cyc / d["blocks"] / per_block
+            prof[uid] = prof.get(uid, 0.0) + 100.0 * hits / d["total"]
         self.prof = prof
 
     def box_load(self, uid):

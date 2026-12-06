@@ -251,10 +251,10 @@ def msg_profile(on: bool) -> bytes:
 
 
 def decode_profile(payload: bytes):
-    """-> {'first', 'ninstr', 'blocks', 'hz', 'cycles'}: cycli per instructie vanaf `first` (programmavolgorde), opgeteld over
-    `blocks` audioblokken; de klok tikt `hz` keer per seconde."""
-    first, n, ninstr, blocks, hz = struct.unpack_from("<HBHHI", payload, 0)
-    return {"first": first, "ninstr": ninstr, "blocks": blocks, "hz": hz, "cycles": list(struct.unpack_from(f"<{n}I", payload, 11))}
+    """-> {'first', 'ninstr', 'total', 'rest', 'hits'}: steekproeven per instructie vanaf `first` (programmavolgorde) uit een venster van
+    `total` steekproeven; `rest` daarvan viel in process() buiten de instructies. hits / total = deel van de rekentijd."""
+    first, n, ninstr, total, rest = struct.unpack_from("<HBHII", payload, 0)
+    return {"first": first, "ninstr": ninstr, "total": total, "rest": rest, "hits": list(struct.unpack_from(f"<{n}I", payload, 13))}
 
 
 def decode_learned(payload: bytes):

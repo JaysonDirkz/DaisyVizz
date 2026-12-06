@@ -117,7 +117,8 @@ NodeGraph::NodeGraph()
   midiInN_ = midiOutN_ = 0;
   plen_[0] = plen_[1] = 0; dlen_[0] = dlen_[1] = 0; clen_[0] = clen_[1] = 0; dctl_[0] = dctl_[1] = 0;
   ninstr_[0] = ninstr_[1] = nctl_[0] = nctl_[1] = 0;
-  profState_ = kProfOff; profBlocks_ = 0; profDirty_ = false; profSend_ = -1; lastProf_ = 0; clock_ = nullptr; clockHz_ = 0;
+  profState_ = kProfOff; profDirty_ = false; profSend_ = -1; lastProf_ = 0; profiler_ = nullptr;
+  cur_ = kCurIdle; profTotal_ = profRest_ = 0;
   memset(bufs_, 0, sizeof bufs_);
   curBuf_ = bufs_[0];
   mem_[0] = g_poolFast; memW_[0] = (NG_POOL_FAST_BYTES) / 4;
@@ -285,14 +286,16 @@ void NodeGraph::handleFrame(uint8_t* data, size_t len) {
     case NG_CMD_DUMP:        dumpStage_ = 1; dumpIdx_ = 0; break;
     case NG_CMD_PROFILE:                     // 1 = rekentijd per box meten en elke seconde sturen, 0 = uit
       if (plen != 1) { sendError(NG_ERR_BAD_LEN, 0); break; }
-      if (!clock_) { sendError(NG_ERR_BAD_CMD, NG_CMD_PROFILE); break; }
+      if (!profiler_) { sendError(NG_ERR_BAD_CMD, NG_CMD_PROFILE); break; }
       if (p[0]) {
         if (profState_ == kProfOff) {
           memset(profAcc_, 0, sizeof profAcc_);
-          profBlocks_ = 0; profDirty_ = false; profSend_ = -1; lastProf_ = lastStats_;
+          profTotal_ = profRest_ = 0; profDirty_ = false; profSend_ = -1; lastProf_ = lastStats_;
           profState_ = kProfRun;
+          profiler_(true);
         }
-      } else {
+      } else if (profState_ != kProfOff) {
+        profiler_(false);
         profState_ = kProfOff; profSend_ = -1;
       }
       break;
@@ -323,7 +326,7 @@ void NodeGraph::cmdPing() {
   wr16(q, plen_[active_]); wr16(q + 2, NG_REPORT_HZ); wr16(q + 4, cellsDivMs);
   uint32_t sr = (uint32_t)(sr_ + 0.5f);
   q[6] = (uint8_t)sr; q[7] = (uint8_t)(sr >> 8); q[8] = (uint8_t)(sr >> 16); q[9] = (uint8_t)(sr >> 24);
-  q[10] = (uint8_t)(1 | (clock_ ? 2 : 0));               // bit 0: MIDI (+ learn), bit 1: profiler (er is een klok)
+  q[10] = (uint8_t)(1 | (profiler_ ? 2 : 0));            // bit 0: MIDI (+ learn), bit 1: profiler (setProfiler)
   // de pool (bytes, snel en groot) en de grootte van elk DaisySP-object op deze firmware (in eenheden van 8 bytes; 0 = niet ingebouwd)
   q += 11;
   const uint32_t fb = memW_[0] * 4, bb = memW_[1] * 4;
@@ -592,8 +595,20 @@ void NodeGraph::poll(uint32_t now) {
   }
 }
 
-// Profiler: elke seconde het venster bevriezen, de cycli per instructie sturen en opnieuw beginnen.
-// PROFILE: [eerste u16][n u8][instructies u16][blokken u16][klok hz u32][n x cycli u32] (opgeteld over `blokken` audioblokken).
+// Profiler, de timer-interrupt (hogere prioriteit dan de audio): een steekproef van wat er nu draait.
+void NodeGraph::profileSample() {
+  const uint8_t st = profState_;
+  if (st == kProfFreeze) { profState_ = kProfFrozen; return; }   // de hoofdlus mag het venster nu lezen
+  if (st != kProfRun) return;
+  profTotal_ = profTotal_ + 1;
+  const uint16_t c = cur_;
+  if (c < kMaxInstr) profAcc_[c]++;
+  else if (c == kCurRest) profRest_ = profRest_ + 1;
+}
+
+// Profiler, de hoofdlus: elke seconde het venster bevriezen, de steekproeven per instructie sturen en opnieuw beginnen.
+// PROFILE: [eerste u16][n u8][instructies u16][steekproeven u32][in process() buiten de instructies u32][n x treffers u32].
+// Treffers / steekproeven = het deel van de rekentijd van de processor (en dus van een blok) dat die instructie kost.
 void NodeGraph::stepProfile(uint32_t now) {
   if (profState_ == kProfOff) return;
   if (profState_ == kProfRun) {
@@ -602,22 +617,23 @@ void NodeGraph::stepProfile(uint32_t now) {
   }
   if (profState_ != kProfFrozen) return;                 // wacht tot de audio-kant het venster heeft dichtgedaan
   const uint16_t n = ninstr_[active_];
-  if (profSend_ < 0) profSend_ = (profDirty_ || !profBlocks_ || !n) ? n : 0;
+  if (profSend_ < 0) profSend_ = (profDirty_ || !profTotal_ || !n) ? n : 0;
   while (profSend_ < n) {
     constexpr int kPer = 40;
-    uint8_t b[11 + 4 * kPer];
+    uint8_t b[13 + 4 * kPer];
     const int k = n - profSend_ < kPer ? n - profSend_ : kPer;
-    wr16(b, (uint16_t)profSend_); b[2] = (uint8_t)k; wr16(b + 3, n); wr16(b + 5, profBlocks_);
-    for (int j = 0; j < 4; j++) b[7 + j] = (uint8_t)(clockHz_ >> (8 * j));
+    wr16(b, (uint16_t)profSend_); b[2] = (uint8_t)k; wr16(b + 3, n);
+    const uint32_t tot = profTotal_, rest = profRest_;
+    for (int j = 0; j < 4; j++) { b[5 + j] = (uint8_t)(tot >> (8 * j)); b[9 + j] = (uint8_t)(rest >> (8 * j)); }
     for (int i = 0; i < k; i++) {
       const uint32_t c = profAcc_[profSend_ + i];
-      for (int j = 0; j < 4; j++) b[11 + 4 * i + j] = (uint8_t)(c >> (8 * j));
+      for (int j = 0; j < 4; j++) b[13 + 4 * i + j] = (uint8_t)(c >> (8 * j));
     }
-    if (!send(NG_EVT_PROFILE, b, 11 + 4 * k)) return;    // verzendbuffer vol: straks verder
+    if (!send(NG_EVT_PROFILE, b, 13 + 4 * k)) return;    // verzendbuffer vol: straks verder
     profSend_ += k;
   }
   memset(profAcc_, 0, sizeof profAcc_);
-  profBlocks_ = 0; profDirty_ = false; profSend_ = -1; lastProf_ = now;
+  profTotal_ = profRest_ = 0; profDirty_ = false; profSend_ = -1; lastProf_ = now;
   profState_ = kProfRun;
 }
 
@@ -837,12 +853,12 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
   const uint16_t dlen = dlen_[a], dctl = dctl_[a];
   for (int ch = 0; ch < kAudioOut; ch++) if (out && out[ch]) memset(out[ch], 0, n * sizeof(float));
   blk_ = (uint32_t)n;
-  if (profState_ == kProfFreeze) profState_ = kProfFrozen;   // profiler: de hoofdlus mag het venster nu lezen
+  const bool prof = profState_ != kProfOff;
+  if (prof) cur_ = kCurRest;                             // profiler: in process(), (nog) niet in een instructie
   curBuf_ = bufs_[a];
-  if (!plen) { mi_r_ = mi_w_; trackPeaks(in, nullptr, n); ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu; return; }
-  const bool prof = profState_ == kProfRun && clock_;
+  if (!plen) { mi_r_ = mi_w_; trackPeaks(in, nullptr, n); ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu; cur_ = kCurIdle; return; }
   const uint16_t nctl = nctl_[a];
-  if (prof) { runSample<true>(dec, dec + dctl, in, out, 0, 0); profBlocks_ = (uint16_t)(profBlocks_ + 1); }
+  if (prof) runSample<true>(dec, dec + dctl, in, out, 0, 0);
   else runSample<false>(dec, dec + dctl, in, out, 0);  // blokdeel: bedieningswaarden, een keer per blok (de compiler kiest wat)
   for (size_t s = 0; s < n; s++) {
     uint8_t r = mi_r_;                                   // ruwe MIDI: hooguit een bericht per sample, zo ziet midi.in ze allemaal
@@ -857,13 +873,19 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
   }
   trackPeaks(in, out, n);
   ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu;
+  cur_ = kCurIdle;
 }
 
 // Het voorbereide programma (zie decode()): per instructie een kop, dan pointers naar de cellen, eventueel een extra pointer.
 template <bool P>
 void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* const* in, float* const* out, size_t s, uint16_t idx) {
-  uint32_t t = P ? clock_() : 0;
   while (w < end) {
+    if (P) {
+      cur_ = idx++;                                      // profiler: deze instructie draait nu
+#ifdef NG_PROFILE_EACH_INSTR
+      profileSample();                                   // alleen voor de tests: een steekproef per uitgevoerde instructie
+#endif
+    }
     const uint32_t head = (uint32_t)w[0].u;
     const uint8_t op = (uint8_t)head;
     const uint32_t pc = (head >> 8) & 0xFFFu;              // offset in de bytecode (noise)
@@ -1146,8 +1168,8 @@ void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* c
 #undef IN
 #undef ST
     w += head >> 20;
-    if (P) { const uint32_t t2 = clock_(); profAcc_[idx++] += t2 - t; t = t2; }   // inclusief het opzoeken van de instructie
   }
+  if (P) cur_ = kCurRest;
 }
 
 // Zet de (gevalideerde) bytecode van programma `slot` om naar DWords, zodat process() geen adressen meer hoeft uit te rekenen:

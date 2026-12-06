@@ -135,10 +135,11 @@ De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 i
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
 
-Versie 16: **cpu per box.** `PROFILE(1)` zet de profiler aan, `PROFILE(0)` uit. De MCU telt dan per instructie de klokcycli (over alle samples
-en het blokdeel) en stuurt elke seconde `PROFILE(eerste u16, n u8, aantal instructies u16, blokken u16, klok in Hz u32, n x cycli u32)`, in stukken van 40
-instructies in programmavolgorde. Een meting waarin het programma wisselde wordt niet gestuurd. Bit 1 van de PONG-vlaggen zegt of de firmware een klok
-heeft (`setClock`); zonder klok antwoordt `PROFILE` met `ERROR(BAD_CMD, PROFILE)`. Uit kost de profiler niets (een aparte uitvoerlus zonder klok).
+Versie 16: **cpu per box.** `PROFILE(1)` zet de profiler aan, `PROFILE(0)` uit. De firmware neemt dan met een timer zo'n 20000 steekproeven per seconde
+van de instructie die draait, en de MCU stuurt elke seconde `PROFILE(eerste u16, n u8, aantal instructies u16, steekproeven u32, in process() buiten de
+instructies u32, n x treffers u32)`, in stukken van 40 instructies in programmavolgorde. Treffers / steekproeven = het deel van de rekentijd. Een meting
+waarin het programma wisselde wordt niet gestuurd. Bit 1 van de PONG-vlaggen zegt of de firmware een profiler heeft (`setProfiler`); zonder antwoordt
+`PROFILE` met `ERROR(BAD_CMD, PROFILE)`. Uit kost de profiler niets (een aparte uitvoerlus, en de timer staat stil).
 
 Versie 15: **blokdeel.** `PROG_COMMIT` heeft een derde `u16`: hoeveel bytes aan het begin van het programma maar een keer per audioblok draaien
 (bedieningsboxen, MIDI-waarden en pure bewerkingen daarop; de rest per sample). De dump-kop en het opslagbeeld bewaren die lengte ook.
