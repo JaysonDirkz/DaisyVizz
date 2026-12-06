@@ -79,6 +79,8 @@ class SerialLink:
                 self.events.put(("saved",))
             elif cmd == ev["DUMP"]:
                 self.events.put(("dump",) + proto.decode_dump(payload))
+            elif cmd == ev["PROFILE"]:
+                self.events.put(("profile", proto.decode_profile(payload)))
             elif cmd == ev["COMMITTED"]:
                 self.events.put(("committed", proto.decode_committed(payload)))
         except Exception:
@@ -97,6 +99,9 @@ class SerialLink:
 
     def ping(self):
         self._send(proto.msg_ping())
+
+    def profile(self, on=True):
+        self._send(proto.msg_profile(on))
 
     def learn(self, on=True, nrpn=False, any_msg=False):
         self._send(proto.msg_learn(on, nrpn, any_msg))

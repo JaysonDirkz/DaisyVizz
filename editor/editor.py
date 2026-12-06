@@ -49,6 +49,7 @@ DOUBLE_CLICK_S = 0.4
 ERR_SHOW_S = 3.0
 TIP_DELAY = 0.7                       # seconden stilhouden boven een box voor de uitleg
 LOAD_WARN = 85                        # % belasting waarbij de statusregel rood wordt
+PROF_WARN = 10                        # % van een blok waarbij het profiler-getal bij een box rood wordt
 ERROR_WORDS = ("niet gestuurd", "fout", "mislukt", "verbroken", "geen antwoord", "antwoordde niet", "kies eerst")
 HELP_KEYS = [
     ("N", "nieuwe box op de muispositie (draad geselecteerd: midden op die draad)"),
@@ -67,6 +68,7 @@ HELP_KEYS = [
     ("Ctrl+A", "alles selecteren"),
     ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
     ("Delete", "selectie of geselecteerde draden verwijderen"),
+    ("cpu per box", "vinkje in de werkbalk: de MCU meet elke seconde hoeveel van een blok elke box kost en zet dat boven de box (een patcher telt zijn inhoud op); kost zelf ook wat rekentijd, dus zet hem uit als je klaar bent"),
     ("L", "MIDI-learn voor de geselecteerde midi-box of bedieningsbox: de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
     ("Shift+L", "MIDI-learn van de geselecteerde bedieningsboxen loskoppelen"),
     ("F", "alles in beeld"),
@@ -203,6 +205,9 @@ class Editor:
         self._settings_sent = None
         self._edit_tag_alive = False
         self.err_until = {}             # uid -> tijdstip tot wanneer de box rood is
+        self.prof_on = False            # profiler aan (vinkje 'cpu per box')
+        self.prof = {}                  # box in de platte graph -> % van een blok, uit de laatste PROFILE-meting
+        self._prof_buf = None           # cycli van de meting die nog binnenkomt (meerdere frames)
         self.dirty = False
         self.push_at = 0.0
         self.note = ""
@@ -270,6 +275,8 @@ class Editor:
                 dpg.add_checkbox(label="Auto-opslaan", default_value=True,
                                  callback=lambda s, v: self.set_autosave(bool(v)))
                 dpg.add_button(label="Bewaar nu", callback=lambda *_: self.save_now())
+                self.prof_chk = dpg.add_checkbox(label="cpu per box", default_value=False,
+                                                 callback=lambda s, v: self.set_profile(bool(v)))
             with dpg.group(horizontal=True):
                 dpg.add_button(label="Ongedaan (Ctrl+Z)", callback=lambda *_: self.do_undo())
                 dpg.add_button(label="Opnieuw (Ctrl+Y)", callback=lambda *_: self.do_redo())
@@ -574,6 +581,10 @@ class Editor:
                 line = IO_LINE["learned"]
             dpg.draw_rectangle(P((x, y)), P((x + w, y + h)), color=line, fill=fill,
                                thickness=max(1.0, (2 if selected or bad or learning or io == "learned" else 1) * z), parent="canvas")
+            load = self.box_load(uid) if self.prof_on and not learning else None
+            if load is not None:                               # profiler: deel van een blok dat deze box kost, boven de box
+                dpg.draw_text(P((x, y - 14)), f"{load:.1f}%" if load < 9.95 else f"{load:.0f}%",
+                              color=RED if load >= PROF_WARN else GRAY, size=11 * z, parent="canvas")
             label = cv.midi_label(uid) if io in ("midi", "learned") else ""
             if label:                                         # waar de midi-box aan gekoppeld is, rechts naast de box
                 dpg.draw_text(P((x + w + 5, y + (h - 11) / 2)), label + ("  (geleerd)" if io == "learned" else ""),
@@ -917,6 +928,8 @@ class Editor:
         self.set_status("o niet verbonden", ERR_RED)
         self.cellvals.clear()
         self.act, self.cpu, self.blocksize = None, None, 0
+        self.prof_on, self.prof, self._prof_buf = False, {}, None
+        dpg.set_value(self.prof_chk, False)
         self.last_midi, self._last_seq, self.learn, self._meta_sent = None, None, None, None
         self.pong = None
         self.sync_state, self.dump, self.save_at, self.save_inflight = None, None, None, False
@@ -981,6 +994,8 @@ class Editor:
             if inner is not None:
                 self.err_until[inner] = float("inf")                # (de box in het subpatch zelf, als je daar kijkt)
             return self.set_msg(f"graph niet gestuurd: {e}")    # de MCU draait gewoon het vorige programma door
+        if self.compiled is None or c.offsets != self.compiled.offsets:
+            self.prof = {}                                      # andere instructies: de oude meting klopt niet meer
         self.compiled = c
         self.err_until = {u: v for u, v in self.err_until.items() if v != float("inf")}
         self.cell_uid = c.uid_of_cell()
@@ -1206,6 +1221,10 @@ class Editor:
                 self.set_msg("graph bewaard in het geheugen van de MCU")
             elif kind == "learned":
                 self.on_learned(ev[1], ev[2], ev[3])
+            elif kind == "profile":
+                self.on_profile(ev[1])
+            elif kind == "error" and ev[1] == "BAD_CMD" and ev[2] == SPEC["commands"]["PROFILE"]:
+                self.stop_profile("de firmware kan niet meten: geen klok (setClock) ingesteld")
             elif kind == "error":
                 name, detail = ev[1], ev[2]
                 uid = self.compiled.offsets.get(detail) if self.compiled and name in ("BAD_OP", "BAD_IMM", "BAD_ADDR") else None
@@ -1233,6 +1252,56 @@ class Editor:
                     self.last_midi = (a["last"], now if fresh else now - 10.0)
             elif kind == "closed":
                 self.disconnect(f"verbinding verbroken: {ev[1]}")
+
+    # ---- profiler ---------------------------------------------------------------------------
+    def set_profile(self, on):
+        """Vinkje 'cpu per box': de MCU meet per instructie de rekentijd en stuurt elke seconde een PROFILE."""
+        if on and (not self.link or self.pong is None):
+            return self.stop_profile("cpu per box: kies eerst een poort en verbind")
+        if on and not self.pong["flags"] & 2:
+            return self.stop_profile("cpu per box: deze firmware heeft geen klok voor de profiler (setClock)")
+        self.prof_on, self.prof, self._prof_buf = on, {}, None
+        if self.link:
+            self.link.profile(on)
+        self.set_msg("cpu per box: meten... (elke seconde nieuw)" if on else "", False)
+
+    def stop_profile(self, text):
+        self.prof_on, self.prof, self._prof_buf = False, {}, None
+        dpg.set_value(self.prof_chk, False)
+        self.set_msg(text)
+
+    def on_profile(self, d):
+        """Een stuk van een meting: cycli per instructie in programmavolgorde. Compleet: per box het deel van een blok."""
+        if not self.prof_on:
+            return
+        if d["first"] == 0:
+            self._prof_buf = []
+        buf = self._prof_buf
+        if buf is None or len(buf) != d["first"]:
+            self._prof_buf = None                               # een stuk gemist: wacht op de volgende meting
+            return
+        buf.extend(d["cycles"])
+        if len(buf) < d["ninstr"]:
+            return
+        self._prof_buf = None
+        c = self.compiled
+        if c is None or self.dirty or d["ninstr"] != len(c.offsets) or not d["blocks"] or not self.blocksize:
+            return                                              # ander programma dan wat de editor nu heeft
+        sr = self.pong["sample_rate"] if self.pong else SPEC["sample_rate"]
+        per_block = d["hz"] * self.blocksize / sr             # cycli die een blok mag kosten
+        prof = {}
+        for off, cyc in zip(sorted(c.offsets), buf):
+            uid = c.offsets[off]
+            prof[uid] = prof.get(uid, 0.0) + 100.0 * cyc / d["blocks"] / per_block
+        self.prof = prof
+
+    def box_load(self, uid):
+        """% van een blok voor een box in de huidige weergave; een patcher telt alles erin op. None: geen instructies."""
+        f = self.cv.fid(uid)
+        n = self.cv.graph.nodes[uid]
+        fids = [f] + ([g for g, _ in walk_fids(n["sub"], f)] if n.get("sub") is not None else [])
+        vals = [self.prof[g] for g in fids if g in self.prof]
+        return sum(vals) if vals else None
 
     def set_msg(self, text, error=None):
         """Melding onder de werkbalk; meldingen over een fout blijven rood staan tot er iets nieuws te melden is."""

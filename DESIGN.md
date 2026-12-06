@@ -57,6 +57,11 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   daarop pure bewerkingen zonder toestand (rekenen, vergelijken, `map`, omrekeningen, `num`) en `read`/`write` op een buffer die
   alleen vanuit het blokdeel beschreven wordt. Een draad in een lus of met vertraging maakt een box per sample, net als toestand
   (`slide`, `phasor`, DaisySP), audio en `trigger`. Een wijziging van een bedieningswaarde komt zo pas bij het volgende blok aan (1 ms).
+- **Profiler (cpu per box):** `runSample<true>` leest na elke instructie de klok (`setClock`) en telt het verschil op in `profAcc_[instructie]`;
+  `runSample<false>` is de gewone lus zonder klok, dus uit kost hij niets. Na een seconde zet de hoofdlus `kProfFreeze`; het volgende blok
+  meet niet en bevestigt met `kProfFrozen`, daarna leest de hoofdlus de tellers zonder dat de interrupt ertussen schrijft, stuurt ze en zet
+  de meting weer aan. Een programmawissel in de meting (`profDirty_`) gooit die meting weg. De editor koppelt instructie i aan de box via
+  de gesorteerde `offsets` van zijn compilatie en telt voor een patcher alles erin op. Het meten zelf kost ongeveer twee klokaflezingen per instructie.
 
 ## 5. Bytecode en protocol
 

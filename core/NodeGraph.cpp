@@ -116,6 +116,8 @@ NodeGraph::NodeGraph()
   for (int i = 0; i < kAudioOut; i++) outPk_[i] = 0.0f;
   midiInN_ = midiOutN_ = 0;
   plen_[0] = plen_[1] = 0; dlen_[0] = dlen_[1] = 0; clen_[0] = clen_[1] = 0; dctl_[0] = dctl_[1] = 0;
+  ninstr_[0] = ninstr_[1] = nctl_[0] = nctl_[1] = 0;
+  profState_ = kProfOff; profBlocks_ = 0; profDirty_ = false; profSend_ = -1; lastProf_ = 0; clock_ = nullptr; clockHz_ = 0;
   memset(bufs_, 0, sizeof bufs_);
   curBuf_ = bufs_[0];
   mem_[0] = g_poolFast; memW_[0] = (NG_POOL_FAST_BYTES) / 4;
@@ -281,6 +283,19 @@ void NodeGraph::handleFrame(uint8_t* data, size_t len) {
       if (!save_) sendError(NG_ERR_BAD_CMD, NG_CMD_SAVE); else saveReq_ = true;
       break;
     case NG_CMD_DUMP:        dumpStage_ = 1; dumpIdx_ = 0; break;
+    case NG_CMD_PROFILE:                     // 1 = rekentijd per box meten en elke seconde sturen, 0 = uit
+      if (plen != 1) { sendError(NG_ERR_BAD_LEN, 0); break; }
+      if (!clock_) { sendError(NG_ERR_BAD_CMD, NG_CMD_PROFILE); break; }
+      if (p[0]) {
+        if (profState_ == kProfOff) {
+          memset(profAcc_, 0, sizeof profAcc_);
+          profBlocks_ = 0; profDirty_ = false; profSend_ = -1; lastProf_ = lastStats_;
+          profState_ = kProfRun;
+        }
+      } else {
+        profState_ = kProfOff; profSend_ = -1;
+      }
+      break;
     case NG_CMD_LEARN:
       if (plen != 1) { sendError(NG_ERR_BAD_LEN, 0); break; }
       learned_ = false;
@@ -308,7 +323,7 @@ void NodeGraph::cmdPing() {
   wr16(q, plen_[active_]); wr16(q + 2, NG_REPORT_HZ); wr16(q + 4, cellsDivMs);
   uint32_t sr = (uint32_t)(sr_ + 0.5f);
   q[6] = (uint8_t)sr; q[7] = (uint8_t)(sr >> 8); q[8] = (uint8_t)(sr >> 16); q[9] = (uint8_t)(sr >> 24);
-  q[10] = 1;                                             // bit 0: MIDI (+ learn)
+  q[10] = (uint8_t)(1 | (clock_ ? 2 : 0));               // bit 0: MIDI (+ learn), bit 1: profiler (er is een klok)
   // de pool (bytes, snel en groot) en de grootte van elk DaisySP-object op deze firmware (in eenheden van 8 bytes; 0 = niet ingebouwd)
   q += 11;
   const uint32_t fb = memW_[0] * 4, bb = memW_[1] * 4;
@@ -555,6 +570,7 @@ void NodeGraph::poll(uint32_t now) {
     else sendError(NG_ERR_BAD_CMD, NG_CMD_SAVE);
   }
   stepDump();
+  stepProfile(now);
   if (watch_ && (uint32_t)(now - lastCells_) >= cellsDivMs) {
     if (sendCells()) lastCells_ = now;
   }
@@ -574,6 +590,35 @@ void NodeGraph::poll(uint32_t now) {
       midiInN_ = midiOutN_ = 0;
     }
   }
+}
+
+// Profiler: elke seconde het venster bevriezen, de cycli per instructie sturen en opnieuw beginnen.
+// PROFILE: [eerste u16][n u8][instructies u16][blokken u16][klok hz u32][n x cycli u32] (opgeteld over `blokken` audioblokken).
+void NodeGraph::stepProfile(uint32_t now) {
+  if (profState_ == kProfOff) return;
+  if (profState_ == kProfRun) {
+    if ((uint32_t)(now - lastProf_) >= 1000) profState_ = kProfFreeze;
+    return;
+  }
+  if (profState_ != kProfFrozen) return;                 // wacht tot de audio-kant het venster heeft dichtgedaan
+  const uint16_t n = ninstr_[active_];
+  if (profSend_ < 0) profSend_ = (profDirty_ || !profBlocks_ || !n) ? n : 0;
+  while (profSend_ < n) {
+    constexpr int kPer = 40;
+    uint8_t b[11 + 4 * kPer];
+    const int k = n - profSend_ < kPer ? n - profSend_ : kPer;
+    wr16(b, (uint16_t)profSend_); b[2] = (uint8_t)k; wr16(b + 3, n); wr16(b + 5, profBlocks_);
+    for (int j = 0; j < 4; j++) b[7 + j] = (uint8_t)(clockHz_ >> (8 * j));
+    for (int i = 0; i < k; i++) {
+      const uint32_t c = profAcc_[profSend_ + i];
+      for (int j = 0; j < 4; j++) b[11 + 4 * i + j] = (uint8_t)(c >> (8 * j));
+    }
+    if (!send(NG_EVT_PROFILE, b, 11 + 4 * k)) return;    // verzendbuffer vol: straks verder
+    profSend_ += k;
+  }
+  memset(profAcc_, 0, sizeof profAcc_);
+  profBlocks_ = 0; profDirty_ = false; profSend_ = -1; lastProf_ = now;
+  profState_ = kProfRun;
 }
 
 // ---- permanent geheugen --------------------------------------------------------------
@@ -792,9 +837,13 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
   const uint16_t dlen = dlen_[a], dctl = dctl_[a];
   for (int ch = 0; ch < kAudioOut; ch++) if (out && out[ch]) memset(out[ch], 0, n * sizeof(float));
   blk_ = (uint32_t)n;
+  if (profState_ == kProfFreeze) profState_ = kProfFrozen;   // profiler: de hoofdlus mag het venster nu lezen
   curBuf_ = bufs_[a];
   if (!plen) { mi_r_ = mi_w_; trackPeaks(in, nullptr, n); ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu; return; }
-  runSample(dec, dec + dctl, in, out, 0);              // blokdeel: bedieningswaarden, een keer per blok (de compiler kiest wat)
+  const bool prof = profState_ == kProfRun && clock_;
+  const uint16_t nctl = nctl_[a];
+  if (prof) { runSample<true>(dec, dec + dctl, in, out, 0, 0); profBlocks_ = (uint16_t)(profBlocks_ + 1); }
+  else runSample<false>(dec, dec + dctl, in, out, 0);  // blokdeel: bedieningswaarden, een keer per blok (de compiler kiest wat)
   for (size_t s = 0; s < n; s++) {
     uint8_t r = mi_r_;                                   // ruwe MIDI: hooguit een bericht per sample, zo ziet midi.in ze allemaal
     if (r != mi_w_) {
@@ -803,14 +852,17 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
     } else {
       rawNew_ = 0.0f;
     }
-    runSample(dec + dctl, dec + dlen, in, out, s);
+    if (prof) runSample<true>(dec + dctl, dec + dlen, in, out, s, nctl);
+    else runSample<false>(dec + dctl, dec + dlen, in, out, s);
   }
   trackPeaks(in, out, n);
   ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu;
 }
 
 // Het voorbereide programma (zie decode()): per instructie een kop, dan pointers naar de cellen, eventueel een extra pointer.
-void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* const* in, float* const* out, size_t s) {
+template <bool P>
+void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* const* in, float* const* out, size_t s, uint16_t idx) {
+  uint32_t t = P ? clock_() : 0;
   while (w < end) {
     const uint32_t head = (uint32_t)w[0].u;
     const uint8_t op = (uint8_t)head;
@@ -1094,6 +1146,7 @@ void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* c
 #undef IN
 #undef ST
     w += head >> 20;
+    if (P) { const uint32_t t2 = clock_(); profAcc_[idx++] += t2 - t; t = t2; }   // inclusief het opzoeken van de instructie
   }
 }
 
@@ -1106,8 +1159,10 @@ void NodeGraph::decode(uint8_t slot) {
   DWord* w = dec_[slot];
   uint16_t n = 0;
   dctl_[slot] = 0;
-  for (uint16_t pc = 0; pc < plen_[slot]; pc += NG_ILEN[p[pc]]) {
-    if (pc == clen_[slot]) dctl_[slot] = n;
+  uint16_t ni = 0;
+  nctl_[slot] = 0;
+  for (uint16_t pc = 0; pc < plen_[slot]; pc += NG_ILEN[p[pc]], ni++) {
+    if (pc == clen_[slot]) { dctl_[slot] = n; nctl_[slot] = ni; }
     const uint8_t* q = p + pc;
     const uint8_t op = q[0];
     const uint8_t nst = NG_NSTATE[op], nin = NG_NIN[op];
@@ -1127,8 +1182,10 @@ void NodeGraph::decode(uint8_t slot) {
     }
     n = (uint16_t)(n + len);
   }
-  if (clen_[slot] >= plen_[slot]) dctl_[slot] = n;
+  if (clen_[slot] >= plen_[slot]) { dctl_[slot] = n; nctl_[slot] = ni; }
   dlen_[slot] = n;
+  ninstr_[slot] = ni;
+  profDirty_ = true;                                     // de instructies van het venster horen niet meer bij de nummers
 }
 
 }  // namespace ng

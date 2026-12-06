@@ -245,6 +245,18 @@ def decode_pong(payload: bytes):
             "dsp_size": {first + k: 8 * v for k, v in enumerate(sizes) if v}}
 
 
+def msg_profile(on: bool) -> bytes:
+    """Rekentijd per box laten meten (de MCU stuurt dan elke seconde PROFILE) of dat stoppen."""
+    return encode_frame(CMD["PROFILE"], bytes([1 if on else 0]))
+
+
+def decode_profile(payload: bytes):
+    """-> {'first', 'ninstr', 'blocks', 'hz', 'cycles'}: cycli per instructie vanaf `first` (programmavolgorde), opgeteld over
+    `blocks` audioblokken; de klok tikt `hz` keer per seconde."""
+    first, n, ninstr, blocks, hz = struct.unpack_from("<HBHHI", payload, 0)
+    return {"first": first, "ninstr": ninstr, "blocks": blocks, "hz": hz, "cycles": list(struct.unpack_from(f"<{n}I", payload, 11))}
+
+
 def decode_learned(payload: bytes):
     """-> (soort, kanaal, nummer): soort 0 = controller, 1 = noot, 2 = pitch bend, 3 = NRPN, 4 = kanaal-aftertouch,
     5 = polyfone aftertouch, 6 = program change; nummer = cc/nootnummer/programma (0 bij bend en kanaal-aftertouch), bij NRPN 0..16383 uit twee bytes (MSB, LSB: het bericht is dan 4 bytes lang)."""

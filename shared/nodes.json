@@ -1,5 +1,5 @@
 {
- "protocol_version": 15,
+ "protocol_version": 16,
  "baud": 115200,
  "sample_rate": 48000,
  "report_hz": 1000,
@@ -26,7 +26,8 @@
   "META_WRITE": 7,
   "DUMP": 8,
   "SETTINGS": 9,
-  "LEARN": 10
+  "LEARN": 10,
+  "PROFILE": 11
  },
  "events": {
   "PONG": 129,
@@ -37,7 +38,8 @@
   "SAVED": 134,
   "DUMP": 135,
   "LEARNED": 136,
-  "ACTIVITY": 137
+  "ACTIVITY": 137,
+  "PROFILE": 138
  },
  "errors": {
   "BAD_LEN": 1,

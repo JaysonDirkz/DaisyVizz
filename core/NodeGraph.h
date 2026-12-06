@@ -27,6 +27,8 @@ constexpr int kAudioOut = NG_NDAC;    // 10
 typedef bool (*WriteFn)(const uint8_t* data, size_t len, void* user);
 // Bewaar de blob (permanent: QSPI-flash, SD, ...). true = gelukt. Laad hem bij het opstarten terug met deserialize().
 typedef bool (*SaveFn)(const uint8_t* blob, size_t len, void* user);
+// Een oplopende 32-bit teller (bijv. de cyclusteller van de processor), voor de profiler: rekentijd per box.
+typedef uint32_t (*ClockFn)();
 
 struct Stats {
   uint16_t overruns = 0;       // zet zelf als je ze telt
@@ -41,6 +43,9 @@ class NodeGraph {
   void init(float sampleRate);                       // roep voor de eerste process() aan
   void setWriter(WriteFn fn, void* user = nullptr) { write_ = fn; write_user_ = user; }
   void setSaver(SaveFn fn, void* user = nullptr) { save_ = fn; save_user_ = user; }
+  // Optioneel: een klok met `hz` tikken per seconde. Dan kan de editor de rekentijd per box laten meten (PROFILE); zonder klok
+  // weigert de kern dat. Meten kost zelf ook tijd (een klokuitlezing per instructie), alleen zolang de editor het aan heeft.
+  void setClock(ClockFn fn, uint32_t hz) { clock_ = fn; clockHz_ = hz; }
 
   // ---- audio ----------------------------------------------------------------
   // in[0..9] en out[0..9]: pointers naar `n` samples; `in` zelf of een nullptr-ingang is stilte, een nullptr-uitgang wordt overgeslagen.
@@ -98,6 +103,7 @@ class NodeGraph {
   bool validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* code) const;
   static bool onBoundary(const uint8_t* p, size_t len, size_t at);   // begint er een instructie op `at` (of is het het einde)?
   void stepDump();
+  void stepProfile(uint32_t now);
   bool sendCells();
   void sendStats();
   void trackPeaks(const float* const* in, float* const* out, size_t n);
@@ -113,7 +119,8 @@ class NodeGraph {
   // graph
   union DWord { uintptr_t u; float* p; const uint8_t* b; void* v; };   // een woord van het voorbereide programma
   void decode(uint8_t slot);                                 // bytecode van `slot` -> dec_[slot] (hoofdlus, voor de wissel)
-  void runSample(const DWord* w, const DWord* end, const float* const* in, float* const* out, size_t s);
+  template <bool P>   // P: per instructie de klok aflezen en optellen in profAcc_ vanaf index `idx` (de profiler)
+  void runSample(const DWord* w, const DWord* end, const float* const* in, float* const* out, size_t s, uint16_t idx = 0);
   // midi
   void midiMsg(uint8_t status, uint8_t d1, uint8_t d2);
   void pushMidiOut(uint8_t a, uint8_t b, uint8_t c);
@@ -147,6 +154,19 @@ class NodeGraph {
   DWord dec_[2][NG_MAX_PROG];              // voorbereid programma: celadressen als pointers (zie decode())
   uint16_t dlen_[2];
   uint16_t dctl_[2];                       // waar het blokdeel in dec_ ophoudt
+  uint16_t ninstr_[2], nctl_[2];           // aantal instructies, en hoeveel daarvan in het blokdeel
+  // profiler: cycli per instructie, opgeteld over een meetvenster (ongeveer 1 s). De audio-kant telt op zolang profState_ = kProfRun;
+  // de hoofdlus vraagt kProfFreeze, de audio-kant bevestigt aan het begin van een blok met kProfFrozen, dan leest en wist alleen de hoofdlus.
+  static constexpr int kMaxInstr = NG_MAX_PROG / 3 + 1;   // de kortste instructie is 3 bytes
+  enum : uint8_t { kProfOff, kProfRun, kProfFreeze, kProfFrozen };
+  uint32_t profAcc_[kMaxInstr];
+  volatile uint8_t profState_;
+  volatile uint16_t profBlocks_;
+  bool profDirty_;                         // het programma wisselde in dit venster: niet sturen
+  int32_t profSend_;                       // volgende instructie om te sturen (-1 = niet aan het sturen)
+  uint32_t lastProf_;
+  ClockFn clock_;
+  uint32_t clockHz_;
   volatile uint8_t active_;
   bool patching_;
   uint16_t watch_;

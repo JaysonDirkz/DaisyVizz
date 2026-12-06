@@ -1085,8 +1085,52 @@ def test_control_rate():
     h.close()
 
 
+def test_profiler():
+    """PROFILE: cycli per instructie (nepklok: 7 tikken per aflezing), het blokdeel een keer per blok, de rest per sample."""
+    g = Graph()
+    sl = g.add_node("slider", [0, 10], (0, 0)); g.nodes[sl]["val"] = 2.0
+    ad = g.add_node("adc", [0], (100, 0)); ma = g.add_node("*", [], (100, 40))
+    g.connect(ad, ma, 0); g.connect(sl, ma, 1); g.connect(ma, g.add_node("dac", [0], (100, 80)), 0)
+    h, dev, c = setup(g)
+    ok("PONG: profiler beschikbaar (bit 1)", connect(h)[1]["flags"] & 2)
+    order = [c.offsets[o] for o in sorted(c.offsets)]
+    nctl = sum(1 for o in c.offsets if o < c.ctrl_len)
+    h.poll(1)
+    h.events.clear()
+    h.send(proto.msg_profile(True))
+    for _ in range(3):
+        h.run(4)
+    h.poll(1500)                                   # venster dicht na het volgende blok
+    h.run(4)
+    h.poll(1501)
+    ev = [proto.decode_profile(pl) for pl in h.of("PROFILE")]
+    ok("PROFILE komt na een seconde", ev, str(h.events[-5:]))
+    if ev:
+        e = ev[0]
+        cyc = [x for p_ in ev for x in p_["cycles"]]
+        ok("PROFILE: aantal instructies, blokken en klok", e["ninstr"] == len(order) and e["blocks"] == 3 and e["hz"] == 1000000, str(e))
+        ok("PROFILE: blokdeel 7 per blok, de rest 7 per sample", cyc[:nctl] == [21] * nctl and cyc[nctl:] == [84] * (len(order) - nctl),
+           str((nctl, cyc)))
+    h.events.clear()
+    h.run(4); h.run(4)
+    h.send_all(dev.frames(dev.compile(g)))         # niets veranderd: geen wissel, het venster blijft geldig
+    g.nodes[sl]["args"] = [0, 20]
+    h.send_all(dev.frames(dev.compile(g)))         # wel een wissel: dit venster wordt niet gestuurd
+    h.run(4); h.poll(2600); h.run(4); h.poll(2601)
+    ok("programmawissel: dat venster wordt niet gestuurd", not h.of("PROFILE"), str(len(h.of("PROFILE"))))
+    h.run(4); h.run(4); h.poll(3700); h.run(4); h.poll(3701)
+    ok("daarna weer wel", h.of("PROFILE"))
+    h.events.clear()
+    h.send(proto.msg_profile(False)); h.run(4); h.poll(5000); h.run(4); h.poll(5001)
+    ok("PROFILE uit: niets meer", not h.of("PROFILE"))
+    h.cmd("CLOCK 0")
+    h.send(proto.msg_profile(True))
+    ok("zonder klok: geweigerd", h.errors() and h.errors()[-1] == ("BAD_CMD", proto.SPEC["commands"]["PROFILE"]), str(h.errors()))
+    h.close()
+
+
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate):
+    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

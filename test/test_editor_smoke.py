@@ -103,6 +103,7 @@ class FakeLink:
     def send_frames(self, frames): self.batches.append(list(frames))
     def ping(self): self.pings += 1
     def learn(self, on=True, nrpn=False, any_msg=False): self.batches.append([proto.msg_learn(on, nrpn, any_msg)])
+    def profile(self, on=True): self.batches.append([proto.msg_profile(on)])
     def close(self): pass
 
 
@@ -935,6 +936,44 @@ check("Shift+L koppelt los", not edl.cv.graph.nodes[kl].get("learn") and not edl
 edl.cv.undo()
 check("loskoppelen in een stap ongedaan", edl.cv.graph.nodes[kl].get("learn") and edl.cv.graph.nodes[tl].get("learn"))
 check("velocity-label op een knob", (edl.cv.graph.nodes[kl].update(learn={"kind": "note", "ch": 0, "num": 50}) or edl.cv.midi_label(kl)) == "<- velocity noot 50, kanaal 1")
+
+# ---- cpu per box (profiler) -----------------------------------------------------------------------------------
+edp = editor.Editor(); edp.build(); edp.link = FakeLink(); edp.link.events.put(("pong", PONG7)); edp.poll_events()
+edp.set_profile(True)
+check("profiler: zonder klokvlag geweigerd", not edp.prof_on and fake.values.get(edp.prof_chk) is False and "klok" in edp.note, edp.note)
+edp.pong = dict(PONG7, flags=3)
+gp = edp.cv.graph
+pa = gp.add_node("adc", [0], (10, 10)); pk = gp.add_node("knob", [0, 10], (100, 10)); pm = gp.add_node("*", [], (10, 80))
+gp.connect(pa, pm, 0); gp.connect(pk, pm, 1); gp.connect(pm, gp.add_node("dac", [0], (10, 150)), 0)
+edp.dirty = True; edp.push_program(); edp.dirty = False
+cp = edp.compiled
+edp.link.events.put(("stats", {"version": 8, "overruns": 0, "max_load_us": 80, "prog_len": len(cp.program), "blocksize": 48}))
+edp.link.batches.clear(); edp.set_profile(True)
+check("profiler aan: PROFILE 1 gestuurd", edp.prof_on and decode(edp.link.batches[-1])[0][0] == proto.SPEC["commands"]["PROFILE"],
+      str(edp.link.batches[-1:]))
+order = [cp.offsets[o] for o in sorted(cp.offsets)]
+cyc = [96000 if u == pm else 4800 for u in order]           # 480 MHz, blok 48 @ 48 kHz = 480000 cycli: * 20%, de rest 1%
+half = len(cyc) // 2
+for first, part in ((0, cyc[:half]), (half, cyc[half:])):
+    edp.link.events.put(("profile", {"first": first, "ninstr": len(cyc), "blocks": 1, "hz": 480000000, "cycles": part}))
+edp.poll_events()
+check("profiler: * kost 20%", edp.box_load(pm) is not None and abs(edp.box_load(pm) - 20.0) < 1e-6
+      and abs(edp.box_load(pa) - 1.0 * order.count(pa)) < 1e-6, str(edp.prof))
+fake.draws.clear(); edp.draw()
+check("profiler: getal boven de box, rood als het veel is",
+      any(d[0] == "draw_text" and d[1][1] == "20%" and d[2].get("color") == editor.RED for d in fake.draws), str(texts()[:12]))
+edp.link.events.put(("profile", {"first": 0, "ninstr": len(cyc) + 1, "blocks": 1, "hz": 480000000, "cycles": cyc + [1]}))
+edp.poll_events()
+check("profiler: meting van een ander programma genegeerd", abs(edp.box_load(pm) - 20.0) < 1e-6)
+edp.cv.sel = {pm}; edp.do_encapsulate(); edp.dirty = True; edp.push_program(); edp.dirty = False
+check("profiler: nieuw programma wist de oude meting", not edp.prof)
+cp = edp.compiled; mul = next(f for f, n in cp.owner.items())
+cyc = [96000 if cp.offsets[o] == mul else 4800 for o in sorted(cp.offsets)]
+edp.link.events.put(("profile", {"first": 0, "ninstr": len(cyc), "blocks": 1, "hz": 480000000, "cycles": cyc})); edp.poll_events()
+sub = next(u for u, n in edp.cv.graph.nodes.items() if n.get("sub") is not None)
+check("profiler: een patcher telt zijn inhoud op", edp.box_load(sub) is not None and abs(edp.box_load(sub) - 20.0) < 1e-6, str(edp.box_load(sub)))
+edp.link.events.put(("error", "BAD_CMD", proto.SPEC["commands"]["PROFILE"])); edp.poll_events()
+check("profiler: BAD_CMD zet het vinkje uit", not edp.prof_on and fake.values.get(edp.prof_chk) is False and "klok" in edp.note, edp.note)
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

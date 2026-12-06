@@ -22,6 +22,8 @@ De bibliotheek is los van libDaisy: een `.h`/`.cpp` plus een gegenereerde `ng_ty
    graph.init(hw.AudioSampleRate());
    graph.setWriter(MijnUsbWrite);        // bool(const uint8_t*, size_t, void*): true = in de verzendbuffer, false = bezig
    graph.setSaver(MijnOpslaan);          // optioneel: bool(const uint8_t* blob, size_t, void*), bijv. QSPI-flash
+   graph.setClock(MijnKlok, hz);         // optioneel: uint32_t() die oploopt met hz tikken/s (Daisy: DWT->CYCCNT, System::GetSysClkFreq()),
+                                         // voor 'cpu per box' in de editor
    graph.deserialize(blob, len);         // optioneel: de bewaarde graph terugladen, voor de audio start
 
    // audio-callback (interrupt): 10 ingangen en 10 uitgangen, elk n samples; nullptr = stilte / overslaan
