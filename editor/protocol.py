@@ -245,6 +245,11 @@ def decode_pong(payload: bytes):
             "dsp_size": {first + k: 8 * v for k, v in enumerate(sizes) if v}}
 
 
+def msg_overload(mode: int) -> bytes:
+    """Wat de audio doet als de patch te zwaar is: 0 rafelig, 1 stilte, 2 herhalen, 3 halve snelheid (PONG-vlag bit 2)."""
+    return encode_frame(CMD["OVERLOAD"], bytes([mode & 0xFF]))
+
+
 def msg_profile(on: bool) -> bytes:
     """Rekentijd per box laten meten (de MCU stuurt dan elke seconde PROFILE) of dat stoppen."""
     return encode_frame(CMD["PROFILE"], bytes([1 if on else 0]))
@@ -273,10 +278,11 @@ DUMP_HEAD, DUMP_PROG, DUMP_CELLS, DUMP_META, DUMP_END = range(5)
 
 
 def decode_dump(payload: bytes):
-    """-> (soort, gegevens). HEAD: (plen, watch, blokdeel); PROG/META: (offset, bytes); CELLS: (eerste, [waarden]); END: None."""
+    """-> (soort, gegevens). HEAD: (plen, watch, blokdeel, overbelasting); PROG/META: (offset, bytes); CELLS: (eerste, [waarden]); END: None."""
     kind = payload[0]
     if kind == DUMP_HEAD:
-        return kind, (u16_at(payload, 1), u16_at(payload, 3), u16_at(payload, 5) if len(payload) >= 7 else 0)
+        return kind, (u16_at(payload, 1), u16_at(payload, 3), u16_at(payload, 5) if len(payload) >= 7 else 0,
+                      payload[7] if len(payload) >= 8 else 0)
     if kind in (DUMP_PROG, DUMP_META):
         return kind, (u16_at(payload, 1), bytes(payload[3:]))
     if kind == DUMP_CELLS:

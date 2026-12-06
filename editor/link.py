@@ -103,6 +103,9 @@ class SerialLink:
     def profile(self, on=True):
         self._send(proto.msg_profile(on))
 
+    def overload(self, mode):
+        self._send(proto.msg_overload(mode))
+
     def learn(self, on=True, nrpn=False, any_msg=False):
         self._send(proto.msg_learn(on, nrpn, any_msg))
 

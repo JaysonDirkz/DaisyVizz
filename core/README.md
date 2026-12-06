@@ -25,6 +25,8 @@ De bibliotheek is los van libDaisy: een `.h`/`.cpp` plus een gegenereerde `ng_ty
    graph.setProfiler(MijnTimerAanUit);   // optioneel, voor 'cpu per box' in de editor: void(bool) zet een timer aan/uit die
                                          // graph.profileSample() ~20000x/s aanroept, met een hogere interruptprioriteit dan de audio
                                          // (zie projects/seed_mch_node/main.cpp: TIM5 op 19997 Hz)
+   graph.setOverloadModes(true);         // optioneel: de editor kiest wat jouw audio-callback bij overbelasting doet;
+                                         // lees het met graph.overloadMode() (0..3, zie main.cpp van seed_mch_node)
    graph.deserialize(blob, len);         // optioneel: de bewaarde graph terugladen, voor de audio start
 
    // audio-callback (interrupt): 10 ingangen en 10 uitgangen, elk n samples; nullptr = stilte / overslaan

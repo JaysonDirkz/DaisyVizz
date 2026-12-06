@@ -1,5 +1,5 @@
 {
- "protocol_version": 16,
+ "protocol_version": 17,
  "baud": 115200,
  "sample_rate": 48000,
  "report_hz": 1000,
@@ -27,7 +27,8 @@
   "DUMP": 8,
   "SETTINGS": 9,
   "LEARN": 10,
-  "PROFILE": 11
+  "PROFILE": 11,
+  "OVERLOAD": 12
  },
  "events": {
   "PONG": 129,

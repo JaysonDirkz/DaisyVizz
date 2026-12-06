@@ -67,6 +67,7 @@ class Harness7:
         self.events, self.out, self.midi_out = [], [[] for _ in range(10)], []
         self.cells, self.plen, self.booted, self.flash, self.learning = [0.0] * proto.SPEC["limits"]["cells"], 0, None, 0, None
         self.timer = []                 # profiler: aan/uitzetten van de timer (setProfiler), in volgorde
+        self.ovl = None                 # laatste OVLMODE (overloadMode())
 
     def cmd(self, line):
         self.p.stdin.write(line + "\nV\n")
@@ -90,6 +91,8 @@ class Harness7:
                 self.booted = bool(int(o.split()[1]))
             elif o.startswith("FLASH"):
                 self.flash = int(o.split()[1])
+            elif o.startswith("OVLMODE"):
+                self.ovl = int(o.split()[1])
             elif o.startswith("TIMER"):
                 self.timer.append(bool(int(o.split()[1])))
             elif o.startswith("LEARNING"):

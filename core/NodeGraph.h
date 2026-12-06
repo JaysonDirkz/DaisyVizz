@@ -50,6 +50,12 @@ class NodeGraph {
   void setProfiler(ProfilerFn fn) { profiler_ = fn; }
   void profileSample();                              // vanuit de timer-interrupt: telt bij de instructie die nu draait
   bool profiling() const { return profState_ != kProfOff; }
+  // Optioneel: wat de audio doet als de patch te zwaar is (een blok rekent langer dan het duurt) kiest de editor (OVERLOAD):
+  // 0 = gewoon doorrekenen (rafelig), 1 = een blok overslaan met stilte, 2 = overslaan en het vorige blok herhalen,
+  // 3 = halve snelheid. De kern bewaart alleen de keuze (ook in het opslagbeeld); jouw audio-callback doet het werk
+  // (zie projects/seed_mch_node/main.cpp). Zonder setOverloadModes(true) weigert de kern OVERLOAD.
+  void setOverloadModes(bool on) { ovlOn_ = on; }
+  uint8_t overloadMode() const { return ovl_; }
 
   // ---- audio ----------------------------------------------------------------
   // in[0..9] en out[0..9]: pointers naar `n` samples; `in` zelf of een nullptr-ingang is stilte, een nullptr-uitgang wordt overgeslagen.
@@ -172,6 +178,8 @@ class NodeGraph {
   int32_t profSend_;                       // volgende instructie om te sturen (-1 = niet aan het sturen)
   uint32_t lastProf_;
   ProfilerFn profiler_;
+  bool ovlOn_;                             // setOverloadModes: de firmware kent de overbelastingsmodi
+  volatile uint8_t ovl_;                   // gekozen modus (OVERLOAD), 0..3
   volatile uint8_t active_;
   bool patching_;
   uint16_t watch_;

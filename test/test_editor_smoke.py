@@ -104,6 +104,7 @@ class FakeLink:
     def ping(self): self.pings += 1
     def learn(self, on=True, nrpn=False, any_msg=False): self.batches.append([proto.msg_learn(on, nrpn, any_msg)])
     def profile(self, on=True): self.batches.append([proto.msg_profile(on)])
+    def overload(self, mode): self.batches.append([proto.msg_overload(mode)])
     def close(self): pass
 
 
@@ -973,6 +974,39 @@ sub = next(u for u, n in edp.cv.graph.nodes.items() if n.get("sub") is not None)
 check("profiler: een patcher telt zijn inhoud op", edp.box_load(sub) is not None and abs(edp.box_load(sub) - 20.0) < 1e-6, str(edp.box_load(sub)))
 edp.link.events.put(("error", "BAD_CMD", proto.SPEC["commands"]["PROFILE"])); edp.poll_events()
 check("profiler: BAD_CMD zet het vinkje uit", not edp.prof_on and fake.values.get(edp.prof_chk) is False and "klok" in edp.note, edp.note)
+
+# ---- overbelastingsmodus (OVERLOAD) -----------------------------------------------------------------------------
+OVL = proto.SPEC["commands"]["OVERLOAD"]
+def ovl_sent(link):
+    return [d[1][0] for b in link.batches for d in decode(b) if d[0] == OVL]
+edo = editor.Editor(); edo.build(); edo.link = FakeLink(); edo.link.events.put(("pong", PONG7)); edo.poll_events()
+check("overbelasting: zonder PONG-bit 2 geen keuzelijst", fake.config.get(edo.ovl_combo, {}).get("show") is False)
+edo.set_overload(2)
+check("overbelasting: zonder PONG-bit 2 niets gestuurd", not ovl_sent(edo.link), str(edo.link.batches))
+edo = editor.Editor(); edo.build(); edo.link = FakeLink(); edo.ovl = 3
+edo.link.events.put(("pong", dict(PONG7, flags=5))); edo.poll_events()
+check("overbelasting: keuzelijst zichtbaar met PONG-bit 2", fake.config.get(edo.ovl_combo, {}).get("show") is True)
+check("overbelasting: lege MCU krijgt de modus van de editor", ovl_sent(edo.link) == [3], str(ovl_sent(edo.link)))
+edo.link.batches.clear(); edo.save_at = None
+fake.callbacks.get(edo.ovl_combo, lambda s, v: edo.set_overload(editor.OVL_LABELS.index(v)))(edo.ovl_combo, editor.OVL_LABELS[1])
+check("overbelasting: kiezen stuurt OVERLOAD 1 en plant opslaan", ovl_sent(edo.link) == [1] and edo.ovl == 1 and edo.save_at is not None,
+      str((ovl_sent(edo.link), edo.ovl, edo.save_at)))
+edo.disconnect("test")
+check("overbelasting: keuzelijst weg na verbreken", fake.config.get(edo.ovl_combo, {}).get("show") is False)
+# laden uit de MCU: de dump-kop geeft de modus mee
+edo = editor.Editor(); edo.build(); edo.link = FakeLink()
+go = edo.cv.graph
+go.connect(go.add_node("adc", [0], (10, 10)), go.add_node("dac", [0], (10, 80)), 0)
+edo.link.events.put(("pong", dict(PONG7, flags=5))); edo.poll_events()
+edo.dirty = True; edo.push_program(); edo.dirty = False
+progo = edo.compiled.program
+edo.cv.set_graph(editor.Graph()); edo.device.reset(); edo.request_dump()
+qo = edo.link.events
+qo.put(("dump", proto.DUMP_HEAD, (len(progo), edo.compiled.watch_n, 0, 2)))
+qo.put(("dump", proto.DUMP_PROG, (0, progo)))
+qo.put(("dump", proto.DUMP_END, None)); edo.poll_events()
+check("overbelasting: modus uit de dump overgenomen", edo.ovl == 2 and fake.values.get(edo.ovl_combo) == editor.OVL_LABELS[2],
+      str((edo.ovl, fake.values.get(edo.ovl_combo), edo.note)))
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

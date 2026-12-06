@@ -8,6 +8,7 @@
 //   PROFILER 1/0     profiler beschikbaar (setProfiler) of niet; de kern meldt het aan/uitzetten van de timer als "TIMER 1/0"
 //   PTICK <n>        n steekproeven buiten process() (de timer-interrupt). Gebouwd met NG_PROFILE_EACH_INSTR: elke uitgevoerde
 //                    instructie geeft ook een steekproef, zodat de tellingen vastliggen
+//   OVLDECL 1/0      overbelastingsmodi bekend (setOverloadModes) of niet;  OVLMODE   print "OVLMODE <n>" (overloadMode())
 //   REBOOT           nieuwe NodeGraph, deserialize uit het opgeslagen beeld ("BOOT 1/0")
 //   V                print "VAL <cellen>" en "PLEN <n>" (afsluiter)
 #include <cstdio>
@@ -35,7 +36,7 @@ static bool sv(const uint8_t* d, size_t n, void*) { flash.assign(d, d + n); prin
 
 int main() {
   ng::NodeGraph* g = new ng::NodeGraph();
-  g->init(sr); g->setWriter(wr); g->setSaver(sv); g->setProfiler(fakeTimer);
+  g->init(sr); g->setWriter(wr); g->setSaver(sv); g->setProfiler(fakeTimer); g->setOverloadModes(true);
   g->cellsDivMs = 0xFFFF;
   char line[8192];
   while (fgets(line, sizeof line, stdin)) {
@@ -84,11 +85,13 @@ int main() {
     else if (!strcmp(cmd, "SER")) { int v; if (sscanf(rest, "%d", &v) == 1) serOk = v != 0; }
     else if (!strcmp(cmd, "DIV")) { int v; if (sscanf(rest, "%d", &v) == 1) g->cellsDivMs = (uint16_t)v; }
     else if (!strcmp(cmd, "PROFILER")) { int v; if (sscanf(rest, "%d", &v) == 1) g->setProfiler(v ? fakeTimer : nullptr); }
+    else if (!strcmp(cmd, "OVLDECL")) { int v; if (sscanf(rest, "%d", &v) == 1) g->setOverloadModes(v != 0); }
+    else if (!strcmp(cmd, "OVLMODE")) { printf("OVLMODE %d\n", g->overloadMode()); }
     else if (!strcmp(cmd, "PTICK")) { int v; if (sscanf(rest, "%d", &v) == 1) while (v-- > 0) g->profileSample(); }
     else if (!strcmp(cmd, "LEARNING")) { printf("LEARNING %d\n", g->learning() ? 1 : 0); }
     else if (!strcmp(cmd, "REBOOT")) {
       delete g; g = new ng::NodeGraph();
-      g->init(sr); g->setWriter(wr); g->setSaver(sv); g->setProfiler(fakeTimer); g->cellsDivMs = 0xFFFF;
+      g->init(sr); g->setWriter(wr); g->setSaver(sv); g->setProfiler(fakeTimer); g->setOverloadModes(true); g->cellsDivMs = 0xFFFF;
       printf("BOOT %d\n", (!flash.empty() && g->deserialize(flash.data(), flash.size())) ? 1 : 0);
     } else if (!strcmp(cmd, "CORRUPT")) { if (!flash.empty()) flash[flash.size() / 2] ^= 0x55; }
     else if (!strcmp(cmd, "V")) {

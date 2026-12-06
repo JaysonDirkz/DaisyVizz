@@ -118,6 +118,7 @@ NodeGraph::NodeGraph()
   plen_[0] = plen_[1] = 0; dlen_[0] = dlen_[1] = 0; clen_[0] = clen_[1] = 0; dctl_[0] = dctl_[1] = 0;
   ninstr_[0] = ninstr_[1] = nctl_[0] = nctl_[1] = 0;
   profState_ = kProfOff; profDirty_ = false; profSend_ = -1; lastProf_ = 0; profiler_ = nullptr;
+  ovlOn_ = false; ovl_ = 0;
   cur_ = kCurIdle; profTotal_ = profRest_ = 0;
   memset(bufs_, 0, sizeof bufs_);
   curBuf_ = bufs_[0];
@@ -284,6 +285,12 @@ void NodeGraph::handleFrame(uint8_t* data, size_t len) {
       if (!save_) sendError(NG_ERR_BAD_CMD, NG_CMD_SAVE); else saveReq_ = true;
       break;
     case NG_CMD_DUMP:        dumpStage_ = 1; dumpIdx_ = 0; break;
+    case NG_CMD_OVERLOAD:                    // wat de audio doet bij overbelasting (0..3), zie setOverloadModes
+      if (plen != 1) { sendError(NG_ERR_BAD_LEN, 0); break; }
+      if (!ovlOn_) { sendError(NG_ERR_BAD_CMD, NG_CMD_OVERLOAD); break; }
+      if (p[0] > 3) { sendError(NG_ERR_BAD_VALUE, p[0]); break; }
+      ovl_ = p[0];
+      break;
     case NG_CMD_PROFILE:                     // 1 = rekentijd per box meten en elke seconde sturen, 0 = uit
       if (plen != 1) { sendError(NG_ERR_BAD_LEN, 0); break; }
       if (!profiler_) { sendError(NG_ERR_BAD_CMD, NG_CMD_PROFILE); break; }
@@ -326,7 +333,7 @@ void NodeGraph::cmdPing() {
   wr16(q, plen_[active_]); wr16(q + 2, NG_REPORT_HZ); wr16(q + 4, cellsDivMs);
   uint32_t sr = (uint32_t)(sr_ + 0.5f);
   q[6] = (uint8_t)sr; q[7] = (uint8_t)(sr >> 8); q[8] = (uint8_t)(sr >> 16); q[9] = (uint8_t)(sr >> 24);
-  q[10] = (uint8_t)(1 | (profiler_ ? 2 : 0));            // bit 0: MIDI (+ learn), bit 1: profiler (setProfiler)
+  q[10] = (uint8_t)(1 | (profiler_ ? 2 : 0) | (ovlOn_ ? 4 : 0));   // bit 0: MIDI (+ learn), bit 1: profiler, bit 2: OVERLOAD
   // de pool (bytes, snel en groot) en de grootte van elk DaisySP-object op deze firmware (in eenheden van 8 bytes; 0 = niet ingebouwd)
   q += 11;
   const uint32_t fb = memW_[0] * 4, bb = memW_[1] * 4;
@@ -520,8 +527,8 @@ void NodeGraph::stepDump() {
   while (dumpStage_) {
     const uint16_t plen = plen_[a];
     if (dumpStage_ == 1) {
-      b[0] = 0; wr16(b + 1, plen); wr16(b + 3, watch_); wr16(b + 5, clen_[a]);
-      if (!send(NG_EVT_DUMP, b, 7)) return;
+      b[0] = 0; wr16(b + 1, plen); wr16(b + 3, watch_); wr16(b + 5, clen_[a]); b[7] = ovl_;
+      if (!send(NG_EVT_DUMP, b, 8)) return;
       dumpStage_ = 2; dumpIdx_ = 0;
     } else if (dumpStage_ == 2) {
       if (dumpIdx_ >= plen) { dumpStage_ = 3; dumpIdx_ = 0; continue; }
@@ -638,7 +645,7 @@ void NodeGraph::stepProfile(uint32_t now) {
 }
 
 // ---- permanent geheugen --------------------------------------------------------------
-// Beeld: [0xB8][versie][ntypes][plen u16][watch u16][div u16][blokdeel u16][pad..16][programma][cellen x4][meta][crc8]
+// Beeld: [0xB8][versie][ntypes][plen u16][watch u16][div u16][blokdeel u16][overbelasting u8][pad..16][programma][cellen x4][meta][crc8]
 size_t NodeGraph::serialize(uint8_t* buf, size_t cap) const {
   const uint8_t a = active_;
   const size_t plen = plen_[a];
@@ -646,7 +653,7 @@ size_t NodeGraph::serialize(uint8_t* buf, size_t cap) const {
   if (cap < total) return 0;
   memset(buf, 0, 16);
   buf[0] = 0xB8; buf[1] = NG_PROTOCOL_VERSION; buf[2] = NG_NTYPES;
-  wr16(buf + 3, (uint16_t)plen); wr16(buf + 5, watch_); wr16(buf + 7, cellsDivMs); wr16(buf + 9, clen_[a]);
+  wr16(buf + 3, (uint16_t)plen); wr16(buf + 5, watch_); wr16(buf + 7, cellsDivMs); wr16(buf + 9, clen_[a]); buf[11] = ovl_;
   uint8_t* q = buf + 16;
   memcpy(q, prog_[a], plen); q += plen;
   for (int i = 0; i < NG_MAX_CELLS; i++, q += 4) wrf(q, m_[i]);
@@ -679,6 +686,7 @@ bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
   memcpy(meta_, q, NG_META_BYTES);
   watch_ = rd16(buf + 5); sweep_ = 0; patching_ = false;
   if (div) cellsDivMs = div;
+  ovl_ = buf[11] <= 3 ? buf[11] : 0;
   active_ = other;
   return true;
 }

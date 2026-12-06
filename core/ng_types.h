@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-#define NG_PROTOCOL_VERSION 16
+#define NG_PROTOCOL_VERSION 17
 #define NG_DEFAULT_SAMPLE_RATE 48000
 #define NG_REPORT_HZ 1000
 #define NG_MAX_CELLS 2048
@@ -26,6 +26,7 @@
 #define NG_CMD_SETTINGS 9
 #define NG_CMD_LEARN 10
 #define NG_CMD_PROFILE 11
+#define NG_CMD_OVERLOAD 12
 #define NG_EVT_PONG 129
 #define NG_EVT_ERROR 130
 #define NG_EVT_STATS 131

@@ -777,7 +777,7 @@ def get_dump(h):
         if c != proto.EVT["DUMP"]:
             continue
         kind, data = proto.decode_dump(pl)
-        if kind == proto.DUMP_HEAD: d["plen"], d["watch"], d["ctrl"] = data
+        if kind == proto.DUMP_HEAD: d["plen"], d["watch"], d["ctrl"], d["ovl"] = data
         elif kind == proto.DUMP_PROG: d["prog"][data[0]:data[0] + len(data[1])] = data[1]
         elif kind == proto.DUMP_CELLS: d["cells"][data[0]:data[0] + len(data[1])] = data[1]
         elif kind == proto.DUMP_META: d["meta"][data[0]:data[0] + len(data[1])] = data[1]
@@ -1139,8 +1139,35 @@ def test_profiler():
     h.close()
 
 
+def test_overload():
+    """OVERLOAD: de kern bewaart de modus (0..3) voor de firmware, ook in het opslagbeeld en in de dump-kop."""
+    g = Graph()
+    g.connect(g.add_node("adc", [0], (0, 0)), g.add_node("dac", [0], (0, 40)), 0)
+    h, dev, c = setup(g)
+    ok("PONG: overbelastingsmodi bekend (bit 2)", connect(h)[1]["flags"] & 4)
+    h.cmd("OVLMODE")
+    ok("na het opstarten: modus 0", h.ovl == 0, str(h.ovl))
+    h.send(proto.msg_overload(2)); h.cmd("OVLMODE")
+    ok("OVERLOAD 2", h.ovl == 2 and not h.errors(), str((h.ovl, h.errors())))
+    h.send(proto.msg_overload(5)); h.cmd("OVLMODE")
+    ok("OVERLOAD 5: BAD_VALUE, modus blijft", h.ovl == 2 and h.errors() and h.errors()[-1][0] == "BAD_VALUE", str((h.ovl, h.errors())))
+    h.events.clear()
+    d = get_dump(h)
+    ok("dump-kop geeft de modus mee", d.get("ovl") == 2, str(d.get("ovl")))
+    h.send(proto.msg_save()); h.poll(10)
+    h.send(proto.msg_overload(1))
+    h.cmd("REBOOT"); h.cmd("OVLMODE")
+    ok("bewaard en teruggeladen: modus 2 (niet de onbewaarde 1)", h.booted and h.ovl == 2, str((h.booted, h.ovl)))
+    h.events.clear()
+    h.cmd("OVLDECL 0")
+    h.send(proto.msg_overload(1))
+    ok("zonder setOverloadModes: BAD_CMD", h.errors() and h.errors()[-1] == ("BAD_CMD", proto.SPEC["commands"]["OVERLOAD"]), str(h.errors()))
+    ok("zonder setOverloadModes: PONG-bit 2 uit", not connect(h)[1]["flags"] & 4)
+    h.close()
+
+
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler):
+    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

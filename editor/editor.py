@@ -49,6 +49,7 @@ DOUBLE_CLICK_S = 0.4
 ERR_SHOW_S = 3.0
 TIP_DELAY = 0.7                       # seconden stilhouden boven een box voor de uitleg
 LOAD_WARN = 85                        # % belasting waarbij de statusregel rood wordt
+OVL_LABELS = ["overbelast: rafelig", "overbelast: stilte", "overbelast: herhalen", "overbelast: halve snelheid"]
 PROF_WARN = 10                        # % van een blok waarbij het profiler-getal bij een box rood wordt
 ERROR_WORDS = ("niet gestuurd", "fout", "mislukt", "verbroken", "geen antwoord", "antwoordde niet", "kies eerst")
 HELP_KEYS = [
@@ -69,6 +70,7 @@ HELP_KEYS = [
     ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
     ("Delete", "selectie of geselecteerde draden verwijderen"),
     ("cpu per box", "vinkje in de werkbalk: de MCU meet elke seconde hoeveel van een blok elke box kost en zet dat boven de box (een patcher telt zijn inhoud op); steekproeven, dus de getallen schommelen wat; kost bijna niets"),
+    ("overbelast: ...", "keuzelijst in de werkbalk: wat de audio doet als de patch te zwaar is (een blok rekent langer dan het duurt): rafelig doorrekenen, een blok stilte, het vorige blok herhalen of op halve snelheid (octaaf lager); de editor blijft werken, en haal je een box weg dan herstelt alles. Wordt op de MCU bewaard"),
     ("L", "MIDI-learn voor de geselecteerde midi-box of bedieningsbox: de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
     ("Shift+L", "MIDI-learn van de geselecteerde bedieningsboxen loskoppelen"),
     ("F", "alles in beeld"),
@@ -206,6 +208,7 @@ class Editor:
         self._edit_tag_alive = False
         self.err_until = {}             # uid -> tijdstip tot wanneer de box rood is
         self.prof_on = False            # profiler aan (vinkje 'cpu per box')
+        self.ovl = 0                    # overbelastingsmodus (OVERLOAD), zie OVL_LABELS
         self.prof = {}                  # box in de platte graph -> % van een blok, uit de laatste PROFILE-meting
         self._prof_buf = None           # cycli van de meting die nog binnenkomt (meerdere frames)
         self.dirty = False
@@ -277,6 +280,8 @@ class Editor:
                 dpg.add_button(label="Bewaar nu", callback=lambda *_: self.save_now())
                 self.prof_chk = dpg.add_checkbox(label="cpu per box", default_value=False,
                                                  callback=lambda s, v: self.set_profile(bool(v)))
+                self.ovl_combo = dpg.add_combo(OVL_LABELS, default_value=OVL_LABELS[0], width=190, show=False,
+                                               callback=lambda s, v: self.set_overload(OVL_LABELS.index(v)))
             with dpg.group(horizontal=True):
                 dpg.add_button(label="Ongedaan (Ctrl+Z)", callback=lambda *_: self.do_undo())
                 dpg.add_button(label="Opnieuw (Ctrl+Y)", callback=lambda *_: self.do_redo())
@@ -930,6 +935,7 @@ class Editor:
         self.act, self.cpu, self.blocksize = None, None, 0
         self.prof_on, self.prof, self._prof_buf = False, {}, None
         dpg.set_value(self.prof_chk, False)
+        dpg.configure_item(self.ovl_combo, show=False)
         self.last_midi, self._last_seq, self.learn, self._meta_sent = None, None, None, None
         self.pong = None
         self.sync_state, self.dump, self.save_at, self.save_inflight = None, None, None, False
@@ -1025,6 +1031,7 @@ class Editor:
         dpg.configure_item("sync_modal", show=False)
         self.sync_state = None
         self.device.reset()
+        self.send_overload()
         self.mark_dirty(0.0)
 
     def choose_load(self, *_):
@@ -1048,6 +1055,7 @@ class Editor:
         if kind == proto.DUMP_HEAD:
             d["plen"], d["watch"] = data[:2]
             d["ctrl"] = data[2] if len(data) > 2 else 0
+            d["ovl"] = data[3] if len(data) > 3 else 0
         elif kind == proto.DUMP_PROG:
             d["prog"][data[0]:data[0] + len(data[1])] = data[1]
         elif kind == proto.DUMP_CELLS:
@@ -1077,6 +1085,8 @@ class Editor:
             self.adopt_settings(d["watch"])
             self._saved_snapshot = self._snapshot()
             self.compiled, self.cell_uid, self.cv.delays = c, c.uid_of_cell(), c.delays
+            self.ovl = d.get("ovl", 0) if d.get("ovl", 0) < len(OVL_LABELS) else 0
+            dpg.set_value(self.ovl_combo, OVL_LABELS[self.ovl])
             self._meta_sent = bytes(d["meta"])                  # wat er nu werkelijk in de meta van de MCU staat
             self.dump = None
             self.set_msg(f"graph uit de MCU geladen: {len(g.nodes)} boxes{how}")
@@ -1209,12 +1219,14 @@ class Editor:
                     self.set_status("* MCU verbonden", OK_GREEN)
                     if self.pong["flags"] & 2:
                         self.link.profile(False)                # een profiler van een vorige sessie stoppen
+                    dpg.configure_item(self.ovl_combo, show=bool(self.pong["flags"] & 4))
                     theirs, mine = self.pong["prog_len"] > 0, len(self.cv.root.nodes) > 0
                     if theirs and mine:
                         self.ask_sync()
                     elif theirs:
-                        self.request_dump()
+                        self.request_dump()                     # neemt ook de overbelastingsmodus van de MCU over
                     else:
+                        self.send_overload()
                         self.mark_dirty(0.0)
             elif kind == "dump":
                 self.on_dump(ev[1], ev[2])
@@ -1254,6 +1266,17 @@ class Editor:
                     self.last_midi = (a["last"], now if fresh else now - 10.0)
             elif kind == "closed":
                 self.disconnect(f"verbinding verbroken: {ev[1]}")
+
+    # ---- overbelasting ------------------------------------------------------------------------
+    def set_overload(self, mode):
+        """Keuzelijst: wat de audio doet als de patch te zwaar is. Meteen naar de MCU, en (auto-)opslaan bewaart het daar."""
+        self.ovl = mode
+        self.send_overload()
+        self.schedule_save()
+
+    def send_overload(self):
+        if self.link and self.pong is not None and self.pong["flags"] & 4:
+            self.link.overload(self.ovl)
 
     # ---- profiler ---------------------------------------------------------------------------
     def set_profile(self, on):
