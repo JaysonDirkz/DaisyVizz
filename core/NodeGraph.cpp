@@ -510,7 +510,7 @@ bool NodeGraph::sendCells() {
 void NodeGraph::sendStats() {
   uint8_t b[9];
   b[0] = NG_PROTOCOL_VERSION; wr16(b + 1, stats.overruns); wr16(b + 3, stats.max_load_us); wr16(b + 5, plen_[active_]); wr16(b + 7, (uint16_t)blk_);
-  if (send(NG_EVT_STATS, b, 9)) stats.max_load_us = 0;
+  if (send(NG_EVT_STATS, b, 9)) { stats.max_load_us = 0; stats.overruns = 0; }   // beide per STATS-periode
 }
 
 // Dump van de huidige graph naar de PC: een bericht per aanroep waar de verzendbuffer ruimte voor heeft.

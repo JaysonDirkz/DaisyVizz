@@ -1322,7 +1322,7 @@ class Editor:
         used, cap = self.device.mem_usage()                      # de pool op de MCU: de editor maakt de indeling, dus weet hij wat er bezet is
         parts.append(f"geheugen {used / 1048576:.1f} / {cap / 1048576:.0f} MB")
         if s["overruns"]:
-            parts.append(f"{s['overruns']} overruns")
+            parts.append(f"{s['overruns']} overruns/s")
             color = ERR_RED
         self.set_status(" | ".join(parts), color)
 
