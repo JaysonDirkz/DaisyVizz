@@ -116,6 +116,22 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   van de eilandlus (`step<true>`) kost dat 17 kB SRAM (96,8 %); met de bestaande eilandlus (`step<false>` haalt dan het merkbit van de
   ingang weg) maar 0,35 kB, maar dan worden eilanden op bs48 trager (`+`-eiland 19,7 -> 26,2, phasor 58,5 -> 64,5). bs1 werd zo
   10..50 % sneller. De firmware draait op bs48, dus gekozen voor snelle eilanden; bij 2 samples won het eiland al niet meer.
+- **Delay in een lus (C, protocol 20).** Een `delay` met vertraging D leest sample s uit wat D (en D+1) samples eerder geschreven is.
+  Gesplitst in `delay.rd` (lezen, op zijn plek) en `delay.wr` (schrijven, na de bronnen van in/feedback) breekt hij zo zelf een lus:
+  de analyse (`delay_late`) knipt bij voorkeur de draad naar in/feedback van een delay in de lus, en zo'n draad is nooit vertraagd.
+  Gekozen: precies D, niet D+1 zoals voorheen met de automatisch vertraagde draad (bestaande patches schuiven een sample). Per blok
+  leest `delay.rd` eerst n samples (teller `rp`: lezen waar de schrijfpositie dan zou staan) en schrijft `delay.wr` er daarna n; dat is
+  sample voor sample hetzelfde zolang D >= n. `decode()` zet de time-cel van elke `delay.rd` die niet met zijn `delay.wr` in hetzelfde
+  eiland zit in `dlim_`; `process()` maakt de stukken niet langer dan de kleinste D (meer dan 32: stukken van 1). Een time die per sample
+  verandert kan dat niet: dan zet de compiler lezen en schrijven samen in een eiland (zoals voorheen per sample). Een delay die niet in
+  een lus zit blijft `delay` (lezen en schrijven samen, elke D). `delay.wr` komt na zijn laatste bron, maar een z telt niet mee: die rekent
+  per sample als laatste, zijn cel is tot dan de vorige sample. De delaylijn is nu eigen code (zelfde rekenregels als DaisySP
+  `DelayLine<float, 96000>`), omdat `rp` erbij moest; `delay` en `delay.rd` delen het object (`objType`), dus een delay die in of uit een
+  lus gaat houdt zijn inhoud. Tests: `test_delay_loop` (echo's precies om de D, ook D = 1 en 10 < 48; adopt; validatie; blok == per
+  sample voor korte D, time per sample en twee lussen) en `test_delay_random` (40 willekeurige patches; eenmalig 200 gedraaid).
+  Gemeten (bench, cycli per blok van 48, `_isl` = alles per sample zoals voor C): echo met 20 boxen in de lus 52338 -> 30771 (cpu
+  10,9 -> 6,4 %; zonder de vaste ~12400 van `process()` 2,2 keer zo snel); Karplus-achtig (delay 109, z-middeling) 36041 -> 26905
+  (1,6 keer). `delay.rd` en `delay.wr` gaan nog via de algemene lussen (een aanroep per sample); eigen blokkernels kunnen nog wat geven.
 
 ## 5. Bytecode en protocol
 

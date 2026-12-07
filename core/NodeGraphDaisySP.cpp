@@ -575,20 +575,55 @@ struct WResonator : Cache<6> {
 };
 
 // ---- tijd en samples ----------------------------------------------------------------------------------------------
-static const size_t kDelayMax = 96000;               // 2 s bij 48 kHz; 384 kB per instantie
+// delay: dezelfde rekenregels als DaisySP DelayLine<float, 96000> (SetDelay(float), Read, Write), maar met een eigen lijn, zodat
+// lezen en schrijven ook los kunnen (delay.rd en delay.wr, een delay in een lus): rp telt de gelezen samples die nog niet geschreven
+// zijn, en lezen gebeurt waar de schrijfpositie dan zou staan. Per sample (rp 0 -> 1 -> 0) is dat precies Read() en dan Write();
+// per blok (eerst n keer lezen, dan n keer schrijven) hetzelfde zolang de vertraging minstens n is (process() zorgt daarvoor).
+static const uint32_t kDelayMax = 96000;             // 2 s bij 48 kHz; 384 kB per instantie
+inline float delayClamp(float t) { return t >= 1.0f ? (t <= (float)(kDelayMax - 1) ? t : (float)(kDelayMax - 1)) : 1.0f; }
 struct WDelay : Cache<2> {
-  DelayLine<float, kDelayMax> o;
-  void init(float, Buf) { o.Init(); clear(); }
+  float frac;
+  uint32_t wp, d, rp;
+  float line[kDelayMax];
+  void init(float, Buf) {
+    for (uint32_t i = 0; i < kDelayMax; i++) line[i] = 0.0f;
+    wp = 0; d = 1; frac = 0.0f; rp = 0;
+    clear();
+  }
+  void setTime(float t) {
+    t = delayClamp(t);
+    const int32_t i = (int32_t)t;
+    frac = t - (float)i;
+    d = (uint32_t)i;
+  }
+  float read() const {
+    const uint32_t p = wp + kDelayMax - rp;
+    const float a = line[(p + d) % kDelayMax];
+    const float b = line[(p + d + 1) % kDelayMax];
+    return a + (b - a) * frac;
+  }
+  void write(float x) {
+    line[wp] = x;
+    wp = (wp - 1 + kDelayMax) % kDelayMax;
+    if (rp) rp--;
+  }
   void run(const float* in, float* out) {
-    if (chg(in, 1)) {
-      float t = in[1];
-      o.SetDelay(t >= 1.0f ? (t <= (float)(kDelayMax - 1) ? t : (float)(kDelayMax - 1)) : 1.0f);
-    }
-    float y = o.Read();
-    o.Write(in[0] + in[2] * y);
+    if (chg(in, 1)) setTime(in[1]);
+    const float y = read();
+    write(in[0] + in[2] * y);
     out[0] = y;
   }
 };
+// delay.rd: alleen lezen (ingang 0 = time); hetzelfde object als delay, dus een delay die in een lus komt houdt zijn inhoud
+struct WDelayRd : WDelay {
+  void run(const float* in, float* out) {
+    const float t[2] = {0.0f, in[0]};
+    if (chg(t, 1)) setTime(in[0]);
+    out[0] = read();
+    rp++;
+  }
+};
+static_assert(sizeof(WDelayRd) == sizeof(WDelay), "delay en delay.rd delen hun object");
 
 struct WLooper : Cache<6> {
   Looper o; Edge rec, clr; bool ok;
@@ -657,7 +692,7 @@ struct WLimiter {
   X(DSP_PARTICLE, WParticle) X(DSP_STRING, WString) X(DSP_DRIP, WDrip)                   \
   X(DSP_MODAL, WModal) X(DSP_RESONATOR, WResonator) X(DSP_STRINGVOICE, WStringVoice)     \
   X(DSP_DELAY, WDelay) X(DSP_LOOPER, WLooper) X(DSP_GRANULAR, WGranular)                \
-  X(DSP_XFADE, WXfade) X(DSP_LIMITER, WLimiter)
+  X(DSP_XFADE, WXfade) X(DSP_LIMITER, WLimiter) X(DSP_DELAY_RD, WDelayRd)
 
 template <class W> void initT(void* p, float sr, Buf b) { (new (p) W())->init(sr, b); }
 template <class W> void runT(void* p, const float* in, float* out) { static_cast<W*>(p)->run(in, out); }
@@ -681,6 +716,10 @@ static_assert(inOrder(0) && sizeof kOps == NG_NTYPES - NG_DSP_FIRST, "NG_DSP_LIS
 }  // namespace
 
 uint32_t size(uint8_t op) { return kTable[op - NG_DSP_FIRST].size; }
+
+void delayWrite(void* obj, float in, float fb, float y) { static_cast<WDelay*>(obj)->write(in + fb * y); }
+
+uint32_t delaySamples(float time) { return (uint32_t)(int32_t)delayClamp(time); }
 
 void init(uint8_t op, void* obj, float sampleRate, Buf buf) { kTable[op - NG_DSP_FIRST].init(obj, sampleRate, buf); }
 

@@ -29,6 +29,16 @@ BIND = next(n for n in SPEC["nodes"] if n["name"] == "midi.bind")
 TMP_GET = next(n for n in SPEC["nodes"] if n["name"] == "tmp.get")     # blokuitvoering: buffer -> cel in een eiland
 TMP_PUT = next(n for n in SPEC["nodes"] if n["name"] == "tmp.put")     # cel -> buffer in een eiland
 ZS = next(n for n in SPEC["nodes"] if n["name"] == "z.blk")            # z buiten een lus (met toestand)
+DELAY_RD = next(n for n in SPEC["nodes"] if n["name"] == "delay.rd")   # delay in een lus: lezen (vooraan) ...
+DELAY_WR = next(n for n in SPEC["nodes"] if n["name"] == "delay.wr")   # ... en schrijven (na de bron van in/feedback)
+DELAY_ID = LOOKUP["delay"]["id"]
+DELAY_LATE = (0, 2)                                # ingangen van delay die pas bij het schrijven nodig zijn (in, feedback)
+
+
+def delay_late(g, link) -> bool:
+    """Een draad naar in/feedback van een delay: die bepaalt de volgorde niet (de delay leest eerst, schrijft later) en is
+    nooit een vertraagde draad; zo breekt een delay zelf een lus, zonder extra sample."""
+    return g.nodes[link[1]]["type"] == DELAY_ID and link[2] in DELAY_LATE
 LIM = SPEC["limits"]
 IO = SPEC["io"]
 
@@ -519,21 +529,27 @@ class Graph:
         zs = [u for u, n in self.nodes.items() if TYPES[n["type"]]["kind"] == "delay"]
         opset = set(ops)
         indexed = [(i, l) for i, l in enumerate(self.links) if l[0] in opset and l[1] in opset]
-        broken = {l for _, l in indexed if l in self.fixed_delays}
+        broken = {l for _, l in indexed if l in self.fixed_delays and not delay_late(self, l)}
+        cut = set()                                      # draden naar in/feedback van een delay die een lus breken
         while True:
-            active = [(i, l) for i, l in indexed if l not in broken]
+            active = [(i, l) for i, l in indexed if l not in broken and l not in cut]
             comps = _tarjan(ops, [l for _, l in active])
             bad = [set(c) for c in comps if len(c) > 1 or any(l[0] == l[1] == c[0] for _, l in active)]
             if not bad:
                 break
             for comp in bad:
                 cand = [(i, l) for i, l in active if l[0] in comp and l[1] in comp]
-                broken.add(max(cand)[1])
-        active = [l for _, l in indexed if l not in broken]
+                dl = [x for x in cand if delay_late(self, x[1])]
+                if dl:
+                    cut.add(max(dl)[1])                  # een delay in de lus: die breekt hem (geen extra sample)
+                else:
+                    broken.add(max(cand)[1])
+        active = [l for _, l in indexed if l not in broken and l not in cut]
         order = self._kahn(ops, active)
-        # Een draad leest de vorige sample precies als zijn bron later in de volgorde staat dan de lezer (of dezelfde node is).
+        # Een draad leest de vorige sample precies als zijn bron later in de volgorde staat dan de lezer (of dezelfde node is);
+        # behalve een draad naar in/feedback van een delay: die delay schrijft pas na zijn bron (delay.rd ... delay.wr).
         pos = {u: k for k, u in enumerate(order)}
-        broken = {l for _, l in indexed if pos[l[0]] >= pos[l[1]]}
+        broken = {l for _, l in indexed if pos[l[0]] >= pos[l[1]] and not delay_late(self, l)}
         # z-nodes: een z die uit een andere z leest moet eerst, anders ziet hij al de nieuwe waarde
         zset = set(zs)
         zedges = [(l[1], l[0], l[2]) for l in self.links if l[0] in zset and l[1] in zset]   # lezer vóór bron
@@ -1087,7 +1103,18 @@ class Device:
         # programma als lijst instructies met symbolische constanten: eerst MIDI-learn en het blokdeel (een keer per blok), dan het
         # sampledeel in blokken (een box rekent een heel stuk achter elkaar, via tijdelijke buffers) en eilanden (lussen e.d., per sample)
         def emit(uid, zs=False):
-            """De instructie(s) van een box (een per kanaal bij een multikanaals box); zs: een z die buiten een lus per blok draait."""
+            """De instructie(s) van een box (een per kanaal bij een multikanaals box); zs: een z die buiten een lus per blok draait.
+            -uid (negatief): het schrijfdeel van een gesplitste delay."""
+            if uid < 0 or uid in split:
+                d = -uid if uid < 0 else uid
+                raws_d = resolved[d][0]
+                cell = cells_of(d)[0]
+
+                def inp(slot):
+                    return _addr(inlist(d, slot, 1, raws_d[slot])[0]) if (d, slot) in by_dst else ("c", raws_d[slot])
+                if uid < 0:               # delay.wr: in, feedback, y (de cel van de delay)
+                    return [[DELAY_WR["id"], ("a", cell), OB, inp(0), inp(2), ("a", cell)] + bufbytes(d)]
+                return [[DELAY_RD["id"], ("a", cell), OB, inp(1)] + bufbytes(d)]
             n, spec = nodes[uid], spec_of[uid]
             raws, imm = resolved[uid]
             cells = cells_of(uid)
@@ -1126,12 +1153,46 @@ class Device:
         ctrl = control_rate(eg, an, nodes, spec_of)
         sample = [u for u in an.order if u not in ctrl]
         apos = {u: k for k, u in enumerate(an.order)}
+        sset = set(sample)
+        # Een delay waarvan in/feedback uit een box komt die later rekent (een lus door de delay): delay.rd op zijn plek (leest
+        # eerst) en delay.wr (-uid) na de laatste bron van in/feedback. Anders gewoon delay (lezen en schrijven samen).
+        # Ook een lus via een z (de bron rekent eerder, maar hangt via de z van de delay af): gesplitst kan die lus per blok.
+        split = {}
+        comp_of = {}
+        if any(spec_of[u]["id"] == DELAY_ID for u in sample):
+            for k, comp in enumerate(_tarjan(sample, [l for l in eg.links if l[0] in sset and l[1] in sset])):
+                for x in comp:
+                    comp_of[x] = k
+        for u in sample:
+            if spec_of[u]["id"] != DELAY_ID:
+                continue
+            late = [l[0] for l in eg.links if l[1] == u and l[2] in DELAY_LATE and l[0] in sset]
+            # een z telt niet voor de plek: die rekent per sample als laatste, zijn cel is tot dan de vorige sample
+            late_nz = [x for x in late if spec_of[x]["kind"] != "delay"]
+            if not any(apos[x] >= apos[u] for x in late_nz) and not any(comp_of[x] == comp_of[u] for x in late):
+                continue
+            if self.supported is not None and not {DELAY_RD["id"], DELAY_WR["id"]} <= self.supported:
+                raise GraphError("de MCU-firmware kent een delay in een lus niet (firmware bijwerken)", u)
+            split[u] = max(late_nz + [u], key=apos.get)  # delay.wr komt direct na deze box (voor de z's)
+        sample_x = []                                    # het sampledeel met de schrijfdelen erbij
+        for u in sample:
+            sample_x.append(u)
+            for d, after in sorted(split.items(), key=lambda kv: apos[kv[0]]):
+                if after == u:
+                    sample_x.append(-d)
+                    apos[-d] = apos[u] + 0.5
         blocks_ok = self.supported is None or {TMP_GET["id"], TMP_PUT["id"], ZS["id"]} <= self.supported
-        segs = [(True, sample)]                          # zonder blokuitvoering (oude firmware): alles per sample, als vroeger
+        segs = [(True, sample_x)]                        # zonder blokuitvoering (oude firmware): alles per sample, als vroeger
         if blocks_ok and sample:
-            sset = set(sample)
-            edges = {(l[0], l[1]) for l in eg.links if l[0] in sset and l[1] in sset}
+            edges = set()
+            for l in eg.links:
+                if l[0] in sset and l[1] in sset:
+                    edges.add((l[0], -l[1] if l[1] in split and l[2] in DELAY_LATE else l[1]))
+            edges |= {(d, -d) for d in split}
             together = [{l[0], l[1]} for l in an.broken if l[0] in sset and l[1] in sset]
+            # een delay.rd per blok leest een heel stuk vooruit: dat kan alleen met een vaste vertraging (blokdeel of constante);
+            # wordt time per sample berekend, dan lezen en schrijven samen per sample (een eiland)
+            together += [{d, -d} for d in split if any(l[1] == d and l[2] == 1 and l[0] in sset for l in eg.links)]
 
             def unit_spec(u):
                 return LOOKUP[spec_of[u]["mc"]["base"]] if mc_role(spec_of[u]) == "chan" else spec_of[u]
@@ -1148,7 +1209,7 @@ class Device:
             midi = {u for u in sample if unit_spec(u)["name"] in MIDI_OUTS}
             if len(midi) > 1:
                 together.append(midi)
-            segs = plan_blocks(sample, edges, together, apos, {u for u in sample if spec_of[u]["kind"] == "delay"})
+            segs = plan_blocks(sample_x, edges, together, apos, {u for u in sample if spec_of[u]["kind"] == "delay"})
 
         def layout(segs):
             """Instructies met hun soort ('ctrl', 'blk', 'isl'), tmp.get/tmp.put en tijdelijke buffers; None als er meer
@@ -1162,11 +1223,14 @@ class Device:
                     L += [{"b": b, "uid": uid, "mode": "ctrl"} for b in emit(uid)]
             for k, (isl, us) in enumerate(segs):
                 for uid in us:
-                    zs = not isl and spec_of[uid]["kind"] == "delay"
-                    L += [{"b": b, "uid": uid, "mode": "isl" if isl else "blk", "seg": k} for b in emit(uid, zs)]
+                    zs = not isl and uid > 0 and spec_of[uid]["kind"] == "delay"
+                    box = -uid if uid < 0 else uid
+                    L += [{"b": b, "uid": box, "mode": "isl" if isl else "blk", "seg": k} for b in emit(uid, zs)]
             ncs = len([x for x in L if x["mode"] == "ctrl"])
 
             def outs(x):
+                if x["b"][0] == DELAY_WR["id"]:
+                    return []                            # schrijft alleen y terug in de cel van de delay (delay.rd maakt hem)
                 return [x["b"][1][1] + k for k in range(max(1, len(TYPES[x["b"][0]]["outs"])))]
 
             def inpos(x):
@@ -1245,9 +1309,9 @@ class Device:
             return F
         F = layout(segs)
         if F is None:                                    # te veel tijdelijke buffers tegelijk: alles per sample (werkt altijd)
-            segs = [(True, sample)]
+            segs = [(True, sample_x)]
             F = layout(segs)
-        seq = [u for u in an.order if u in ctrl] + [u for _i, us in segs for u in us]
+        seq = [u for u in an.order if u in ctrl] + [u for _i, us in segs for u in us if u > 0]
         plan, offsets, pos, ctrl_len = [], {}, 0, None
         for x in F:
             if x["mode"] != "ctrl" and ctrl_len is None:
@@ -1370,6 +1434,7 @@ class Device:
         prog = bytes(prog[:plen])
         instrs, pc = [], 0
         tmp_cell = {}                                 # tijdelijke buffer -> de cel die hij per sample draagt (blokuitvoering)
+        rd_at = {}                                    # delay in een lus: objectadres -> de delay (delay.rd), delay.wr vult in/feedback
         while pc < len(prog):
             spec = TYPES.get(prog[pc])
             if spec is None or spec["kind"] in ("const", "mc", "virtual"):
@@ -1391,13 +1456,27 @@ class Device:
                     tmp_cell[obuf] = ins[0]
                 pc += il
                 continue
+            if spec is DELAY_WR:                      # schrijfdeel van een delay in een lus: in en feedback horen bij de delay
+                r = rd_at.get(bytes(prog[pc + ia:pc + ia + 3]))
+                if r is None:
+                    raise GraphError("delay.wr zonder delay.rd in het programma op de MCU")
+                r["ins"][0], r["ins"][2] = ins[0], ins[1]
+                pc += il
+                continue
             if obuf != OB_NONE:
                 for k in range(max(1, len(spec["outs"]))):
                     tmp_cell[obuf + k] = u(pc + 1) + k
-            instrs.append({"spec": LOOKUP["z"] if spec is ZS else spec, "dst": u(pc + 1), "st": u(pc + 4) if spec["state"] else None,
+            if spec is DELAY_RD:                      # leesdeel: de delay zelf (time); in en feedback komen van delay.wr
+                ins = [None, ins[0], None]
+            instrs.append({"spec": LOOKUP["z"] if spec is ZS else (LOOKUP["delay"] if spec is DELAY_RD else spec), "dst": u(pc + 1),
+                           "st": u(pc + 4) if spec["state"] else None,
                            "nst": spec["state"], "ins": ins, "imm": prog[pc + ia] if spec["imm"] else None,
                            "raw": list(prog[pc + ia:pc + il]) if spec["immlen"] else None})
+            if spec is DELAY_RD:
+                rd_at[bytes(prog[pc + ia:pc + ia + 3])] = instrs[-1]
             pc += il
+        if any(c is None for i in instrs for c in i["ins"]):
+            raise GraphError("delay.rd zonder delay.wr in het programma op de MCU")
         bind_ins = [i for i in instrs if i["spec"] is BIND]          # MIDI-learn: horen bij een bedieningsbox, zijn geen eigen box
         instrs = [i for i in instrs if i["spec"] is not BIND]
         # multikanaals boxes: de instructies van hun kanalen weer samenvoegen
@@ -1538,7 +1617,7 @@ class Device:
         for l in g.links:                             # achterwaartse draden tussen gewone nodes waren vertraagd
             sk, dk = index[l[0]], index[l[1]]
             if sk >= 0 and dk >= 0 and TYPES[g.nodes[l[0]]["type"]]["kind"] in ("op", "mc") \
-                    and TYPES[g.nodes[l[1]]["type"]]["kind"] in ("op", "mc") and sk >= dk:
+                    and TYPES[g.nodes[l[1]]["type"]]["kind"] in ("op", "mc") and sk >= dk and not delay_late(g, l):
                 g.fixed_delays.add(l)
 
         # celindeling overnemen

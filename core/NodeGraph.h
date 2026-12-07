@@ -171,6 +171,11 @@ class NodeGraph {
   uint16_t dctl_[2];                       // kop van de eerste instructie na het blokdeel (of dlen_)
   uint16_t dfirst_[2];                     // kop van de eerste instructie (er kan toestand/extra voor staan)
   uint16_t ninstr_[2], nctl_[2];           // aantal instructies, en hoeveel daarvan in het blokdeel
+  // delay in een lus (delay.rd ... delay.wr) die niet samen in een eiland zitten: eerst een heel stuk lezen, dan schrijven. Dat kan
+  // alleen als het stuk niet langer is dan de vertraging: process() neemt het minimum over deze time-cellen (blokdeel of constante).
+  static constexpr uint8_t kMaxDlim = 32, kDlimAll = 0xFF;   // kDlimAll: meer dan kMaxDlim, dan stukken van 1 sample
+  const float* dlim_[2][kMaxDlim];
+  uint8_t ndlim_[2];
   // profiler: steekproeven per instructie over een meetvenster (ongeveer 1 s). profileSample() (timer-interrupt) telt zolang
   // profState_ = kProfRun; de hoofdlus vraagt kProfFreeze, profileSample() bevestigt met kProfFrozen, dan leest en wist alleen de hoofdlus.
   static constexpr int kMaxInstr = NG_MAX_PROG / 3 + 1;   // de kortste instructie is 3 bytes

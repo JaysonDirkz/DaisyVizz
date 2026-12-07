@@ -27,6 +27,10 @@ void process(uint8_t op, void* obj, const float* in, float* out);     // een sam
 // n samples (blokuitvoering): ingang k leest in[k][s * step[k]] (step 0 = een cel, 1 = een tijdelijke buffer); de uitgangen gaan
 // elke sample naar out[0..NG_NOUT-1] (de cellen) en, als ob niet nullptr is, naar ob[k * NG_BLOCK_MAX + s]
 void processBlock(uint8_t op, void* obj, const float* const* in, const uint32_t* step, float* out, float* ob, uint32_t n);
+// delay in een lus (delay.rd + delay.wr op hetzelfde object): delay.wr schrijft in + fb * y (zoals delay zelf)
+void delayWrite(void* obj, float in, float fb, float y);
+// het gehele deel van de vertraging die delay.rd bij deze time-ingang gebruikt (1..95999): zoveel samples mag een stuk hooguit zijn
+uint32_t delaySamples(float time);
 
 }  // namespace dsp
 }  // namespace ng

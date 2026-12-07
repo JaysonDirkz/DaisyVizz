@@ -104,6 +104,8 @@ Een draad terug naar een eerdere box (of naar de box zelf, bijvoorbeeld `+` naar
 Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld getekend. Bij een lus kiest de editor
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
+Een lus door de **in**- of **feedback**-ingang van een `delay` heeft geen vertraagde draad nodig: de delay breekt hem zelf (eerst lezen,
+later schrijven), dus de echo komt precies `time` samples later. Zo'n lus rekent per blok (zie versie 20).
 
 ## Multikanaals nodes (mc.*)
 Een multikanaals draad is een rij cellen. De editor klapt mc-boxen bij het compileren uit naar gewone instructies, dus de firmware
@@ -120,8 +122,10 @@ Een draad terug naar een eerdere box (of naar de box zelf, bijvoorbeeld `+` naar
 Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld getekend. Bij een lus kiest de editor
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
+Een lus door de **in**- of **feedback**-ingang van een `delay` heeft geen vertraagde draad nodig: de delay breekt hem zelf (eerst lezen,
+later schrijven), dus de echo komt precies `time` samples later. Zo'n lus rekent per blok (zie versie 20).
 
-## Protocol (versie 19)
+## Protocol (versie 20)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`; celadressen, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n, blokdeel)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`, `PROFILE(aan)`, `OVERLOAD(modus)`.
@@ -134,6 +138,16 @@ program change (6, nummer = programma); de CC's van een NRPN tellen dan niet los
 De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 is. Een instructie mag meer dan een uitgangscel hebben (`midi.in`: `dst` t/m `dst+3`, tabel `NG_NOUT`).
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
+
+Versie 20: **delay in een lus.** Twee nieuwe interne nodetypes: `delay.wr` (nummer 89, `[op][dst][ob][in][feedback][y][adres u24]`:
+schrijft `in + feedback * y` in de delaylijn op dat adres; `dst` is de cel van de delay) en `delay.rd` (het laatste DaisySP-type,
+`[op][dst][ob][time][adres u24]`: alleen lezen; hetzelfde object als `delay`). De DaisySP-nodes beginnen nu bij 90. Een delay waarvan
+in/feedback uit een box komt die later rekent (een lus door de delay, ook via een z) wordt `delay.rd` op zijn plek en `delay.wr` na zijn
+bronnen; een draad naar in/feedback van een delay is nooit meer vertraagd (de echo is precies `time`, was `time + 1`). `delay.wr` zonder
+`delay.rd` op hetzelfde adres, of een `delay.rd` met een tijdelijke buffer als time: `ERROR(BAD_ADDR)`. Staan ze niet samen in een
+eiland, dan leest `delay.rd` een heel stuk vooruit; `process()` maakt de stukken dan niet langer dan de kortste vertraging (de time-cel
+komt uit het blokdeel of is een constante; wordt time per sample berekend, dan zet de editor ze samen in een eiland). De delay heeft nu
+een eigen lijn met dezelfde rekenregels als DaisySP `DelayLine` (384032 bytes); een delay die in of uit een lus gaat houdt zijn inhoud.
 
 Versie 19: **blokken en eilanden.** Drie nieuwe interne nodetypes (nummers 86 t/m 88; de DaisySP-nodes beginnen nu bij 89):
 `tmp.get` (in een eiland: sample s van een tijdelijke buffer in een cel, `[op][dst][ob][buffer]`), `tmp.put` (in een eiland: een cel per

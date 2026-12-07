@@ -69,6 +69,8 @@ static inline uint32_t rd24(const uint8_t* p) { return ((uint32_t)p[0] << 16) | 
 // Instructie: [op][dst u16][toestand u16?][ingangen u16...][imm?][ruwe bytes]. Celadressen zijn u16 (little-endian);
 // immAt(op) is waar de bytes na de celadressen beginnen.
 static inline uint8_t immAt(uint8_t op) { return (uint8_t)((NG_NSTATE[op] ? 6 : 4) + 2 * NG_NIN[op]); }
+// het soort object: delay en delay.rd (een delay in een lus) zijn hetzelfde object, dus een delay die in of uit een lus gaat houdt zijn inhoud
+static inline uint8_t objType(uint8_t op) { return op == NG_DSP_DELAY_RD ? (uint8_t)NG_DSP_DELAY : op; }
 static_assert(NG_MAX_PROG / 3 + 1 < 0xFFF, "de kop van een voorbereide instructie heeft 12 bits voor haar nummer (0xFFF = geen)");
 
 // ---- de geheugenpool ------------------------------------------------------------------------------------------------
@@ -109,6 +111,7 @@ NodeGraph::NodeGraph()
       lastCells_(0), lastStats_(0), timeInit_(false) {
   lastAct_ = 0;
   mi_w_ = mi_r_ = 0;
+  ndlim_[0] = ndlim_[1] = 0;
   for (int i = 0; i < NG_BLOCK_MAX; i++) rawSt_[i] = rawD1_[i] = rawD2_[i] = rawNew_[i] = 0.0f;
   rawLast_[0] = rawLast_[1] = rawLast_[2] = 0.0f;
   lastIn_[0] = lastIn_[1] = lastIn_[2] = 0;
@@ -196,7 +199,7 @@ bool NodeGraph::isNew(uint8_t slot, const uint8_t* p) const {
   const uint8_t* q = p + ia;
   const uint8_t* o = prog_[a];
   for (uint16_t pc = 0; pc < plen_[a]; pc += NG_ILEN[o[pc]]) {
-    if (o[pc] != op) continue;
+    if (objType(o[pc]) != objType(op)) continue;
     Region ro;
     if (!regionOf(o + pc, &ro) || ro.a != r.a || ro.n != r.n) continue;
     if (op != NG_BUFFER && NG_ILEN[op] - ia > 3) {                          // looper/granular: ook dezelfde buffer
@@ -414,6 +417,21 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, size_t ctl, uint16_t* at,
       }
       // niet in het blokdeel, en in een eiland alleen tmp.get: daar leest een box alleen cellen (snel, per sample)
       if (ad < NG_TMP_ADDR || ad - NG_TMP_ADDR >= NG_TMP_BUFS || pc < ctl || ((ob & NG_OB_ISLAND) && op != NG_TMP_GET)) { *code = NG_ERR_BAD_ADDR; return false; }
+    }
+    // delay.rd: de vertraging moet voor het stuk vastliggen (cel), zie process(); delay.wr: hoort bij een delay.rd op hetzelfde adres
+    if (op == NG_DSP_DELAY_RD && rd16(p + pc + 4) >= NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
+    if (op == NG_DELAY_WR) {
+#ifdef NG_DAISYSP
+      const uint32_t a = rd24(p + pc + immAt(op));
+      bool found = false;
+      for (size_t rc = 0; rc < len && !found; rc += NG_ILEN[p[rc]]) {
+        if (NG_ILEN[p[rc]] == 0) break;
+        found = p[rc] == NG_DSP_DELAY_RD && rc + NG_ILEN[p[rc]] <= len && rd24(p + rc + immAt(NG_DSP_DELAY_RD)) == a;
+      }
+      if (!found) { *code = NG_ERR_BAD_ADDR; return false; }
+#else
+      *code = NG_ERR_BAD_OP; return false;
+#endif
     }
     const uint8_t* q = p + pc + immAt(op);
     uint8_t lim = NG_IMMLIM[op];
@@ -884,11 +902,21 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
   if (!plen) { mi_r_ = mi_w_; trackPeaks(in, nullptr, n); ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu; curW_ = nullptr; return; }
   tick0_ = ticks_;
   runProg(dec + dfirst, dec + dctl, in, out, 1);     // blokdeel: bedieningswaarden, een keer per blok (de compiler kiest wat)
-  // de rest in stukken van hooguit NG_BLOCK_MAX samples (zo groot zijn de tijdelijke buffers)
+  // de rest in stukken van hooguit NG_BLOCK_MAX samples (zo groot zijn de tijdelijke buffers), en niet langer dan de kortste
+  // vertraging van een delay in een lus die eerst een heel stuk leest en dan schrijft (dlim_; de time-cellen staan na het blokdeel vast)
+  uint32_t lim = NG_BLOCK_MAX;
+#ifdef NG_DAISYSP
+  if (ndlim_[a] == kDlimAll) lim = 1;
+  else
+    for (uint8_t k = 0; k < ndlim_[a]; k++) {
+      const uint32_t d = dsp::delaySamples(*dlim_[a][k]);
+      if (d < lim) lim = d;
+    }
+#endif
   const float* inC[kAudioIn];
   float* outC[kAudioOut];
-  for (size_t base = 0; base < n; base += NG_BLOCK_MAX) {
-    const uint32_t cn = (uint32_t)(n - base < NG_BLOCK_MAX ? n - base : NG_BLOCK_MAX);
+  for (size_t base = 0, cn = 0; base < n; base += cn) {
+    cn = n - base < lim ? n - base : lim;
     for (int ch = 0; ch < kAudioIn; ch++) inC[ch] = (in && in[ch]) ? in[ch] + base : nullptr;
     for (int ch = 0; ch < kAudioOut; ch++) outC[ch] = (out && out[ch]) ? out[ch] + base : nullptr;
     for (uint32_t s = 0; s < cn; s++) {                  // ruwe MIDI: hooguit een bericht per sample, zo ziet midi.in ze allemaal
@@ -902,7 +930,7 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
       rawSt_[s] = rawLast_[0]; rawD1_[s] = rawLast_[1]; rawD2_[s] = rawLast_[2];
     }
     tick0_ = ticks_ + (uint32_t)base;
-    runProg(dec + dctl, dec + dlen, inC, outC, cn);
+    runProg(dec + dctl, dec + dlen, inC, outC, (uint32_t)cn);
   }
   trackPeaks(in, out, n);
   ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu;
@@ -993,6 +1021,12 @@ inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float*
       case NG_ZS: v = ST(0); ST(0) = IN(0); break;       // z buiten een lus: met toestand, draait na zijn bron
       case NG_TMP_GET: v = INP(0)[s]; break;             // eiland: sample s van een blokbuffer in de cel van de box die hem vulde
       case NG_TMP_PUT: v = IN(0); w[2].p[s] = v; break;  // eiland: de cel (dst = dezelfde cel) per sample naar de buffer
+      case NG_DELAY_WR:                                    // delay in een lus: in + feedback * y de lijn in; dst = de cel van de delay
+        v = IN(2);
+#ifdef NG_DAISYSP
+        dsp::delayWrite(EXTRA.v, IN(0), IN(1), v);
+#endif
+        break;
       case NG_NUM: v = IN(0); break;
       case NG_SLIDER: v = *dst; break;
       case NG_KNOB: case NG_TOGGLE: case NG_NUMBOX: v = *dst; break;   // de pc schrijft de stand in de eigen cel
@@ -1435,6 +1469,15 @@ void NodeGraph::decode(uint8_t slot) {
   uint16_t ni = 0;
   nctl_[slot] = 0;
   int prev = -1;                                         // kop van de vorige instructie
+  // delay.rd/delay.wr: die niet samen in een eiland (een reeks eilandinstructies zonder blokinstructie ertussen) zitten, beperken
+  // de stukgrootte (dlim_)
+  uint8_t nlim = 0;
+#ifdef NG_DAISYSP
+  struct Rd { const void* obj; const float* t; uint16_t run; bool isl; };
+  Rd rds[kMaxDlim];
+  uint8_t nrd = 0;
+  uint16_t run = 0;
+#endif
   for (uint16_t pc = 0; pc < plen_[slot]; pc += NG_ILEN[p[pc]], ni++) {
     const uint8_t* q = p + pc;
     const uint8_t op = q[0];
@@ -1446,7 +1489,7 @@ void NodeGraph::decode(uint8_t slot) {
     if (extra) {
       d[-2].b = q + immAt(op);
 #ifdef NG_DAISYSP
-      if (isDsp(op)) d[-2].v = word(rd24(q + immAt(op)));
+      if (isDsp(op) || op == NG_DELAY_WR) d[-2].v = word(rd24(q + immAt(op)));
 #endif
     }
     if (op == NG_NOISE) d[-2].u = 0xC39EC3u + 2u * pc;
@@ -1462,9 +1505,27 @@ void NodeGraph::decode(uint8_t slot) {
       if (ad < NG_MAX_CELLS) d[3 + i].p = m_ + ad;
       else d[3 + i].u = (uintptr_t)tmp_[ad - NG_TMP_ADDR] | 1u;     // tijdelijke buffer: bit 0 = per sample doortellen
     }
+#ifdef NG_DAISYSP
+    const bool isl = (ob & NG_OB_ISLAND) != 0;
+    if (!isl) run++;
+    if (op == NG_DSP_DELAY_RD) {
+      if (nrd < kMaxDlim) rds[nrd++] = {d[-2].v, d[3].p, run, isl};
+      else nlim = kDlimAll;
+    } else if (op == NG_DELAY_WR && nlim != kDlimAll) {
+      for (uint8_t k = 0; k < nrd; k++) {
+        if (rds[k].obj != d[-2].v) continue;
+        if (!(rds[k].isl && isl && rds[k].run == run)) {
+          if (nlim < kMaxDlim) dlim_[slot][nlim++] = rds[k].t;
+          else nlim = kDlimAll;
+        }
+        break;
+      }
+    }
+#endif
     n = (uint16_t)(h + 3 + nin);
     prev = h;
   }
+  ndlim_[slot] = nlim;
   if (prev >= 0) w[prev].u |= (uintptr_t)(n - prev) << 20;
   if (clen_[slot] >= plen_[slot]) { dctl_[slot] = n; nctl_[slot] = ni; }
   dlen_[slot] = n;

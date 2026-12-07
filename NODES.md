@@ -192,7 +192,8 @@ DaisySP's `Phasor` en `WhiteNoise` zijn er al als `phasor` en `noise`; `FIR` (ee
 
 | naam | ook | ingangen (argument = standaard) | beschrijving |
 |---|---|---|---|
-| `delay` | `delayline` | in, time = 4800, feedback = 0 | delay tot 2 s bij 48 kHz (lineaire interpolatie) (DaisySP DelayLine<float, 96000>) |
+| `delay` | `delayline` | in, time = 4800, feedback = 0 | delay tot 2 s bij 48 kHz (lineaire interpolatie; zelfde rekenregels als DaisySP DelayLine<float, 96000>). In een lus breekt hij die zelf: de echo komt precies time samples later, zonder extra sample, en de lus kan per blok rekenen |
 | `looper` |  | naam (buffer), in, rec, mode = 0, reverse = 0, half = 0, clear | looper op een buffer: looper naam (maak de buffer met buffer naam grootte) (DaisySP Looper) |
 | `granular` |  | naam (buffer), speed = 1, cents = 0, grain = 100 | granulaire speler van een buffer: granular naam (vul de buffer met write of looper) (DaisySP GranularPlayer) |
+| `delay.rd` |  | time | intern (delay in een lus): het leesdeel van delay, zelfde object; delay.wr schrijft later in de sample (of het blok). Zo breekt de delay zelf de lus, zonder extra sample |
 

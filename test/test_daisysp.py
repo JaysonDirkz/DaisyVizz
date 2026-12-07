@@ -13,7 +13,7 @@ from compiler import Graph, GraphError, Device, LOOKUP, TYPES        # noqa: E40
 from test_daisy import connect, get_dump                             # noqa: E402
 
 PASS = FAIL = 0
-DSP = [n for n in proto.SPEC["nodes"] if n.get("dsp")]
+DSP = [n for n in proto.SPEC["nodes"] if n.get("dsp") and not n.get("internal")]
 
 
 def ok(name, cond, info=""):
@@ -393,6 +393,195 @@ def test_save_adopt(h):
     ok("REBOOT: de DaisySP-instanties zijn gestart en klinken", finite(y) and max(abs(v) for v in y) > 0.01, str(max(abs(v) for v in y)))
 
 
+def _echo(g, time, fb_mul=0.5):
+    """adc 0 -> + -> delay(time) -> * fb_mul -> terug naar +; de delay naar dac 0. De lus loopt via in van de delay."""
+    a = g.add_node("adc", [0])
+    p = g.add_node("+")
+    dl = g.add_node("delay", [time])
+    m = g.add_node("*", [fb_mul])
+    g.connect(a, p, 0)
+    g.connect(dl, m, 0)
+    g.connect(m, p, 1)
+    g.connect(p, dl, 0)                                  # de laatst getrokken draad: vroeger werd deze vertraagd (D + 1)
+    g.connect(dl, g.add_node("dac", [0]), 0)
+    return dl
+
+
+def _instrs(prog):
+    pc, out = 0, []
+    while pc < len(prog):
+        sp = TYPES[prog[pc]]
+        il = 4 + (2 if sp["state"] else 0) + 2 * len(sp["inputs"]) + (1 if sp["imm"] else 0) + sp["immlen"]
+        out.append((pc, sp["name"], prog[pc + 3]))
+        pc += il
+    return out
+
+
+def test_delay_loop(h):
+    """Optie C: een delay in een lus breekt die lus zelf (precies D samples, geen extra sample) en rekent per blok, in stukken
+    van hooguit D samples."""
+    from compiler import TMP_GET, TMP_PUT, ZS
+    import dataclasses
+    for D in (10, 100, 48, 1):
+        g = Graph()
+        _echo(g, D)
+        dev, c = load(h, g)
+        ins = _instrs(c.program)
+        names = [n for _p, n, _o in ins]
+        ok(f"delay {D} in een lus: geen vertraagde draad", not c.delays, str(c.delays))
+        ok(f"delay {D} in een lus: delay.rd en delay.wr", "delay.rd" in names and "delay.wr" in names and "delay" not in names, str(names))
+        ok(f"delay {D} in een lus: per blok (geen eiland)", all(not (o & 0x80) for _p, n, o in ins), str(ins))
+        h.adc(0, [1.0]); y = h.run(1)[0]
+        h.adc(0, [0.0])
+        for _ in range(5): y += h.run(48)[0]
+        y = y[:100]                                      # (verder worden de echo's subnormaal)
+        want = [0.0] * len(y)
+        for k in range(1, len(y) // D + 1):
+            if k * D < len(want):
+                want[k * D] = 0.5 ** (k - 1)
+        ok(f"delay {D} in een lus: echo's om de {D} samples (precies D)", all(abs(v - w) <= 1e-6 * abs(w) for v, w in zip(y, want)),   # de harness geeft 9 cijfers door
+           str([(i, v, w) for i, (v, w) in enumerate(zip(y, want)) if abs(v - w) > 1e-6 * abs(w)][:6]))
+        ok(f"delay {D}: geen fout van de MCU", not h.errors(), str(h.errors()))
+    # adopt: dezelfde graph terug, hetzelfde programma
+    g = Graph()
+    _echo(g, 30)
+    dev, c = load(h, g)
+    h.run(64)
+    d = get_dump(h)
+    dev2, _ = connect(h)
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
+    names = sorted(TYPES[n["type"]]["name"] for n in g2.nodes.values())
+    ok("adopt delay-lus: delay komt terug (geen delay.rd/wr)", "delay" in names and not any(n.startswith("delay.") for n in names), str(names))
+    ok("adopt delay-lus: geen vaste vertraging op de draad naar de delay", not g2.fixed_delays, str(g2.fixed_delays))
+    c2 = dev2.compile(g2)
+    ok("adopt delay-lus + hercompileren: hetzelfde programma", c2.program == c.program, (c.program.hex(), c2.program.hex()))
+    # validatie: delay.wr op een adres zonder delay.rd
+    pcw = next(p for p, n, _o in _instrs(c.program) if n == "delay.wr")
+    il = 4 + 2 * 3
+    bad = bytearray(c.program); bad[pcw + il] ^= 0x01
+    h.events.clear()
+    h.send_all(dev.frames(dataclasses.replace(c, program=bytes(bad))))
+    ok("validatie: delay.wr zonder delay.rd op zijn adres wordt geweigerd", any(e[0] == "BAD_ADDR" for e in h.errors()), str(h.errors()))
+    # blok == per sample (alles een eiland), ook met een korte delay, time per sample en twee lussen in elkaar
+    no_blk = {TMP_GET["id"], TMP_PUT["id"], ZS["id"]}
+    for name, build in (("time 7, slide en clip in de lus", lambda g: _loop_a(g, 7)),
+                        ("time 60", lambda g: _loop_a(g, 60)),
+                        ("time per sample (adc)", _loop_time_sig),
+                        ("twee delays, lussen in elkaar", _loop_two)):
+        outs = []
+        for blocks in (True, False):
+            g = Graph(); build(g)
+            h.send(proto.msg_reset())
+            dev, _ = connect(h)
+            if not blocks:
+                dev.supported -= no_blk
+            c = dev.compile(g)
+            h.events.clear()
+            h.send_all(dev.frames(c))
+            sig = [f32(math.sin(0.37 * i) * (0.9 if i % 13 else -0.4)) for i in range(400)]
+            o, at = [], 0
+            for n in (150, 50, 1, 3, 47, 96):
+                h.adc(0, sig[at:at + n]); h.adc(1, [f32(0.5 + 0.3 * math.sin(0.05 * (at + i))) for i in range(n)])
+                r = h.run(n)
+                o += list(r[0]) + list(r[1])
+                at += n
+            outs.append((o, h.errors()))
+        ok(f"delay-lus blok == per sample: {name}", outs[0][0] == outs[1][0] and not outs[0][1] and not outs[1][1],
+           str((outs[0][1], outs[1][1], next((i for i, (x, y) in enumerate(zip(outs[0][0], outs[1][0])) if x != y), None))))
+
+
+def test_delay_random(h, n_graphs=40):
+    """Willekeurige patches met delays (tijd 1..60, soms per sample) in en buiten lussen, met z en toestand: blokuitvoering
+    (delay.rd/delay.wr per blok, stukken van hooguit de kortste delay) == alles per sample."""
+    import random
+    from compiler import TMP_GET, TMP_PUT, ZS, n_inputs_of
+    rng = random.Random(77)
+    ops = ["+", "-", "*", "min", "max", "slide", "z", "clip", "phasor", "delay", "delay", "delay"]
+    no_blk = {TMP_GET["id"], TMP_PUT["id"], ZS["id"]}
+    bad = 0
+    for gi in range(n_graphs):
+        g = Graph()
+        src = [g.add_node("adc", [k]) for k in range(2)]
+        boxes = []
+        for _ in range(rng.randint(4, 12)):
+            name = rng.choice(ops)
+            args = {"delay": [rng.choice([1, 2, 5, 13, 47, 48, 60]), rng.choice([0, 0.3])], "slide": [2, 3], "clip": [-1, 1]}.get(name, [])
+            boxes.append(g.add_node(name, args))
+        allb = src + boxes
+        for u in boxes:
+            for slot in range(n_inputs_of(g.nodes[u], TYPES[g.nodes[u]["type"]])):
+                if TYPES[g.nodes[u]["type"]]["name"] == "delay" and slot == 1 and rng.random() < 0.7:
+                    continue                             # time meestal vast (blokdeel); soms per sample
+                if rng.random() < 0.8:
+                    k = boxes.index(u)
+                    pool = src + boxes[:k] if rng.random() < 0.6 else allb
+                    g.connect(rng.choice(pool), u, slot)
+        for ch in range(2):
+            g.connect(rng.choice(boxes), g.add_node("dac", [ch]), 0)
+        outs = []
+        try:
+            for blocks in (True, False):
+                h.send(proto.msg_reset())
+                dev, _ = connect(h)
+                if not blocks:
+                    dev.supported -= no_blk
+                c = dev.compile(g)
+                h.events.clear()
+                h.send_all(dev.frames(c))
+                o, at = [], 0
+                for n in (150, 50, 1, 3, 47, 96):
+                    h.adc(0, [f32(0.8 * math.sin(0.21 * (at + i))) for i in range(n)])
+                    h.adc(1, [f32(0.5 + 0.4 * math.sin(0.013 * (at + i))) for i in range(n)])
+                    r = h.run(n)
+                    o += list(r[0]) + list(r[1])
+                    at += n
+                outs.append((o, h.errors()))
+        except GraphError:
+            continue
+        eq = all(x == y or (x != x and y != y) for x, y in zip(outs[0][0], outs[1][0]))
+        if not eq or outs[0][1] or outs[1][1]:
+            bad += 1
+            ok(f"delay willekeurig: blok == per sample, patch {gi}", False, str((outs[0][1], outs[1][1], [TYPES[n["type"]]["name"] for n in g.nodes.values()], g.links)))
+    ok(f"delay willekeurig: {n_graphs} patches blok == per sample", bad == 0)
+
+
+def _loop_a(g, t):
+    a = g.add_node("adc", [0])
+    p = g.add_node("+")
+    dl = g.add_node("delay", [t, 0.3])                  # met eigen feedback
+    sl = g.add_node("slide", [3, 5])
+    cl = g.add_node("clip", [-0.8, 0.8])
+    m = g.add_node("*", [0.6])
+    g.connect(a, p, 0); g.connect(dl, sl, 0); g.connect(sl, cl, 0); g.connect(cl, m, 0); g.connect(m, p, 1); g.connect(p, dl, 0)
+    g.connect(dl, g.add_node("dac", [0]), 0)
+    g.connect(cl, g.add_node("dac", [1]), 0)
+
+
+def _loop_time_sig(g):
+    a, t = g.add_node("adc", [0]), g.add_node("adc", [1])
+    ts = g.add_node("*", [20])                           # time 4..16 samples, per sample
+    p = g.add_node("+")
+    dl = g.add_node("delay", [5])
+    m = g.add_node("*", [0.7])
+    g.connect(t, ts, 0); g.connect(ts, dl, 1)
+    g.connect(a, p, 0); g.connect(dl, m, 0); g.connect(m, p, 1); g.connect(p, dl, 0)
+    g.connect(dl, g.add_node("dac", [0]), 0)
+    g.connect(p, g.add_node("dac", [1]), 0)
+
+
+def _loop_two(g):
+    a = g.add_node("adc", [0])
+    p1, p2 = g.add_node("+"), g.add_node("+")
+    d1, d2 = g.add_node("delay", [9]), g.add_node("delay", [50])
+    m1, m2 = g.add_node("*", [0.4]), g.add_node("*", [0.5])
+    z = g.add_node("z")
+    g.connect(a, p1, 0); g.connect(p1, d1, 0); g.connect(d1, m1, 0); g.connect(m1, p1, 1)   # binnenste lus via d1
+    g.connect(d1, p2, 0); g.connect(p2, d2, 0); g.connect(d2, m2, 0); g.connect(m2, z, 0); g.connect(z, p2, 1)   # via d2 en een z
+    g.connect(d2, d1, 2)                                 # d2 stuurt de feedback van d1: buitenste lus via feedback
+    g.connect(d1, g.add_node("dac", [0]), 0)
+    g.connect(d2, g.add_node("dac", [1]), 0)
+
+
 def test_recall(h):
     """Complete patch in de meta (subpatch met een osc, looper op een benoemde buffer): terughalen geeft hetzelfde programma en dezelfde slots."""
     from compiler import pack_patch, unpack_patch, PATCH_OFF
@@ -460,7 +649,7 @@ def main():
     else:
         test_without_daisysp()
         h = Harness7(dsp=True)
-        for t in (test_every_node, test_reference, test_state_and_slots, test_validation, test_buffers, test_save_adopt, test_recall):
+        for t in (test_every_node, test_reference, test_state_and_slots, test_validation, test_buffers, test_save_adopt, test_recall, test_delay_loop, test_delay_random):
             try:
                 t(h)
             except Exception as e:                       # noqa: BLE001
