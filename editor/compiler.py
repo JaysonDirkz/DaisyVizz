@@ -26,6 +26,9 @@ for _n in SPEC["nodes"]:
     for _name in [_n["name"]] + _n["aliases"]:
         LOOKUP[_name.lower()] = _n
 BIND = next(n for n in SPEC["nodes"] if n["name"] == "midi.bind")
+TMP_GET = next(n for n in SPEC["nodes"] if n["name"] == "tmp.get")     # blokuitvoering: buffer -> cel in een eiland
+TMP_PUT = next(n for n in SPEC["nodes"] if n["name"] == "tmp.put")     # cel -> buffer in een eiland
+ZS = next(n for n in SPEC["nodes"] if n["name"] == "z.blk")            # z buiten een lus (met toestand)
 LIM = SPEC["limits"]
 IO = SPEC["io"]
 
@@ -361,6 +364,82 @@ def _tarjan(nodes, edges):
     for v in sorted(nodes):
         if v not in index:
             visit(v)
+    return out
+
+
+MIDI_OUTS = {"midi.ccout", "midi.nrpnout", "midi.noteout"}   # hun berichten moeten in de volgorde van de samples blijven
+
+
+def plan_blocks(sample, edges, together, pos, zset=frozenset()):
+    """Verdeelt het sampledeel in blokken en eilanden. sample: uid's in de volgorde van de analyse; edges: (bron, doel) tussen
+    die boxen (alle draden, ook vertraagde en die uit een z); together: groepen die samen per sample moeten (vertraagde draden,
+    gebruikers van een buffer die per sample beschreven wordt, MIDI-uit); pos: uid -> plaats in de analyse; zset: de z-boxen.
+    Een lus (sterk samenhangend) wordt een eiland; groepen die elkaar via een pad buiten de groep raken worden samengevoegd tot
+    de samengetrokken graph geen lus meer heeft (een eiland moet in een keer kunnen draaien). Geeft [(eiland, [uid, ...])] in
+    uitvoervolgorde; binnen een eiland de volgorde van de analyse (dus dezelfde vertragingen als bij uitvoering per sample)."""
+    parent = {u: u for u in sample}
+
+    def find(u):
+        while parent[u] != u:
+            parent[u] = parent[parent[u]]
+            u = parent[u]
+        return u
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            lo, hi = sorted((ra, rb), key=pos.get)
+            parent[hi] = lo
+    marked = set()
+    eset = set(edges)
+    for comp in _tarjan(sample, [(a, b, 0) for a, b in eset]):
+        if len(comp) > 1 or (comp[0], comp[0]) in eset:
+            marked.update(comp)
+            for x in comp[1:]:
+                union(comp[0], x)
+    for grp in together:
+        grp = [u for u in grp if u in parent]
+        marked.update(grp)
+        for x in grp[1:]:
+            union(grp[0], x)
+    while True:
+        cedges = {(find(a), find(b)) for a, b in eset if find(a) != find(b)}
+        units = sorted({find(u) for u in sample}, key=pos.get)
+        merged = False
+        # een z in een eiland die door een ander eiland gelezen wordt: samen. Het andere eiland zou zijn cel met tmp.get
+        # overschrijven met de vertraagde waarde, en dan mist de z zijn laatste ingang voor het volgende blok.
+        for a, b in sorted(eset, key=lambda e: (pos[e[0]], pos[e[1]])):
+            if a in zset and a in marked and b in marked and find(a) != find(b):
+                union(a, b)
+                merged = True
+        if merged:
+            continue
+        for comp in _tarjan(units, [(a, b, 0) for a, b in cedges]):
+            if len(comp) > 1:
+                marked.update(u for u in sample if find(u) in comp)
+                for x in comp[1:]:
+                    union(comp[0], x)
+                merged = True
+        if not merged:
+            break
+    members = {}
+    for u in sorted(sample, key=pos.get):
+        members.setdefault(find(u), []).append(u)
+    indeg = {r: 0 for r in members}
+    succ = {r: [] for r in members}
+    for a, b in cedges:
+        succ[a].append(b)
+        indeg[b] += 1
+    heap = [(pos[members[r][0]], r) for r, k in indeg.items() if k == 0]
+    heapq.heapify(heap)
+    out = []
+    while heap:
+        _k, r = heapq.heappop(heap)
+        out.append((r in {find(u) for u in marked}, members[r]))
+        for d in succ[r]:
+            indeg[d] -= 1
+            if indeg[d] == 0:
+                heapq.heappush(heap, (pos[members[d][0]], d))
     return out
 
 
@@ -1005,20 +1084,10 @@ class Device:
                 return [("c", default_raw)] * n
             return [full[k] if k < len(full) else full[-1] for k in range(n)]
 
-        # programma als lijst instructies met symbolische constanten
-        plan, offsets, pos = [], {}, 0
-        for uid in sorted(s.binds, key=lambda u: s.binds[u][0]):   # eerst MIDI-learn (op celvolgorde: adopt geeft hetzelfde programma): de boxen hebben hun nieuwe stand al in dezelfde sample
-            cell, key = s.binds[uid]
-            ins_bytes = [BIND["id"], ("a", cell), OB] + [("c", r) for r in key[:5]] + [("a", key[5])]
-            offsets[pos] = uid
-            plan.append(ins_bytes)
-            pos += _enc_len(ins_bytes)
-        ctrl = control_rate(eg, an, nodes, spec_of)       # eerst het blokdeel, dan wat per sample moet (elk in de volgorde van de graph)
-        seq = [u for u in an.order if u in ctrl] + [u for u in an.order if u not in ctrl]
-        ctrl_len = None
-        for k, uid in enumerate(seq):
-            if k == len(ctrl):
-                ctrl_len = pos
+        # programma als lijst instructies met symbolische constanten: eerst MIDI-learn en het blokdeel (een keer per blok), dan het
+        # sampledeel in blokken (een box rekent een heel stuk achter elkaar, via tijdelijke buffers) en eilanden (lussen e.d., per sample)
+        def emit(uid, zs=False):
+            """De instructie(s) van een box (een per kanaal bij een multikanaals box); zs: een z die buiten een lus per blok draait."""
             n, spec = nodes[uid], spec_of[uid]
             raws, imm = resolved[uid]
             cells = cells_of(uid)
@@ -1026,15 +1095,23 @@ class Device:
                 base = LOOKUP[spec["mc"]["base"]]
                 param, args = spec["mc"]["param"], mc_channels(n, spec)
                 ins_all = inlist(uid, 0, len(cells), to_raw(spec["inputs"][0]["default"])) if spec["inputs"] else None
+                out = []
                 for k, cell in enumerate(cells):
                     ins = []
                     for i in range(len(base["inputs"])):
                         ins.append(("c", to_raw(args[k])) if param == i else _addr(ins_all[k]))
-                    ins_bytes = [base["id"], ("a", cell), OB] + ins + ([int(args[k])] if param == "imm" else (bufbytes(uid) if param == "buf" else []))
-                    offsets[pos] = uid
-                    plan.append(ins_bytes)
-                    pos += _enc_len(ins_bytes)
-                continue
+                    out.append([base["id"], ("a", cell), OB] + ins + ([int(args[k])] if param == "imm" else (bufbytes(uid) if param == "buf" else [])))
+                return out
+            if zs:
+                if uid not in s.blocks:                  # een z krijgt pas toestand als hij per blok draait
+                    st = self._highest(s.free)
+                    if st is None:
+                        raise GraphError("geheugen voor toestand is vol", uid)
+                    s.free.discard(st)
+                    writes[st] = 0
+                    fresh.add(st)
+                    s.blocks[uid] = (st, 1)
+                return [[ZS["id"], ("a", cells[0]), OB, ("a", s.blocks[uid][0]), _addr(inlist(uid, 0, 1, raws[0])[0]) if (uid, 0) in by_dst else ("c", raws[0])]]
             ins_bytes = [spec["id"], ("a", cells[0]), OB]
             if spec["state"]:
                 ins_bytes.append(("a", s.blocks[uid][0]))
@@ -1044,9 +1121,140 @@ class Device:
                 ins_bytes.append(imm)
             if spec["immlen"]:
                 ins_bytes += bufbytes(uid)
-            offsets[pos] = uid
-            plan.append(ins_bytes)
-            pos += _enc_len(ins_bytes)
+            return [ins_bytes]
+
+        ctrl = control_rate(eg, an, nodes, spec_of)
+        sample = [u for u in an.order if u not in ctrl]
+        apos = {u: k for k, u in enumerate(an.order)}
+        blocks_ok = self.supported is None or {TMP_GET["id"], TMP_PUT["id"], ZS["id"]} <= self.supported
+        segs = [(True, sample)]                          # zonder blokuitvoering (oude firmware): alles per sample, als vroeger
+        if blocks_ok and sample:
+            sset = set(sample)
+            edges = {(l[0], l[1]) for l in eg.links if l[0] in sset and l[1] in sset}
+            together = [{l[0], l[1]} for l in an.broken if l[0] in sset and l[1] in sset]
+
+            def unit_spec(u):
+                return LOOKUP[spec_of[u]["mc"]["base"]] if mc_role(spec_of[u]) == "chan" else spec_of[u]
+            users, written = {}, set()
+            for u in sample:
+                bs = unit_spec(u)
+                if bs["name"] in ("read", "write") or (is_dsp(bs) and bs["strs"]):
+                    strs = split_args(nodes[u]["args"])[0]
+                    if strs:
+                        users.setdefault(strs[0], []).append(u)
+                        if bs["name"] != "read":
+                            written.add(strs[0])
+            together += [set(v) for k, v in users.items() if k in written and len(v) > 1]
+            midi = {u for u in sample if unit_spec(u)["name"] in MIDI_OUTS}
+            if len(midi) > 1:
+                together.append(midi)
+            segs = plan_blocks(sample, edges, together, apos, {u for u in sample if spec_of[u]["kind"] == "delay"})
+
+        def layout(segs):
+            """Instructies met hun soort ('ctrl', 'blk', 'isl'), tmp.get/tmp.put en tijdelijke buffers; None als er meer
+            buffers tegelijk nodig zijn dan de MCU heeft."""
+            L = []
+            for uid in sorted(s.binds, key=lambda u: s.binds[u][0]):   # eerst MIDI-learn (op celvolgorde: adopt geeft hetzelfde programma)
+                cell, key = s.binds[uid]
+                L.append({"b": [BIND["id"], ("a", cell), OB] + [("c", r) for r in key[:5]] + [("a", key[5])], "uid": uid, "mode": "ctrl"})
+            for uid in an.order:
+                if uid in ctrl:
+                    L += [{"b": b, "uid": uid, "mode": "ctrl"} for b in emit(uid)]
+            for k, (isl, us) in enumerate(segs):
+                for uid in us:
+                    zs = not isl and spec_of[uid]["kind"] == "delay"
+                    L += [{"b": b, "uid": uid, "mode": "isl" if isl else "blk", "seg": k} for b in emit(uid, zs)]
+            ncs = len([x for x in L if x["mode"] == "ctrl"])
+
+            def outs(x):
+                return [x["b"][1][1] + k for k in range(max(1, len(TYPES[x["b"][0]]["outs"])))]
+
+            def inpos(x):
+                sp = TYPES[x["b"][0]]
+                first = 3 + (1 if sp["state"] else 0)
+                return range(first, first + len(sp["inputs"]))
+            prod = {}
+            for i, x in enumerate(L):
+                if x["mode"] != "ctrl":
+                    for c in outs(x):
+                        prod[c] = i
+            gets, puts = {}, {}                          # eiland -> [(sleutel, cel)];  instructie -> [cel]
+            for i, x in enumerate(L):
+                if x["mode"] == "ctrl":
+                    continue
+                for k in inpos(x):
+                    a = x["b"][k]
+                    if not (isinstance(a, tuple) and a[0] == "a" and a[1] in prod):
+                        continue
+                    p, c = prod[a[1]], a[1]
+                    P = L[p]
+                    if P["mode"] == "isl" and x["mode"] == "isl" and P["seg"] == x["seg"]:
+                        continue                         # in hetzelfde eiland: gewoon de cel
+                    if P["mode"] == "blk":
+                        P["ob"] = True
+                        key = ("ob", p)
+                    else:
+                        puts.setdefault(p, [])
+                        if c not in puts[p]:
+                            puts[p].append(c)
+                        key = ("put", p, c)
+                    if x["mode"] == "blk":
+                        x["b"][k] = ("t", key, c)
+                    else:
+                        gl = gets.setdefault(x["seg"], [])
+                        if (key, c) not in gl:
+                            gl.append((key, c))
+            F, done = L[:ncs], set()
+            for i, x in enumerate(L[ncs:], ncs):
+                if x["mode"] == "isl" and x["seg"] not in done:
+                    done.add(x["seg"])
+                    for key, c in gets.get(x["seg"], []):
+                        F.append({"b": [TMP_GET["id"], ("a", c), OB, ("t", key, c)], "uid": L[key[1]]["uid"], "mode": "isl"})
+                pl = [{"b": [TMP_PUT["id"], ("a", c), OB, ("a", c)], "uid": x["uid"], "mode": "isl", "make": ("put", i, c), "base": c, "n": 1}
+                      for c in puts.get(i, [])]
+                if x["b"][0] == LOOKUP["z"]["id"]:
+                    F += pl                              # z in een lus: de cel is nog de vorige sample (z draait na zijn lezers)
+                if x.get("ob"):
+                    x["make"], x["base"], x["n"] = ("ob", i), x["b"][1][1], len(outs(x))
+                F.append(x)
+                if x["b"][0] != LOOKUP["z"]["id"]:
+                    F += pl
+            # tijdelijke buffers: van de maker tot de laatste lezer; daarna weer vrij (pas voor een latere maker)
+            last = {}
+            for j, x in enumerate(F):
+                for a in x["b"]:
+                    if isinstance(a, tuple) and a[0] == "t":
+                        last[a[1]] = j
+            free, ids, base = [True] * NTMP, {}, {}
+            for j, x in enumerate(F):
+                if "make" in x and x["make"] in last:
+                    n = x["n"]
+                    at = next((k for k in range(NTMP - n + 1) if all(free[k:k + n])), None)
+                    if at is None:
+                        return None
+                    for k in range(at, at + n):
+                        free[k] = False
+                    ids[x["make"]], base[x["make"]] = at, x["base"]
+                    x["obid"] = at
+                for key, lj in last.items():
+                    if lj == j and key in ids:
+                        for k in range(ids[key], ids[key] + (len(outs(L[key[1]])) if key[0] == "ob" else 1)):
+                            free[k] = True
+            for x in F:                                  # ("t", sleutel, cel) -> ("t", adres van de buffer van die cel)
+                x["b"] = [("t", TMP_ADDR + ids[a[1]] + a[2] - base[a[1]]) if isinstance(a, tuple) and a[0] == "t" else a for a in x["b"]]
+            return F
+        F = layout(segs)
+        if F is None:                                    # te veel tijdelijke buffers tegelijk: alles per sample (werkt altijd)
+            segs = [(True, sample)]
+            F = layout(segs)
+        seq = [u for u in an.order if u in ctrl] + [u for _i, us in segs for u in us]
+        plan, offsets, pos, ctrl_len = [], {}, 0, None
+        for x in F:
+            if x["mode"] != "ctrl" and ctrl_len is None:
+                ctrl_len = pos
+            offsets[pos] = x["uid"]
+            plan.append(x)
+            pos += _enc_len(x["b"])
         if ctrl_len is None:
             ctrl_len = pos
         if pos > self.prog_bytes:
@@ -1054,8 +1262,8 @@ class Device:
 
         # constante-cellen voor losse ingangen (gedeeld per waarde)
         needed = []
-        for ins in plan:
-            for b in ins:
+        for x in plan:
+            for b in x["b"]:
                 if isinstance(b, tuple) and b[0] == "c" and b[1] not in needed:
                     needed.append(b[1])
         for raw in list(s.consts):
@@ -1102,10 +1310,10 @@ class Device:
 
         prog = bytearray()
         for ins in plan:                                 # celadressen (een box-cel of een gedeelde constante) als u16, de rest als byte
-            start = len(prog)
-            for k, x in enumerate(ins):
-                if k == 2:                               # ob: het blokdeel draait een keer, de rest (voorlopig) als een eiland per sample
-                    prog.append(OB_NONE if start < ctrl_len else OB_ISLAND | OB_NONE)
+            ob = ins.get("obid", OB_NONE)                # ob: bit 7 = eiland, bit 0..6 = tijdelijke uitgangsbuffer (0x7F = geen)
+            for k, x in enumerate(ins["b"]):
+                if k == 2:
+                    prog.append(ob | (OB_ISLAND if ins["mode"] == "isl" else 0))
                 elif isinstance(x, tuple):
                     prog += (s.consts[x[1]] if x[0] == "c" else x[1]).to_bytes(2, "little")
                 else:
@@ -1161,6 +1369,7 @@ class Device:
     def _adopt(self, plen, watch, prog, cells, meta, table, ctrl=0):
         prog = bytes(prog[:plen])
         instrs, pc = [], 0
+        tmp_cell = {}                                 # tijdelijke buffer -> de cel die hij per sample draagt (blokuitvoering)
         while pc < len(prog):
             spec = TYPES.get(prog[pc])
             if spec is None or spec["kind"] in ("const", "mc", "virtual"):
@@ -1172,8 +1381,21 @@ class Device:
             if pc + il > len(prog):
                 raise GraphError("programma op de MCU is afgebroken")
             u = lambda i: prog[i] | (prog[i + 1] << 8)  # noqa: E731
-            instrs.append({"spec": spec, "dst": u(pc + 1), "st": u(pc + 4) if spec["state"] else None,
-                           "ins": [u(pc + ib + 2 * k) for k in range(nin)], "imm": prog[pc + ia] if spec["imm"] else None,
+            ins = [u(pc + ib + 2 * k) for k in range(nin)]
+            if any(a >= TMP_ADDR and a - TMP_ADDR not in tmp_cell for a in ins):
+                raise GraphError("tijdelijke buffer zonder bron in het programma op de MCU")
+            ins = [tmp_cell[a - TMP_ADDR] if a >= TMP_ADDR else a for a in ins]
+            obuf = prog[pc + 3] & OB_NONE
+            if spec is TMP_GET or spec is TMP_PUT:    # alleen vervoer tussen blokken en eilanden, geen box
+                if spec is TMP_PUT:
+                    tmp_cell[obuf] = ins[0]
+                pc += il
+                continue
+            if obuf != OB_NONE:
+                for k in range(max(1, len(spec["outs"]))):
+                    tmp_cell[obuf + k] = u(pc + 1) + k
+            instrs.append({"spec": LOOKUP["z"] if spec is ZS else spec, "dst": u(pc + 1), "st": u(pc + 4) if spec["state"] else None,
+                           "nst": spec["state"], "ins": ins, "imm": prog[pc + ia] if spec["imm"] else None,
                            "raw": list(prog[pc + ia:pc + il]) if spec["immlen"] else None})
             pc += il
         bind_ins = [i for i in instrs if i["spec"] is BIND]          # MIDI-learn: horen bij een bedieningsbox, zijn geen eigen box
@@ -1347,7 +1569,7 @@ class Device:
                 s.dsp[ins["uid"]] = (sp["id"], int.from_bytes(bytes(ins["raw"][0:3]), "big"), bufdef.get(ins["raw"][3]) if sp["strs"] else None)
         for ins in instrs:
             if ins["st"] is not None:
-                n = ins["spec"]["state"]
+                n = ins["nst"]                        # z.blk: een z met een toestandscel
                 if ins["st"] + n > self.cells:
                     raise GraphError("toestandscellen buiten het geheugen")
                 s.blocks[ins["uid"]] = (ins["st"], n)
@@ -1499,6 +1721,8 @@ def _addr(x):
 
 
 OB, OB_NONE, OB_ISLAND = 0x7F, 0x7F, 0x80     # ob-byte na dst: bit 7 = per sample (eiland), bit 0..6 = tijdelijke uitgangsbuffer
+TMP_ADDR = 0xFF00                                # een ingang vanaf hier is tijdelijke buffer (adres - TMP_ADDR)
+NTMP = LIM["tmp_bufs"]
 
 
 def _enc_len(ins) -> int:

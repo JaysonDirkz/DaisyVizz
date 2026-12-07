@@ -91,7 +91,7 @@ def rand_val(r):
 def test_nodes():
     h = Harness7()
     for spec in proto.SPEC["nodes"]:
-        if spec.get("dsp") or spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "pc" in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "ticks") or spec["strs"]:
+        if spec.get("dsp") or spec.get("internal") or spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "pc" in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "ticks") or spec["strs"]:
             continue
         cname, nin = spec["cname"], len(spec["inputs"])
         for seed in range(3):
@@ -310,7 +310,15 @@ def test_buffer_adopt():
     for n in g2.nodes.values(): by.setdefault(TYPES[n["type"]]["name"], []).append(n["args"])
     ok("adopt: buffer b0 100, write b0 fold, read b0", by.get("buffer") == [["b0", 100.0]] and by.get("write") == [["b0", "fold"]] and len(by.get("read", [])) == 3, str(by))
     c2 = dev2.compile(g2, dry=True)
-    ok("adopt + hercompileren: even lang programma (mc.read komt als losse reads terug)", len(c2.program) == len(c.program), (c.program.hex(), c2.program.hex()))
+    def core_len(prog):                          # zonder tmp.get/tmp.put: die hangen af van wie welke cel leest
+        pc, n = 0, 0
+        while pc < len(prog):
+            sp = TYPES[prog[pc]]
+            il = 4 + (2 if sp["state"] else 0) + 2 * len(sp["inputs"]) + (1 if sp["imm"] else 0) + sp["immlen"]
+            n += 0 if sp["name"] in ("tmp.get", "tmp.put") else il
+            pc += il
+        return n
+    ok("adopt + hercompileren: even lang programma (mc.read komt als losse reads terug)", core_len(c2.program) == core_len(c.program), (c.program.hex(), c2.program.hex()))
     # fouten
     for bad, frag in ((lambda g: g.add_node("read", ["nope"]), "bestaat niet"), (lambda g: (g.add_node("buffer", ["x", 5]), g.add_node("buffer", ["x", 6])), "al gedeclareerd"),
                       (lambda g: g.add_node("buffer", ["big", 2000000]), "past niet")):
@@ -1194,22 +1202,43 @@ def test_block_core():
     ok("blok via tijdelijke buffers: dac = adc + 1 (100 samples)", all(close(o[0][i], pat[i % 3] + 1.0, 1e-6) for i in range(100)), str(o[0][:6]))
     h.close()
     # eiland: A = B + 1, B = A (B staat na A): per sample loopt het op; zonder eilandbit leest A steeds B van het blok ervoor
-    def counter(ob_a, ob_b):
-        a = bytes([op["+"]]) + u16(20) + bytes([ob_a]) + u16(21) + u16(ONE)
-        b = bytes([op["num"]]) + u16(21) + bytes([ob_b]) + u16(20)
+    def counter(island):
+        a = bytes([op["+"]]) + u16(20) + bytes([0xFF if island else 0x01]) + u16(21) + u16(ONE)
+        b = bytes([op["num"]]) + u16(21) + bytes([0xFF if island else 0x7F]) + u16(20)
+        put = bytes([op["tmp.put"]]) + u16(20) + bytes([0x81]) + u16(20) if island else b""   # eiland -> blok: via tmp.put
         d = bytes([op["dac"]]) + u16(22) + bytes([0x7F]) + u16(TMP + 1) + bytes([0])
-        return a + b + d
-    h = load(counter(0x81, 0x80))
+        return a + b + put + d
+    h = load(counter(True))
     o = h.run(100)
     ok("eiland: per sample, ook over de grens van een stuk (1..100)", not h.errors() and all(close(o[0][i], i + 1.0) for i in range(100)), str((h.errors(), o[0][60:68])))
     o = h.run(5)
     ok("eiland: het volgende blok gaat verder (101..105)", all(close(o[0][i], 101.0 + i) for i in range(5)), str(o[0]))
     h.close()
-    h = load(counter(0x01, 0x7F))
+    h = load(counter(False))
     o = h.run(10)
     ok("zonder eiland: A ziet B van het vorige blok (alles 1)", all(close(x, 1.0) for x in o[0]), str(o[0]))
     o = h.run(10)
     ok("zonder eiland: volgend blok alles 2", all(close(x, 2.0) for x in o[0]), str(o[0]))
+    h.close()
+    # blok -> eiland -> blok: tmp.get zet sample s in de cel, het eiland rekent, tmp.put schrijft terug
+    get = bytes([op["tmp.get"]]) + u16(10) + bytes([0xFF]) + u16(TMP + 0)
+    inc = bytes([op["+"]]) + u16(11) + bytes([0xFF]) + u16(10) + u16(ONE)
+    put = bytes([op["tmp.put"]]) + u16(11) + bytes([0x82]) + u16(11)
+    d = bytes([op["dac"]]) + u16(12) + bytes([0x7F]) + u16(TMP + 2) + bytes([0])
+    h = load(adc + get + inc + put + d)
+    h.cmd("ADC 0 0.5 -0.25 0.125")
+    o = h.run(100)
+    ok("tmp.get/tmp.put: blok -> eiland -> blok (adc + 1)", not h.errors() and all(close(o[0][i], pat[i % 3] + 1.0, 1e-6) for i in range(100)), str((h.errors(), o[0][:6])))
+    h.close()
+    # z.blk: een sample vertraging per blok, met toestand over de grens van een stuk en van een blok
+    zs = bytes([op["z.blk"]]) + u16(40) + bytes([0x01]) + u16(41) + u16(TMP + 0)
+    d = bytes([op["dac"]]) + u16(42) + bytes([0x7F]) + u16(TMP + 1) + bytes([0])
+    h = load(adc + zs + d)
+    h.cmd("ADC 0 0.5 -0.25 0.125 1")
+    o1 = h.run(100)[0]; o2 = h.run(7)[0]
+    pat4 = [0.5, -0.25, 0.125, 1.0]
+    want = [0.0] + [pat4[i % 4] for i in range(106)]
+    ok("z.blk: per blok een sample later (107 samples, twee blokken)", not h.errors() and all(close(x, y, 1e-6) for x, y in zip(o1 + o2, want)), str((h.errors(), o1[:6], o2[:3])))
     h.close()
     # midi.in: vier uitgangen in vier tijdelijke buffers (ob .. ob + 3); dac leest 'nieuw' (ob + 3)
     mi = bytes([op["midi.in"]]) + u16(30) + bytes([0x04])
@@ -1230,10 +1259,77 @@ def test_block_core():
     bad(bytes([op["midi.in"]]) + u16(30) + bytes([proto.SPEC["limits"]["tmp_bufs"] - 3]), 0, "midi.in: vier uitgangsbuffers passen niet meer: BAD_ADDR")
     bad(bytes([op["dac"]]) + u16(12) + bytes([0x7F]) + u16(0xF000) + bytes([0]), 0, "adres tussen cellen en buffers: BAD_ADDR")
     bad(bytes([op["dac"]]) + u16(12) + bytes([0xFF]) + u16(TMP + 0) + bytes([0]), 0, "eiland leest een tijdelijke buffer: BAD_ADDR")
+    bad(bytes([op["+"]]) + u16(11) + bytes([0x81]) + u16(ONE) + u16(ONE), 0, "eiland schrijft een tijdelijke buffer (alleen tmp.put mag dat): BAD_ADDR")
+    bad(bytes([op["tmp.put"]]) + u16(11) + bytes([0xFF]) + u16(11), 0, "tmp.put zonder buffer: BAD_ADDR")
+    bad(bytes([op["tmp.get"]]) + u16(11) + bytes([0xFF]) + u16(ONE), 0, "tmp.get leest een cel: BAD_ADDR")
+
+
+def test_block_diff(n_graphs=40):
+    """Blokuitvoering moet sample voor sample hetzelfde geven als alles per sample (de compiler zonder tmp-ops = een groot
+    eiland, zoals voor stap 2). Willekeurige patches met lussen, z, toestand en een buffer die beschreven en gelezen wordt;
+    geen noise (die hangt van de plek in het programma af)."""
+    from compiler import n_inputs_of
+    rng = random.Random(1234)
+    ops = ["+", "-", "*", "min", "max", "abs", "neg", "slide", "z", "z", "counter", "sah", "wrap", "clip", "phasor", "latch", "read", "write"]
+    no_blk = {n["id"] for n in proto.SPEC["nodes"] if n["name"] in ("tmp.get", "tmp.put", "z.blk")}
+    same = mixed = 0
+    for gi in range(n_graphs):
+        g = Graph()
+        src = [g.add_node("adc", [k]) for k in range(3)]
+        g.add_node("buffer", ["b", 37])
+        boxes = []
+        for _ in range(rng.randint(4, 14)):
+            name = rng.choice(ops)
+            args = ["b", rng.choice(["wrap", "fold", "clip"])] if name in ("read", "write") else []
+            if name in ("counter",):
+                args = [0, rng.randint(2, 9)]
+            if name == "slide":
+                args = [rng.randint(1, 5), rng.randint(1, 5)]
+            boxes.append(g.add_node(name, args))
+        allb = src + boxes
+        for u in boxes:
+            for slot in range(n_inputs_of(g.nodes[u], TYPES[g.nodes[u]["type"]])):
+                if rng.random() < 0.8:
+                    k = boxes.index(u)
+                    pool = src + boxes[:k] if rng.random() < 0.75 else allb      # soms terug: lussen
+                    g.connect(rng.choice(pool), u, slot)
+        for ch in range(3):
+            g.connect(rng.choice(boxes), g.add_node("dac", [ch]), 0)
+        outs, progs = [], []
+        adc_vals = [[rng.uniform(-1, 1) for _ in range(5 + ch)] for ch in range(3)]
+        try:
+            for blocks in (True, False):
+                h = Harness7()
+                dev, _ = connect(h)
+                if not blocks:
+                    dev.supported -= no_blk
+                c = dev.compile(g)
+                h.send_all(dev.frames(c))
+                for ch in range(3):
+                    h.adc(ch, adc_vals[ch])
+                o = []
+                for n in (150, 50, 1, 47):                # over de grens van een stuk (48) en van een blok
+                    r = h.run(n)
+                    o.append([list(r[ch]) for ch in range(3)])
+                errs = h.errors()
+                h.close()
+                outs.append((o, errs))
+                progs.append(c)
+        except GraphError:
+            continue
+        o1, o2 = outs[0][0], outs[1][0]
+        eq = all(x == y or (x != x and y != y) for a, b in zip(o1, o2) for ca, cb in zip(a, b) for x, y in zip(ca, cb))
+        c1 = progs[0]
+        nblk = sum(1 for off in c1.offsets if off >= c1.ctrl_len and not (c1.program[off + 3] & 0x80))
+        mixed += nblk > 0
+        same += eq
+        if not eq or outs[0][1] or outs[1][1]:
+            ok(f"blok == per sample, patch {gi}", False, str((outs[0][1], outs[1][1], [n["type"] for n in g.nodes.values()], g.links, c1.program.hex())))
+    ok(f"blok == per sample: {same} willekeurige patches gelijk ({mixed} met blokken)", same > 0 and mixed > n_graphs // 3, str((same, mixed)))
 
 
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core):
+    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core, test_block_diff):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

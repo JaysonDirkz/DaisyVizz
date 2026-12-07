@@ -398,6 +398,8 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, size_t ctl, uint16_t* at,
     const uint8_t ob = p[pc + 3], obuf = ob & NG_OB_NONE;    // [op][dst][ob]: bit 7 eiland, bit 0..6 uitgangsbuffer
     if (obuf != NG_OB_NONE && obuf + NG_NOUT[op] > NG_TMP_BUFS) { *code = NG_ERR_BAD_ADDR; return false; }
     if (pc < ctl && ob != NG_OB_NONE) { *code = NG_ERR_BAD_ADDR; return false; }
+    // in een eiland schrijft alleen tmp.put een tijdelijke buffer (dan hoeft de rest het niet te controleren); tmp.put moet er een hebben
+    if ((op == NG_TMP_PUT) != (obuf != NG_OB_NONE) && (op == NG_TMP_PUT || (ob & NG_OB_ISLAND))) { *code = NG_ERR_BAD_ADDR; return false; }
     uint8_t nst = NG_NSTATE[op], ib = 4;
     if (nst) {
       if ((unsigned)rd16(p + pc + 4) + nst > NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
@@ -406,9 +408,12 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, size_t ctl, uint16_t* at,
     uint8_t nin = NG_NIN[op];
     for (uint8_t k = 0; k < nin; k++) {
       const uint16_t ad = rd16(p + pc + ib + 2 * k);       // een cel, of NG_TMP_ADDR + id: een tijdelijke buffer (niet in het blokdeel)
-      if (ad < NG_MAX_CELLS) continue;
-      // niet in het blokdeel en niet in een eiland: daar leest een box alleen cellen (snel, per sample)
-      if (ad < NG_TMP_ADDR || ad - NG_TMP_ADDR >= NG_TMP_BUFS || pc < ctl || (ob & NG_OB_ISLAND)) { *code = NG_ERR_BAD_ADDR; return false; }
+      if (ad < NG_MAX_CELLS) {
+        if (op == NG_TMP_GET) { *code = NG_ERR_BAD_ADDR; return false; }   // tmp.get leest altijd een buffer
+        continue;
+      }
+      // niet in het blokdeel, en in een eiland alleen tmp.get: daar leest een box alleen cellen (snel, per sample)
+      if (ad < NG_TMP_ADDR || ad - NG_TMP_ADDR >= NG_TMP_BUFS || pc < ctl || ((ob & NG_OB_ISLAND) && op != NG_TMP_GET)) { *code = NG_ERR_BAD_ADDR; return false; }
     }
     const uint8_t* q = p + pc + immAt(op);
     uint8_t lim = NG_IMMLIM[op];
@@ -984,7 +989,10 @@ inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float*
         v = y;
         break;
       }
-      case NG_Z: v = IN(0); break;
+      case NG_Z: v = IN(0); break;                       // in een lus: draait na zijn lezers, dus die zien de vorige sample
+      case NG_ZS: v = ST(0); ST(0) = IN(0); break;       // z buiten een lus: met toestand, draait na zijn bron
+      case NG_TMP_GET: v = INP(0)[s]; break;             // eiland: sample s van een blokbuffer in de cel van de box die hem vulde
+      case NG_TMP_PUT: v = IN(0); w[2].p[s] = v; break;  // eiland: de cel (dst = dezelfde cel) per sample naar de buffer
       case NG_NUM: v = IN(0); break;
       case NG_SLIDER: v = *dst; break;
       case NG_KNOB: case NG_TOGGLE: case NG_NUMBOX: v = *dst; break;   // de pc schrijft de stand in de eigen cel
@@ -1197,7 +1205,7 @@ inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float*
         break;
     }
     *dst = v;
-    if (head & kHasOb) {                                 // tijdelijke uitgangsbuffer(s): uitgang k in ob + k * NG_BLOCK_MAX
+    if (B && (head & kHasOb)) {                          // tijdelijke uitgangsbuffer(s) (in een eiland doet tmp.put dat zelf): uitgang k in ob + k * NG_BLOCK_MAX
       float* const ob = w[2].p;
       ob[s] = v;
       for (uint8_t k = 1; k < NG_NOUT[op]; k++) ob[k * NG_BLOCK_MAX + s] = dst[k];

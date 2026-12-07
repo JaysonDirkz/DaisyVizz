@@ -121,7 +121,7 @@ Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld g
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 
-## Protocol (versie 18)
+## Protocol (versie 19)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`; celadressen, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n, blokdeel)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`, `PROFILE(aan)`, `OVERLOAD(modus)`.
@@ -134,6 +134,15 @@ program change (6, nummer = programma); de CC's van een NRPN tellen dan niet los
 De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 is. Een instructie mag meer dan een uitgangscel hebben (`midi.in`: `dst` t/m `dst+3`, tabel `NG_NOUT`).
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
+
+Versie 19: **blokken en eilanden.** Drie nieuwe interne nodetypes (nummers 86 t/m 88; de DaisySP-nodes beginnen nu bij 89):
+`tmp.get` (in een eiland: sample s van een tijdelijke buffer in een cel, `[op][dst][ob][buffer]`), `tmp.put` (in een eiland: een cel per
+sample naar buffer `ob`, `dst` = dezelfde cel) en `z.blk` (een z buiten een lus, met een toestandscel, zodat hij per blok na zijn bron
+kan draaien). In een eiland heeft alleen `tmp.put` een uitgangsbuffer en leest alleen `tmp.get` een buffer; anders `ERROR(BAD_ADDR)`.
+De editor deelt het sampledeel nu echt in: lussen (ook via een z), draden met een sample vertraging, gebruikers van een buffer die per
+sample beschreven wordt en alle MIDI-uit-boxen worden eilanden; de rest rekent per blok. Meer dan 32 tijdelijke buffers tegelijk, of
+een firmware zonder deze nodetypes: alles per sample, zoals in versie 18. De uitkomst is sample voor sample gelijk (`test_block_diff`),
+behalve `noise`, die van de plek in het programma afhangt.
 
 Versie 18: **blokuitvoering.** Elke instructie heeft na `dst` een byte `ob`: `[op][dst u16][ob][toestand u16?][ingangen u16...][imm?][ruwe bytes]`.
 Bit 7 = eiland (deze instructies draaien samen sample voor sample); bits 0..6 = tijdelijke uitgangsbuffer (0..31), 0x7F = geen. Een

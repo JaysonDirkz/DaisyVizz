@@ -93,11 +93,24 @@ def cell_at(b, k):
     return b[o] | (b[o + 1] << 8)
 
 
-check("== leest uitgang 1 (status)", cell_at(ins_of(eq), 1) == cl[0], ins_of(eq).hex())
-check("* leest uitgang 3 (d2)", cell_at(ins_of(ml), 2) == cl[2], ins_of(ml).hex())
-check("sah leest uitgang 4 (nieuw) als ctrl", cell_at(ins_of(sh), 2) == cl[3], ins_of(sh).hex())
+def src_at(b, k):
+    """Wat ingang k leest: een cel, of ("tmp", id) bij blokuitvoering (adres 0xFF00 + id)."""
+    a = cell_at(b, k)
+    return a if a < 0xFF00 else ("tmp", a - 0xFF00)
+
+
+mi_ob = prog[k + 3] & 0x7F                       # midi.in per blok: uitgang j in tijdelijke buffer ob + j
+
+
+def mi_out(j):
+    return ("tmp", mi_ob + j) if mi_ob != 0x7F else cl[j]
+
+
+check("== leest uitgang 1 (status)", src_at(ins_of(eq), 1) == mi_out(0), ins_of(eq).hex())
+check("* leest uitgang 3 (d2)", src_at(ins_of(ml), 2) == mi_out(2), ins_of(ml).hex())
+check("sah leest uitgang 4 (nieuw)", src_at(ins_of(sh), 2) == mi_out(3), ins_of(sh).hex())
 dac_ins = [prog[o:o + 6] for o, u in c.offsets.items() if u == dc]
-check("mc.combine van uitgang 2 en 3 -> mc.dac leest d1 en d2", [cell_at(x, 1) for x in dac_ins] == [cl[1], cl[2]], [x.hex() for x in dac_ins])
+check("mc.combine van uitgang 2 en 3 -> mc.dac leest d1 en d2", [src_at(x, 1) for x in dac_ins] == [mi_out(1), mi_out(2)], [x.hex() for x in dac_ins])
 
 # adopt zonder patch (plat): de uitgangsnummers komen terug uit de cellen
 cells, meta = mcu_image(g, c, dev, with_patch=False)

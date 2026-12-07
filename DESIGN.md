@@ -89,7 +89,18 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   `+` 20,5 -> 24,7; `phasor` 58 -> 61,5; `ladder` 690 -> 692; patch.json 27,4 -> 28,0. Wat in een eiland overblijft zijn echte
   instructies: de store van `curW_` en de ob-test (bit 30). Geprobeerd en niet gehouden: de uitvoerlussen in het ITCM (geen
   verschil, `ladder` 700 door de veneers) en een template zonder profiler-store (`+` 32,2, slechtere code). De teller vervangen door
-  de pointer scheelde 1 cyclus. Stap 2: de compiler maakt echte blokken en eilanden (alleen lussen per sample).
+  de pointer scheelde 1 cyclus.
+  Stap 2 (protocol 19): de compiler (`plan_blocks`) maakt van elke lus (sterk samenhangend, ook via een z) een eiland, net als van
+  draden met een vaste vertraging, gebruikers van een buffer die per sample beschreven wordt en de MIDI-uit-boxen (volgorde van de
+  berichten); groepen die elkaar via een pad raken worden samengevoegd tot de samengetrokken graph geen lus meer heeft. Binnen een eiland
+  blijft de volgorde van de analyse, dus dezelfde vertragingen. Een z buiten een lus wordt `z.blk` (toestand, na zijn bron); in een lus
+  blijft hij een kopie die na zijn lezers draait. Tussen blok en eiland: `tmp.get` aan het begin van het eiland (in de cel van de bron) en
+  `tmp.put` direct na het lid (bij een z ervoor: dan is de cel nog de vorige sample). Een z die door een ander eiland gelezen wordt, voegt
+  de eilanden samen (`tmp.get` zou anders zijn cel overschrijven). Tijdelijke buffers leven van maker tot laatste lezer; meer dan 32
+  tegelijk: alles per sample. `test_block_diff` vergelijkt 40 willekeurige patches (lussen, z, toestand, buffer) sample voor sample met
+  alles-per-sample: gelijk. Gemeten: `+` 24,7 -> 21,6; `phasor` 61,5 -> 42,9; `ladder` 692 -> 716; patch.json 28,0 -> 24,7. De
+  bloklus is nog algemeen (per sample per ingang een masker, de cel elke sample, de ob-test): 15 instructies voor `+`. Stap 3: snelle
+  kernels.
 
 ## 5. Bytecode en protocol
 
