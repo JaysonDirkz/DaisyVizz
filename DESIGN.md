@@ -82,11 +82,14 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   uitgang gaat naar de cel en, als de kop bit 30 heeft, naar de buffer `ob`. Een reeks instructies met eilandbit (bit 31) draait samen
   sample voor sample (`runIsland`, `step<false>`), zodat een draad terug in een lus de vorige sample leest, net als vroeger; een
   eiland leest alleen cellen. Ruwe MIDI (`midi.in`) wordt per stuk vooraf per sample uitgepakt (`rawSt_`...), zodat beide manieren
-  hetzelfde zien. De kop is `op | pc << 8 | stap << 20 (10 bits) | ob << 30 | eiland << 31`.
+  hetzelfde zien. De kop is `op | nummer << 8 (12 bits) | stap << 20 (10 bits) | ob << 30 | eiland << 31`; het nummer is voor
+  de profiler, die alleen een pointer naar de draaiende kop krijgt (`curW_`), geen teller per instructie. `noise` krijgt zijn
+  pc-afhankelijke optelling in het extra-woord.
   Stap 1: de compiler zet nog alles in een eiland (zelfde gedrag als ervoor). Gemeten (bench, cycli per instructie per sample):
-  `+` 20,5 -> 25,7; `phasor` 58 -> 61,5; `ladder` 690 -> 693; patch.json 27,4 -> 28,8. Het verschil zit niet in de instructies
-  maar in waar de code staat: dezelfde code met een template erbij (geen `cur_`-store zonder profiler) werd juist trager (`+` 32,2).
-  Volgende proef: de uitvoerlussen in ITCM. Stap 2: de compiler maakt echte blokken en eilanden (alleen lussen per sample).
+  `+` 20,5 -> 24,7; `phasor` 58 -> 61,5; `ladder` 690 -> 692; patch.json 27,4 -> 28,0. Wat in een eiland overblijft zijn echte
+  instructies: de store van `curW_` en de ob-test (bit 30). Geprobeerd en niet gehouden: de uitvoerlussen in het ITCM (geen
+  verschil, `ladder` 700 door de veneers) en een template zonder profiler-store (`+` 32,2, slechtere code). De teller vervangen door
+  de pointer scheelde 1 cyclus. Stap 2: de compiler maakt echte blokken en eilanden (alleen lussen per sample).
 
 ## 5. Bytecode en protocol
 

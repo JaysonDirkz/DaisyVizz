@@ -129,9 +129,9 @@ class NodeGraph {
   // graph
   union DWord { uintptr_t u; float* p; const uint8_t* b; void* v; };   // een woord van het voorbereide programma
   void decode(uint8_t slot);                                 // bytecode van `slot` -> dec_[slot] (hoofdlus, voor de wissel)
-  // w..end over n samples; idx = nummer van de eerste instructie (profiler: cur_)
-  void runProg(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t n, uint16_t idx);
-  void runIsland(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t s, uint16_t idx);
+  // w..end over n samples (profiler: curW_ wijst naar de kop die draait)
+  void runProg(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t n);
+  void runIsland(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t s);
   // een instructie, sample s; B: in een blok (een ingang kan een tijdelijke buffer zijn), anders in een eiland (alleen cellen)
   template <bool B> inline void step(uint8_t op, const DWord* w, uint32_t s, const float* const* in, float* const* out);
   // midi
@@ -174,8 +174,10 @@ class NodeGraph {
   static constexpr int kMaxInstr = NG_MAX_PROG / 3 + 1;   // de kortste instructie is 3 bytes
   enum : uint8_t { kProfOff, kProfRun, kProfFreeze, kProfFrozen };
   uint32_t profAcc_[kMaxInstr];
-  enum : uint16_t { kCurRest = 0xFFFE, kCurIdle = 0xFFFF };   // cur_: in process() maar tussen de instructies / buiten process()
-  volatile uint16_t cur_;                  // de instructie die nu draait (alleen bijgehouden zolang de profiler aan staat)
+  // De kop van de instructie die nu draait (bits 8..19 = haar nummer); nullptr = buiten process(), &restW_ = in process() maar
+  // tussen de instructies (nummer 0xFFF). Een pointer opslaan is goedkoper dan een teller bijhouden: dat telt per instructie.
+  const DWord* volatile curW_;
+  DWord restW_;
   volatile uint32_t profTotal_, profRest_; // alle steekproeven in het venster / die in process() buiten de instructies
   volatile uint8_t profState_;
   bool profDirty_;                         // het programma wisselde in dit venster: niet sturen
