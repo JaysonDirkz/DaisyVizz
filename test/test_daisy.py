@@ -1308,7 +1308,7 @@ def test_block_diff(n_graphs=40):
                 for ch in range(3):
                     h.adc(ch, adc_vals[ch])
                 o = []
-                for n in (150, 50, 1, 47):                # over de grens van een stuk (48) en van een blok
+                for n in (150, 50, 1, 3, 47):             # over de grens van een stuk (48) en van een blok
                     r = h.run(n)
                     o.append([list(r[ch]) for ch in range(3)])
                 errs = h.errors()

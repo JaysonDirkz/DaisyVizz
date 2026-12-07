@@ -110,6 +110,12 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   vaste kosten van `process()`); `phasor` 42,9 -> 34,5 (de Kahan-keten is per sample afhankelijk); `ladder` 716 -> 665 (voor stap 1:
   690); patch.json 24,7 -> 21,6, cpu 20,3 % (voor stap 1 ~26 %; 67 van zijn 94 instructies zitten in het blokdeel, het meeste
   rekenwerk is nu DaisySP). SRAM 93 %.
+  Stap 4: kleine blokken gemeten (bench, `process()` in stukken van bs; `_isl` = dezelfde patch als een groot eiland). bs4: blok en
+  eiland ongeveer gelijk (`+` 25 tegen 23, patch.json 53 tegen 53). bs1: blok veel trager (`+` 80 tegen 34, `ladder` 894 tegen 736,
+  patch.json 150 tegen 131). Geprobeerd en weer weggehaald: een stuk van 1 sample als eiland laten draaien. Met een eigen kopie
+  van de eilandlus (`step<true>`) kost dat 17 kB SRAM (96,8 %); met de bestaande eilandlus (`step<false>` haalt dan het merkbit van de
+  ingang weg) maar 0,35 kB, maar dan worden eilanden op bs48 trager (`+`-eiland 19,7 -> 26,2, phasor 58,5 -> 64,5). bs1 werd zo
+  10..50 % sneller. De firmware draait op bs48, dus gekozen voor snelle eilanden; bij 2 samples won het eiland al niet meer.
 
 ## 5. Bytecode en protocol
 
