@@ -282,7 +282,7 @@ def test_validation(h):
     w = dev.dsp_words(osc["id"])
 
     def ins(spec, dst, at):
-        return bytes([spec["id"]]) + dst.to_bytes(2, "little") + bytes([200, 0] * len(spec["inputs"])) + at.to_bytes(3, "big")
+        return bytes([spec["id"]]) + dst.to_bytes(2, "little") + bytes([0x7F]) + bytes([200, 0] * len(spec["inputs"])) + at.to_bytes(3, "big")
 
     def commit(p, reset=True):
         if reset:

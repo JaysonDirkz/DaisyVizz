@@ -68,14 +68,25 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
 - **Overbelasting:** wat er gebeurt als een blok te laat is, hoort bij de firmware (die meet de tijd en kent de buffers); de kern bewaart
   alleen de keuze (`OVERLOAD`, `overloadMode()`, byte 11 van het opslagbeeld), zodat de editor haar on the fly kan wisselen en ze een
   herstart overleeft. Zie `projects/seed_mch_node/main.cpp` (`AudioCallback`) voor de vier modi.
-- **Voorbereid programma (`decode()`):** per instructie `[extra?][toestand?][kop][dst][ingangen...]`, `w` wijst naar de kop. Ingangen staan
-  op `w[2+k]`, toestand op `w[-1]`, extra (imm-bytes of DaisySP-object) op `w[-2]` (met extra is er altijd een toestandsplek). Zo vindt
+- **Voorbereid programma (`decode()`):** per instructie `[extra?][toestand?][kop][dst][ob][ingangen...]`, `w` wijst naar de kop. Ingangen staan
+  op `w[3+k]` (sinds protocol 18; ervoor `w[2+k]`), toestand op `w[-1]`, extra (imm-bytes of DaisySP-object) op `w[-2]` (met extra is er altijd een toestandsplek). Zo vindt
   elk type alles op een vaste afstand, zonder `NG_NIN`/`NG_NSTATE` op te zoeken; de kop bevat de stap naar de volgende kop. Elke byte
   bytecode wordt hooguit een woord, dus `dec_` past altijd. Gemeten op de Daisy (480 MHz, `projects/seed_mch_node/bench`), in cycli per
   instructie per sample, voor en na deze indeling: `+` 27,5 -> 20,5; `phasor` 68 -> 58; DaisySP `ladder` 729 -> 690; patch.json 31 -> 27.
   Een grote `switch` tegenover computed goto scheelde in een prototype niets (13,2 tegen 12,9): wat per sample overblijft is de
   pointer per ingang (ook voor een constante) en de sprong. Blokuitvoering (een box rekent een heel blok) kwam in hetzelfde prototype op
   4,5 cycli voor `+` en 28 voor `phasor`; een `ladder` kost in DaisySP zelf al ~580.
+- **Blokuitvoering (ontwerp A, protocol 18).** `process()` rekent in stukken van `NG_BLOCK_MAX` (48) samples. Een instructie zonder
+  eilandbit rekent het hele stuk achter elkaar (`runProg`: per type een keer kiezen, dan een lus over de samples, `step<true>`); haar
+  ingangen zijn cellen of tijdelijke buffers (`tmp_`, 32 x 48 floats; bit 0 van de ingangspointer = buffer, sample s lezen), haar
+  uitgang gaat naar de cel en, als de kop bit 30 heeft, naar de buffer `ob`. Een reeks instructies met eilandbit (bit 31) draait samen
+  sample voor sample (`runIsland`, `step<false>`), zodat een draad terug in een lus de vorige sample leest, net als vroeger; een
+  eiland leest alleen cellen. Ruwe MIDI (`midi.in`) wordt per stuk vooraf per sample uitgepakt (`rawSt_`...), zodat beide manieren
+  hetzelfde zien. De kop is `op | pc << 8 | stap << 20 (10 bits) | ob << 30 | eiland << 31`.
+  Stap 1: de compiler zet nog alles in een eiland (zelfde gedrag als ervoor). Gemeten (bench, cycli per instructie per sample):
+  `+` 20,5 -> 25,7; `phasor` 58 -> 61,5; `ladder` 690 -> 693; patch.json 27,4 -> 28,8. Het verschil zit niet in de instructies
+  maar in waar de code staat: dezelfde code met een template erbij (geen `cur_`-store zonder profiler) werd juist trager (`+` 32,2).
+  Volgende proef: de uitvoerlussen in ITCM. Stap 2: de compiler maakt echte blokken en eilanden (alleen lussen per sample).
 
 ## 5. Bytecode en protocol
 

@@ -84,12 +84,13 @@ check("dst + 4 past in de boxcellen", cl[-1] < dev.out_cells)
 
 def ins_of(uid):
     off = next(o for o, u in c.offsets.items() if u == uid)
-    return prog[off:off + 12]
+    return prog[off:off + 13]
 
 
 def cell_at(b, k):
-    """k-de celadres (u16) van een instructie: 0 = dst, 1.. = toestand/ingangen."""
-    return b[1 + 2 * k] | (b[2 + 2 * k] << 8)
+    """k-de celadres (u16) van een instructie: 0 = dst, 1.. = toestand/ingangen (na de ob-byte)."""
+    o = 1 if k == 0 else 2 + 2 * k
+    return b[o] | (b[o + 1] << 8)
 
 
 check("== leest uitgang 1 (status)", cell_at(ins_of(eq), 1) == cl[0], ins_of(eq).hex())

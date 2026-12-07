@@ -235,7 +235,7 @@ frame(3)
 check("na PONG gaat het programma erheen", len(ed.link.batches) >= 1)
 first = decode(ed.link.batches[0])
 check("eerste bericht van een sessie is RESET", first[0][0] == proto.CMD["RESET"], first[:1])
-want = bytes([[n["id"] for n in proto.SPEC["nodes"] if n["cname"] == "MUL"][0]]) + proto.struct.pack("<HHH", 1, PONG["cells"] - 1, 0)   # MUL, uitgang 1, ingang 0 = constante 0 (hoogste vrije cel), ingang 1 = cel van de const-box
+want = bytes([[n["id"] for n in proto.SPEC["nodes"] if n["cname"] == "MUL"][0]]) + proto.struct.pack("<HBHH", 1, 0x7F, PONG["cells"] - 1, 0)   # MUL, uitgang 1, ob (blokdeel: geen), ingang 0 = constante 0 (hoogste vrije cel), ingang 1 = cel van de const-box
 check("programma met de juiste bytes gestuurd", program_of(ed.link.batches[0]) == want, program_of(ed.link.batches[0]))
 mw = [proto.struct.unpack_from("<HB", pl) + proto.struct.unpack_from("<f", pl, 3) for c, pl in first if c == proto.CMD["MEM_WRITE"]]
 check("const-waarde 0.8 staat in de MEM_WRITE's", any(x[0] == 0 and x[2] == to_raw(0.8) for x in mw), mw)

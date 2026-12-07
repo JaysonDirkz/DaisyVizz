@@ -132,7 +132,7 @@ Hoe het werkt:
 
 ## Limieten (shared/nodes.json, sectie `daisy`)
 2048 cellen waarvan 1024 boxcellen (celadressen zijn `u16`), programma 4096 bytes (twee keer: de programmawissel), meta 16384 bytes (posities en mc-tabel tot byte 4096,
-daarna de complete patch van de editor), 16-bit offsets in het protocol. De kern zelf (`sizeof(ng::NodeGraph)`) is ca. 62 kB (waarvan 32 kB het voorbereide programma, twee keer), plus 48 kB voor het snelle deel van de pool.
+daarna de complete patch van de editor), 16-bit offsets in het protocol. De kern zelf (`sizeof(ng::NodeGraph)`) is ca. 80 kB (waarvan 32 kB het voorbereide programma, twee keer, en 6 kB tijdelijke buffers voor de blokuitvoering), plus 48 kB voor het snelle deel van de pool.
 Opslagbeeld `ng::kBlobMax` (ca. 28,7 kB; de kern bouwt het in de SDRAM op): maak de kopie die je aan `PersistentStorage::Init` geeft `static`, niet op de stack
 (libDaisy's `PersistentStorage` houdt er twee in het RAM). Een beeld van een oudere versie (kleinere meta) wordt bij het opstarten geweigerd: de Daisy start dan een keer leeg.
 Alle waarden zijn float32; delen door 0 geeft 0, `%` is `fmodf`, bit-nodes werken op het gehele deel (naar beneden afgerond).

@@ -373,7 +373,7 @@ def test_midi_in():
     ok("ACTIVITY: laatste bericht voor de editor", a.get("last") == (178, 7, 99), str(a))
     mid = next(n["id"] for n in proto.SPEC["nodes"] if n["name"] == "midi.in")
     h.events.clear()
-    h.send(proto.msg_prog_write(0, bytes([mid]) + (dev.out_cells - 2).to_bytes(2, "little"))); h.send(proto.msg_prog_commit(3, 0))
+    h.send(proto.msg_prog_write(0, bytes([mid]) + (dev.out_cells - 2).to_bytes(2, "little") + bytes([0x7F]))); h.send(proto.msg_prog_commit(4, 0))
     ok("midi.in met dst + 4 buiten de boxcellen: BAD_ADDR", ("BAD_ADDR", 0) in h.errors(), str(h.errors()))
     h.close()
 
@@ -726,8 +726,8 @@ def test_patching():
     ok("oude programma draait door", o[1][0] != 0 and close(o[1][1], 2 * o[0][1], 1e-5), str(o[0][:2]))
     h.events.clear()
     # adc 10 bestaat niet
-    h.send(proto.msg_prog_write(0, bytes([proto.SPEC["nodes"][[n["name"] for n in proto.SPEC["nodes"]].index("adc")]["id"], 0, 0, 10])))
-    h.send(proto.msg_prog_commit(4, 0))
+    h.send(proto.msg_prog_write(0, bytes([proto.SPEC["nodes"][[n["name"] for n in proto.SPEC["nodes"]].index("adc")]["id"], 0, 0, 0x7F, 10])))
+    h.send(proto.msg_prog_commit(5, 0))
     ok("adc 10: BAD_IMM", ("BAD_IMM", 0) in h.errors(), str(h.errors()))
     h.events.clear()
     h.send(proto.msg_prog_commit(proto.SPEC["limits"]["prog_bytes"] + 1, 0))
@@ -1166,8 +1166,74 @@ def test_overload():
     h.close()
 
 
+def test_block_core():
+    """Blokuitvoering in de kern, met bytecode met de hand: tijdelijke buffers (ingang 0xFF00 + id, uitgang in de ob-byte),
+    eilanden (ob bit 7: samen per sample) en de controles. De compiler gebruikt dit pas in stap 2."""
+    op = {n["name"]: n["id"] for n in proto.SPEC["nodes"]}
+    u16 = lambda x: x.to_bytes(2, "little")                                    # noqa: E731
+    TMP, ONE = 0xFF00, 500                                                     # cel 500 = 1.0
+
+    def load(prog, ctl=0):
+        h = Harness7()
+        connect(h)
+        h.send(proto.msg_mem_write(ONE, [1.0]))
+        h.events.clear()
+        h.send(proto.msg_prog_write(0, prog))
+        h.send(proto.msg_prog_commit(len(prog), 0, ctl))
+        return h
+
+    # adc -> tmp0;  + (tmp0, 1) -> tmp1;  dac <- tmp1: alles per blok
+    adc = bytes([op["adc"]]) + u16(10) + bytes([0x00, 0])
+    add = bytes([op["+"]]) + u16(11) + bytes([0x01]) + u16(TMP + 0) + u16(ONE)
+    dac = bytes([op["dac"]]) + u16(12) + bytes([0x7F]) + u16(TMP + 1) + bytes([0])
+    h = load(adc + add + dac)
+    ok("blok: programma aangenomen", not h.errors(), str(h.errors()))
+    h.cmd("ADC 0 0.5 -0.25 0.125")
+    o = h.run(100)                                                             # in stukken van block_max samples
+    pat = [0.5, -0.25, 0.125]
+    ok("blok via tijdelijke buffers: dac = adc + 1 (100 samples)", all(close(o[0][i], pat[i % 3] + 1.0, 1e-6) for i in range(100)), str(o[0][:6]))
+    h.close()
+    # eiland: A = B + 1, B = A (B staat na A): per sample loopt het op; zonder eilandbit leest A steeds B van het blok ervoor
+    def counter(ob_a, ob_b):
+        a = bytes([op["+"]]) + u16(20) + bytes([ob_a]) + u16(21) + u16(ONE)
+        b = bytes([op["num"]]) + u16(21) + bytes([ob_b]) + u16(20)
+        d = bytes([op["dac"]]) + u16(22) + bytes([0x7F]) + u16(TMP + 1) + bytes([0])
+        return a + b + d
+    h = load(counter(0x81, 0x80))
+    o = h.run(100)
+    ok("eiland: per sample, ook over de grens van een stuk (1..100)", not h.errors() and all(close(o[0][i], i + 1.0) for i in range(100)), str((h.errors(), o[0][60:68])))
+    o = h.run(5)
+    ok("eiland: het volgende blok gaat verder (101..105)", all(close(o[0][i], 101.0 + i) for i in range(5)), str(o[0]))
+    h.close()
+    h = load(counter(0x01, 0x7F))
+    o = h.run(10)
+    ok("zonder eiland: A ziet B van het vorige blok (alles 1)", all(close(x, 1.0) for x in o[0]), str(o[0]))
+    o = h.run(10)
+    ok("zonder eiland: volgend blok alles 2", all(close(x, 2.0) for x in o[0]), str(o[0]))
+    h.close()
+    # midi.in: vier uitgangen in vier tijdelijke buffers (ob .. ob + 3); dac leest 'nieuw' (ob + 3)
+    mi = bytes([op["midi.in"]]) + u16(30) + bytes([0x04])
+    d = bytes([op["dac"]]) + u16(34) + bytes([0x7F]) + u16(TMP + 7) + bytes([0])
+    h = load(mi + d)
+    h.cmd("MIDI 144 60 100"); h.cmd("MIDI 128 60 0")
+    o = h.run(8)
+    ok("midi.in per blok: 'nieuw' op sample 0 en 1", not h.errors() and o[0][:4] == [1.0, 1.0, 0.0, 0.0], str((h.errors(), o[0])))
+    h.close()
+    # controles
+    def bad(prog, ctl, name):
+        h = load(prog, ctl)
+        ok(name, ("BAD_ADDR", 0) in h.errors(), str(h.errors()))
+        h.close()
+    bad(adc + add + dac, len(adc), "blokdeel met een tijdelijke buffer: BAD_ADDR")
+    bad(bytes([op["dac"]]) + u16(12) + bytes([0x7F]) + u16(TMP + proto.SPEC["limits"]["tmp_bufs"]) + bytes([0]), 0, "tijdelijke buffer voorbij de laatste: BAD_ADDR")
+    bad(bytes([op["adc"]]) + u16(10) + bytes([proto.SPEC["limits"]["tmp_bufs"], 0]), 0, "uitgangsbuffer voorbij de laatste: BAD_ADDR")
+    bad(bytes([op["midi.in"]]) + u16(30) + bytes([proto.SPEC["limits"]["tmp_bufs"] - 3]), 0, "midi.in: vier uitgangsbuffers passen niet meer: BAD_ADDR")
+    bad(bytes([op["dac"]]) + u16(12) + bytes([0x7F]) + u16(0xF000) + bytes([0]), 0, "adres tussen cellen en buffers: BAD_ADDR")
+    bad(bytes([op["dac"]]) + u16(12) + bytes([0xFF]) + u16(TMP + 0) + bytes([0]), 0, "eiland leest een tijdelijke buffer: BAD_ADDR")
+
+
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload):
+    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

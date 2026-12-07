@@ -1009,7 +1009,7 @@ class Device:
         plan, offsets, pos = [], {}, 0
         for uid in sorted(s.binds, key=lambda u: s.binds[u][0]):   # eerst MIDI-learn (op celvolgorde: adopt geeft hetzelfde programma): de boxen hebben hun nieuwe stand al in dezelfde sample
             cell, key = s.binds[uid]
-            ins_bytes = [BIND["id"], ("a", cell)] + [("c", r) for r in key[:5]] + [("a", key[5])]
+            ins_bytes = [BIND["id"], ("a", cell), OB] + [("c", r) for r in key[:5]] + [("a", key[5])]
             offsets[pos] = uid
             plan.append(ins_bytes)
             pos += _enc_len(ins_bytes)
@@ -1030,12 +1030,12 @@ class Device:
                     ins = []
                     for i in range(len(base["inputs"])):
                         ins.append(("c", to_raw(args[k])) if param == i else _addr(ins_all[k]))
-                    ins_bytes = [base["id"], ("a", cell)] + ins + ([int(args[k])] if param == "imm" else (bufbytes(uid) if param == "buf" else []))
+                    ins_bytes = [base["id"], ("a", cell), OB] + ins + ([int(args[k])] if param == "imm" else (bufbytes(uid) if param == "buf" else []))
                     offsets[pos] = uid
                     plan.append(ins_bytes)
                     pos += _enc_len(ins_bytes)
                 continue
-            ins_bytes = [spec["id"], ("a", cells[0])]
+            ins_bytes = [spec["id"], ("a", cells[0]), OB]
             if spec["state"]:
                 ins_bytes.append(("a", s.blocks[uid][0]))
             for i, raw in enumerate(raws):
@@ -1102,8 +1102,11 @@ class Device:
 
         prog = bytearray()
         for ins in plan:                                 # celadressen (een box-cel of een gedeelde constante) als u16, de rest als byte
-            for x in ins:
-                if isinstance(x, tuple):
+            start = len(prog)
+            for k, x in enumerate(ins):
+                if k == 2:                               # ob: het blokdeel draait een keer, de rest (voorlopig) als een eiland per sample
+                    prog.append(OB_NONE if start < ctrl_len else OB_ISLAND | OB_NONE)
+                elif isinstance(x, tuple):
                     prog += (s.consts[x[1]] if x[0] == "c" else x[1]).to_bytes(2, "little")
                 else:
                     prog.append(x)
@@ -1163,13 +1166,13 @@ class Device:
             if spec is None or spec["kind"] in ("const", "mc", "virtual"):
                 raise GraphError("onbekend nodetype in het programma op de MCU")
             nin = len(spec["inputs"])
-            ib = 3 + (2 if spec["state"] else 0)
+            ib = 4 + (2 if spec["state"] else 0)
             ia = ib + 2 * nin                         # na de celadressen (u16)
             il = ia + (1 if spec["imm"] else 0) + spec["immlen"]
             if pc + il > len(prog):
                 raise GraphError("programma op de MCU is afgebroken")
             u = lambda i: prog[i] | (prog[i + 1] << 8)  # noqa: E731
-            instrs.append({"spec": spec, "dst": u(pc + 1), "st": u(pc + 3) if spec["state"] else None,
+            instrs.append({"spec": spec, "dst": u(pc + 1), "st": u(pc + 4) if spec["state"] else None,
                            "ins": [u(pc + ib + 2 * k) for k in range(nin)], "imm": prog[pc + ia] if spec["imm"] else None,
                            "raw": list(prog[pc + ia:pc + il]) if spec["immlen"] else None})
             pc += il
@@ -1493,6 +1496,9 @@ class Device:
 def _addr(x):
     """Een ingang uit de kanaallijsten: een cel (int) wordt ("a", cel); een gedeelde constante ("c", raw) blijft."""
     return ("a", x) if isinstance(x, int) else x
+
+
+OB, OB_NONE, OB_ISLAND = 0x7F, 0x7F, 0x80     # ob-byte na dst: bit 7 = per sample (eiland), bit 0..6 = tijdelijke uitgangsbuffer
 
 
 def _enc_len(ins) -> int:

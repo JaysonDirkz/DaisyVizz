@@ -110,7 +110,7 @@ class NodeGraph {
   void cmdProgCommit(const uint8_t* p, size_t len);
   void cmdMetaWrite(const uint8_t* p, size_t len);
   void cmdSettings(const uint8_t* p, size_t len);
-  bool validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* code) const;
+  bool validate(const uint8_t* p, size_t len, size_t ctl, uint16_t* at, uint8_t* code) const;
   static bool onBoundary(const uint8_t* p, size_t len, size_t at);   // begint er een instructie op `at` (of is het het einde)?
   void stepDump();
   void stepProfile(uint32_t now);
@@ -129,8 +129,11 @@ class NodeGraph {
   // graph
   union DWord { uintptr_t u; float* p; const uint8_t* b; void* v; };   // een woord van het voorbereide programma
   void decode(uint8_t slot);                                 // bytecode van `slot` -> dec_[slot] (hoofdlus, voor de wissel)
-  template <bool P>   // P: per instructie het nummer in cur_ zetten (vanaf `idx`), voor de steekproeven van de profiler
-  void runSample(const DWord* w, const DWord* end, const float* const* in, float* const* out, size_t s, uint16_t idx = 0);
+  // w..end over n samples; idx = nummer van de eerste instructie (profiler: cur_)
+  void runProg(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t n, uint16_t idx);
+  void runIsland(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t s, uint16_t idx);
+  // een instructie, sample s; B: in een blok (een ingang kan een tijdelijke buffer zijn), anders in een eiland (alleen cellen)
+  template <bool B> inline void step(uint8_t op, const DWord* w, uint32_t s, const float* const* in, float* const* out);
   // midi
   void midiMsg(uint8_t status, uint8_t d1, uint8_t d2);
   void pushMidiOut(uint8_t a, uint8_t b, uint8_t c);
@@ -204,7 +207,10 @@ class NodeGraph {
   // ruwe MIDI-ingang (midi.in): de hoofdlus zet elk bericht in deze ring, process() haalt er een per sample uit
   volatile uint8_t mi_[64][3];
   volatile uint8_t mi_w_, mi_r_;
-  float rawSt_, rawD1_, rawD2_, rawNew_;   // het bericht dat de graph nu ziet (alleen audio-kant)
+  float rawSt_[NG_BLOCK_MAX], rawD1_[NG_BLOCK_MAX], rawD2_[NG_BLOCK_MAX], rawNew_[NG_BLOCK_MAX];   // per sample van het stuk (audio-kant)
+  float rawLast_[3];                       // het laatst gehaalde bericht (blijft staan tot er een nieuw is)
+  uint32_t tick0_ = 0;                     // ticks_ bij de eerste sample van het stuk
+  float tmp_[NG_TMP_BUFS][NG_BLOCK_MAX];    // tijdelijke buffers: een draad tussen boxes die per blok rekenen
   uint8_t lastIn_[3], lastSeq_;            // laatst ontvangen bericht en volgnummer, voor de editor (ACTIVITY)
   volatile bool learn_;
   volatile bool learnNrpn_;                // LEARN 2: wacht alleen op een NRPN (CC 99/98 + 6/38), geen losse CC/noot/bend

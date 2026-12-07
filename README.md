@@ -121,7 +121,7 @@ Zo'n draad leest de waarde van de **vorige sample** en wordt oranje gestippeld g
 automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet dan een `z` in de lus: die vertraagt
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 
-## Protocol (versie 16)
+## Protocol (versie 18)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`; celadressen, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n, blokdeel)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`, `PROFILE(aan)`, `OVERLOAD(modus)`.
@@ -134,6 +134,12 @@ program change (6, nummer = programma); de CC's van een NRPN tellen dan niet los
 De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 is. Een instructie mag meer dan een uitgangscel hebben (`midi.in`: `dst` t/m `dst+3`, tabel `NG_NOUT`).
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
+
+Versie 18: **blokuitvoering.** Elke instructie heeft na `dst` een byte `ob`: `[op][dst u16][ob][toestand u16?][ingangen u16...][imm?][ruwe bytes]`.
+Bit 7 = eiland (deze instructies draaien samen sample voor sample); bits 0..6 = tijdelijke uitgangsbuffer (0..31), 0x7F = geen. Een
+ingangsadres vanaf 0xFF00 is tijdelijke buffer `adres - 0xFF00`. Een instructie zonder eilandbit rekent een heel stuk (tot 48 samples)
+in een keer; een eiland leest alleen cellen, en het blokdeel (`PROG_COMMIT`) heeft altijd `ob = 0x7F` en geen buffers. Een instructie met
+meer uitgangen schrijft uitgang k naar buffer `ob + k`. Fout: `ERROR(BAD_ADDR, ...)`. De editor zet voorlopig alles in een eiland.
 
 Versie 17: **overbelasting kiezen.** `OVERLOAD(modus)` (1 byte, 0..3) zegt wat de audio doet als een blok langer rekent dan het duurt:
 0 rafelig doorrekenen, 1 een blok overslaan met stilte, 2 overslaan en het vorige blok herhalen, 3 halve snelheid. De kern bewaart alleen

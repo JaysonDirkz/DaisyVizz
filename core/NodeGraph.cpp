@@ -68,7 +68,7 @@ static inline uint32_t rd24(const uint8_t* p) { return ((uint32_t)p[0] << 16) | 
 
 // Instructie: [op][dst u16][toestand u16?][ingangen u16...][imm?][ruwe bytes]. Celadressen zijn u16 (little-endian);
 // immAt(op) is waar de bytes na de celadressen beginnen.
-static inline uint8_t immAt(uint8_t op) { return (uint8_t)((NG_NSTATE[op] ? 5 : 3) + 2 * NG_NIN[op]); }
+static inline uint8_t immAt(uint8_t op) { return (uint8_t)((NG_NSTATE[op] ? 6 : 4) + 2 * NG_NIN[op]); }
 static_assert(NG_MAX_PROG <= 4096, "de kop van een voorbereide instructie heeft 12 bits voor de offset");
 
 // ---- de geheugenpool ------------------------------------------------------------------------------------------------
@@ -109,7 +109,8 @@ NodeGraph::NodeGraph()
       lastCells_(0), lastStats_(0), timeInit_(false) {
   lastAct_ = 0;
   mi_w_ = mi_r_ = 0;
-  rawSt_ = rawD1_ = rawD2_ = rawNew_ = 0.0f;
+  for (int i = 0; i < NG_BLOCK_MAX; i++) rawSt_[i] = rawD1_[i] = rawD2_[i] = rawNew_[i] = 0.0f;
+  rawLast_[0] = rawLast_[1] = rawLast_[2] = 0.0f;
   lastIn_[0] = lastIn_[1] = lastIn_[2] = 0;
   lastSeq_ = 0;
   for (int i = 0; i < kAudioIn; i++) inPk_[i] = 0.0f;
@@ -384,7 +385,8 @@ void NodeGraph::buildBufTable(uint8_t slot) {
   }
 }
 
-bool NodeGraph::validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* code) const {
+// ctl: het blokdeel (bytes); daar geen tijdelijke buffers en geen eiland (het draait een keer, op sample 0)
+bool NodeGraph::validate(const uint8_t* p, size_t len, size_t ctl, uint16_t* at, uint8_t* code) const {
   size_t pc = 0;
   while (pc < len) {
     *at = (uint16_t)pc;
@@ -393,14 +395,21 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, uint16_t* at, uint8_t* co
     uint8_t il = NG_ILEN[op];
     if (il == 0 || pc + il > len || !supported(op)) { *code = NG_ERR_BAD_OP; return false; }
     if ((unsigned)rd16(p + pc + 1) + NG_NOUT[op] > NG_OUT_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }   // alle uitgangscellen (midi.in: 4)
-    uint8_t nst = NG_NSTATE[op], ib = 3;
+    const uint8_t ob = p[pc + 3], obuf = ob & NG_OB_NONE;    // [op][dst][ob]: bit 7 eiland, bit 0..6 uitgangsbuffer
+    if (obuf != NG_OB_NONE && obuf + NG_NOUT[op] > NG_TMP_BUFS) { *code = NG_ERR_BAD_ADDR; return false; }
+    if (pc < ctl && ob != NG_OB_NONE) { *code = NG_ERR_BAD_ADDR; return false; }
+    uint8_t nst = NG_NSTATE[op], ib = 4;
     if (nst) {
-      if ((unsigned)rd16(p + pc + 3) + nst > NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
-      ib = 5;
+      if ((unsigned)rd16(p + pc + 4) + nst > NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
+      ib = 6;
     }
     uint8_t nin = NG_NIN[op];
-    for (uint8_t k = 0; k < nin; k++)
-      if (rd16(p + pc + ib + 2 * k) >= NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
+    for (uint8_t k = 0; k < nin; k++) {
+      const uint16_t ad = rd16(p + pc + ib + 2 * k);       // een cel, of NG_TMP_ADDR + id: een tijdelijke buffer (niet in het blokdeel)
+      if (ad < NG_MAX_CELLS) continue;
+      // niet in het blokdeel en niet in een eiland: daar leest een box alleen cellen (snel, per sample)
+      if (ad < NG_TMP_ADDR || ad - NG_TMP_ADDR >= NG_TMP_BUFS || pc < ctl || (ob & NG_OB_ISLAND)) { *code = NG_ERR_BAD_ADDR; return false; }
+    }
     const uint8_t* q = p + pc + immAt(op);
     uint8_t lim = NG_IMMLIM[op];
     if (lim && q[0] >= lim) { *code = NG_ERR_BAD_IMM; return false; }
@@ -442,7 +451,7 @@ void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
   }
   uint16_t at = 0;
   uint8_t code = 0;
-  if (!validate(prog_[other], n, &at, &code)) {
+  if (!validate(prog_[other], n, ctl, &at, &code)) {
     patching_ = false;                                   // de draaiende graph blijft ongemoeid
     sendError(code, at);
     return;
@@ -670,8 +679,8 @@ bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
   size_t total = 16 + plen + NG_MAX_CELLS * 4 + NG_META_BYTES + 1;
   if (len < total || crc8(buf, total - 1) != buf[total - 1]) return false;
   uint16_t at; uint8_t code;
-  if (!validate(buf + 16, plen, &at, &code)) return false;
   const uint16_t ctl = rd16(buf + 9);
+  if (!validate(buf + 16, plen, ctl, &at, &code)) return false;
   if (ctl > plen || !onBoundary(buf + 16, plen, ctl)) return false;
   uint16_t div = rd16(buf + 7);
   uint8_t other = active_ ^ 1;
@@ -867,40 +876,52 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
   curBuf_ = bufs_[a];
   if (!plen) { mi_r_ = mi_w_; trackPeaks(in, nullptr, n); ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu; cur_ = kCurIdle; return; }
   const uint16_t nctl = nctl_[a];
-  if (prof) runSample<true>(dec + dfirst, dec + dctl, in, out, 0, 0);
-  else runSample<false>(dec + dfirst, dec + dctl, in, out, 0);  // blokdeel: bedieningswaarden, een keer per blok (de compiler kiest wat)
-  for (size_t s = 0; s < n; s++) {
-    uint8_t r = mi_r_;                                   // ruwe MIDI: hooguit een bericht per sample, zo ziet midi.in ze allemaal
-    if (r != mi_w_) {
-      rawSt_ = mi_[r][0]; rawD1_ = mi_[r][1]; rawD2_ = mi_[r][2]; rawNew_ = 1.0f;
-      mi_r_ = (uint8_t)((r + 1) & 63);
-    } else {
-      rawNew_ = 0.0f;
+  tick0_ = ticks_;
+  runProg(dec + dfirst, dec + dctl, in, out, 1, 0);     // blokdeel: bedieningswaarden, een keer per blok (de compiler kiest wat)
+  // de rest in stukken van hooguit NG_BLOCK_MAX samples (zo groot zijn de tijdelijke buffers)
+  const float* inC[kAudioIn];
+  float* outC[kAudioOut];
+  for (size_t base = 0; base < n; base += NG_BLOCK_MAX) {
+    const uint32_t cn = (uint32_t)(n - base < NG_BLOCK_MAX ? n - base : NG_BLOCK_MAX);
+    for (int ch = 0; ch < kAudioIn; ch++) inC[ch] = (in && in[ch]) ? in[ch] + base : nullptr;
+    for (int ch = 0; ch < kAudioOut; ch++) outC[ch] = (out && out[ch]) ? out[ch] + base : nullptr;
+    for (uint32_t s = 0; s < cn; s++) {                  // ruwe MIDI: hooguit een bericht per sample, zo ziet midi.in ze allemaal
+      uint8_t r = mi_r_;
+      if (r != mi_w_) {
+        rawLast_[0] = mi_[r][0]; rawLast_[1] = mi_[r][1]; rawLast_[2] = mi_[r][2]; rawNew_[s] = 1.0f;
+        mi_r_ = (uint8_t)((r + 1) & 63);
+      } else {
+        rawNew_[s] = 0.0f;
+      }
+      rawSt_[s] = rawLast_[0]; rawD1_[s] = rawLast_[1]; rawD2_[s] = rawLast_[2];
     }
-    if (prof) runSample<true>(dec + dctl, dec + dlen, in, out, s, nctl);
-    else runSample<false>(dec + dctl, dec + dlen, in, out, s);
+    tick0_ = ticks_ + (uint32_t)base;
+    runProg(dec + dctl, dec + dlen, inC, outC, cn, nctl);
   }
   trackPeaks(in, out, n);
   ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu;
   cur_ = kCurIdle;
 }
 
-// Het voorbereide programma (zie decode()): per instructie [extra?][toestand?][kop][dst][ingangen...]; w wijst naar de kop.
+// Het voorbereide programma (zie decode()): per instructie [extra?][toestand?][kop][dst][ob][ingangen...]; w wijst naar de kop.
 // Alles staat zo op een vaste afstand van de kop, voor elk type: geen tabel nodig om een ingang, toestand of extra te vinden.
-template <bool P>
-void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* const* in, float* const* out, size_t s, uint16_t idx) {
-  while (w < end) {
-    if (P) {
-      cur_ = idx++;                                      // profiler: deze instructie draait nu
-#ifdef NG_PROFILE_EACH_INSTR
-      profileSample();                                   // alleen voor de tests: een steekproef per uitgevoerde instructie
+// Een ingang is een cel of een tijdelijke buffer (bit 0 van de pointer: dan telt sample s mee); ob is de tijdelijke uitgangsbuffer
+// (of nullptr). De kop: op | pc << 8 | stap naar de volgende kop << 20 (10 bits) | heeft ob (bit 30) | eiland (bit 31).
+// Het ob-bit in de kop spaart per instructie een load en vergelijking (de kop staat al in een register).
+static constexpr uint32_t kIsland = 0x80000000u, kHasOb = 0x40000000u, kStepMask = 0x3FFu;
+
+// Een instructie voor sample s (binnen het stuk). runProg roept dit aan in een lus over de samples, per type met een vaste `op`,
+// zodat de compiler de switch weghaalt: per instructie een keer kiezen, dan een lus.
+template <bool B>
+#if defined(__GNUC__)
+__attribute__((always_inline))
 #endif
-    }
+inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float* const* in, float* const* out) {
     const uint32_t head = (uint32_t)w[0].u;
-    const uint8_t op = (uint8_t)head;
     float* const dst = w[1].p;
-#define IN(k) (*w[2 + (k)].p)
-#define INP(k) (w[2 + (k)].p)
+#define INA(k) (w[3 + (k)].u)
+#define IN(k) (B ? ((const float*)(INA(k) & ~(uintptr_t)1))[s & (0u - (uint32_t)(INA(k) & 1u))] : *w[3 + (k)].p)
+#define INP(k) ((float*)(INA(k) & ~(uintptr_t)1))
 #define ST(k) (w[-1].p[k])
 #define EXTRA (w[-2])                                                           // imm-bytes in de bytecode, of het DaisySP-object
 #define IMM (EXTRA.b)
@@ -1066,7 +1087,7 @@ void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* c
       }
       case NG_SAMPLERATE: v = sr_; break;
       case NG_BLOCKSIZE: v = (float)blk_; break;
-      case NG_TICKS: v = (float)((ticks_ + (uint32_t)s) & 0xFFFFFFu); break;
+      case NG_TICKS: v = (float)((tick0_ + s) & 0xFFFFFFu); break;
       case NG_S2MS: v = IN(0) * (1000.0f * invSr_); break;
       case NG_MS2S: v = IN(0) * (sr_ * 0.001f); break;
       case NG_MS2HZ: case NG_HZ2MS: { float x = IN(0); v = x == 0.0f ? 0.0f : 1000.0f / x; break; }
@@ -1106,8 +1127,8 @@ void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* c
       case NG_MIDI_GATE: v = b2f(chan_[chanOf(IN(0))].depth > 0); break;
       case NG_MIDI_BEND: v = chan_[chanOf(IN(0))].bend * (1.0f / 8192.0f); break;
       case NG_MIDI_IN:                                     // vier uitgangscellen: status, d1, d2, nieuw (validate controleert dst + 4)
-        dst[1] = rawD1_; dst[2] = rawD2_; dst[3] = rawNew_;
-        v = rawSt_;
+        dst[1] = rawD1_[s]; dst[2] = rawD2_[s]; dst[3] = rawNew_[s];
+        v = rawSt_[s];
         break;
       case NG_MIDI_CCOUT: {
         v = IN(0);
@@ -1175,19 +1196,77 @@ void NodeGraph::runSample(const DWord* w, const DWord* const end, const float* c
         break;
     }
     *dst = v;
+    if (head & kHasOb) {                                 // tijdelijke uitgangsbuffer(s): uitgang k in ob + k * NG_BLOCK_MAX
+      float* const ob = w[2].p;
+      ob[s] = v;
+      for (uint8_t k = 1; k < NG_NOUT[op]; k++) ob[k * NG_BLOCK_MAX + s] = dst[k];
+    }
+#undef INA
 #undef IN
 #undef INP
 #undef ST
 #undef EXTRA
 #undef IMM
 #undef PC
-    w += head >> 20;
+}
+
+// Voert w..end uit over n samples. Een instructie zonder eilandbit rekent alle n samples achter elkaar (een keer kiezen, dan een
+// lus); een reeks instructies met eilandbit draait samen sample voor sample (runIsland), zodat een draad naar een eerdere box in
+// een lus de vorige sample leest, net als vroeger. cur_ (profiler) krijgt steeds het nummer van de instructie die draait: per blok
+// is dat een keer, dus het kost niets meetbaars, en zo is er maar een uitvoerlus (minder code).
+void NodeGraph::runProg(const DWord* w, const DWord* const end, const float* const* in, float* const* out, uint32_t n, uint16_t idx) {
+  if (n == 0) return;
+  while (w < end) {
+    const uint32_t head = (uint32_t)w[0].u;
+    if (head & kIsland) {                                // eiland: eerst het einde zoeken (een keer per stuk), dan per sample
+      const DWord* e = w;
+      uint16_t cnt = 0;
+      while (e < end && (e[0].u & kIsland)) { e += (e[0].u >> 20) & kStepMask; cnt++; }
+      for (uint32_t s = 0; s < n; s++) runIsland(w, e, in, out, s, idx);
+      w = e;
+      idx = (uint16_t)(idx + cnt);
+      continue;
+    }
+    cur_ = idx++;                                        // profiler: deze instructie draait nu
+#ifdef NG_PROFILE_EACH_INSTR
+    for (uint32_t s = 0; s < n; s++) profileSample();    // alleen voor de tests: een steekproef per uitgevoerde instructie en sample
+#endif
+    const uint8_t op = (uint8_t)head;
+    switch (op) {
+#define NG_RUN(o) case o: for (uint32_t s = 0; s < n; s++) step<true>(o, w, s, in, out); break;
+      NG_CORE_OPS(NG_RUN)
+#undef NG_RUN
+      default: for (uint32_t s = 0; s < n; s++) step<true>(op, w, s, in, out); break;
+    }
+    w += (head >> 20) & kStepMask;
   }
-  if (P) cur_ = kCurRest;
+  cur_ = kCurRest;
+}
+
+// Een eiland, een sample: alle instructies na elkaar (zoals de interpreter per sample van vroeger).
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+void NodeGraph::runIsland(const DWord* w, const DWord* const end, const float* const* in, float* const* out, uint32_t s, uint16_t idx) {
+  while (w < end) {
+    cur_ = idx++;
+#ifdef NG_PROFILE_EACH_INSTR
+    profileSample();
+#endif
+    const uint32_t head = (uint32_t)w[0].u;
+    const uint8_t op = (uint8_t)head;
+    switch (op) {
+#define NG_ONE(o) case o: step<false>(o, w, s, in, out); break;
+      NG_CORE_OPS(NG_ONE)
+#undef NG_ONE
+      default: step<false>(op, w, s, in, out); break;
+    }
+    w += (head >> 20) & kStepMask;
+  }
 }
 
 // Zet de (gevalideerde) bytecode van programma `slot` om naar DWords, zodat process() geen adressen meer hoeft uit te rekenen:
-// [extra?][toestand?][kop: op | pc << 8 | stap naar de volgende kop << 20][dst][ingang...]. Met extra staat er altijd een
+// [extra?][toestand?][kop: op | pc << 8 | stap << 20 | ob << 30 | eiland << 31][dst][ob][ingang...]. Met extra staat er altijd een
 // toestandsplek (eventueel leeg), zodat extra steeds op w[-2] en toestand op w[-1] staat. Een celadres wordt een float*, de bytes na de
 // celadressen een pointer erheen (imm, buffer-id), en een DaisySP-object een pointer naar het object in de pool.
 // Elke instructie heeft minstens een celadres (2 bytes) plus de opcode, dus nooit meer DWords dan bytes: NG_MAX_PROG is genoeg.
@@ -1206,6 +1285,7 @@ void NodeGraph::decode(uint8_t slot) {
     const uint8_t nst = NG_NSTATE[op], nin = NG_NIN[op];
     const bool extra = NG_ILEN[op] > immAt(op);
     const uint16_t h = (uint16_t)(n + (extra ? 2 : (nst ? 1 : 0)));   // de kop; past altijd: elke byte bytecode wordt hooguit een woord
+    const uint8_t ob = q[3], obuf = ob & NG_OB_NONE;
     DWord* d = w + h;
     if (extra) {
       d[-2].b = q + immAt(op);
@@ -1213,14 +1293,19 @@ void NodeGraph::decode(uint8_t slot) {
       if (isDsp(op)) d[-2].v = word(rd24(q + immAt(op)));
 #endif
     }
-    if (extra || nst) d[-1].p = nst ? m_ + rd16(q + 3) : nullptr;
+    if (extra || nst) d[-1].p = nst ? m_ + rd16(q + 4) : nullptr;
     if (prev < 0) dfirst_[slot] = h;
     else w[prev].u |= (uintptr_t)(h - prev) << 20;
     if (pc == clen_[slot]) { dctl_[slot] = h; nctl_[slot] = ni; }
-    d[0].u = (uintptr_t)op | ((uintptr_t)pc << 8);
+    d[0].u = (uintptr_t)op | ((uintptr_t)pc << 8) | ((ob & NG_OB_ISLAND) ? kIsland : 0u) | (obuf == NG_OB_NONE ? 0u : kHasOb);
     d[1].p = m_ + rd16(q + 1);
-    for (uint8_t i = 0; i < nin; i++) d[2 + i].p = m_ + rd16(q + (nst ? 5 : 3) + 2 * i);
-    n = (uint16_t)(h + 2 + nin);
+    d[2].p = obuf == NG_OB_NONE ? nullptr : tmp_[obuf];
+    for (uint8_t i = 0; i < nin; i++) {
+      const uint16_t ad = rd16(q + (nst ? 6 : 4) + 2 * i);
+      if (ad < NG_MAX_CELLS) d[3 + i].p = m_ + ad;
+      else d[3 + i].u = (uintptr_t)tmp_[ad - NG_TMP_ADDR] | 1u;     // tijdelijke buffer: bit 0 = per sample doortellen
+    }
+    n = (uint16_t)(h + 3 + nin);
     prev = h;
   }
   if (prev >= 0) w[prev].u |= (uintptr_t)(n - prev) << 20;

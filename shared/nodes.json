@@ -1,5 +1,5 @@
 {
- "protocol_version": 17,
+ "protocol_version": 18,
  "baud": 115200,
  "sample_rate": 48000,
  "report_hz": 1000,
@@ -9,6 +9,8 @@
   "prog_bytes": 4096,
   "meta_bytes": 16384,
   "buffers": 16,
+  "tmp_bufs": 32,
+  "block_max": 48,
   "pool_fast_bytes": 49152,
   "pool_big_bytes": 62885864
  },

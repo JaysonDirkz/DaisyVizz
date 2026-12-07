@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-#define NG_PROTOCOL_VERSION 17
+#define NG_PROTOCOL_VERSION 18
 #define NG_DEFAULT_SAMPLE_RATE 48000
 #define NG_REPORT_HZ 1000
 #define NG_MAX_CELLS 2048
@@ -13,6 +13,13 @@
 #define NG_POOL_FAST_DEFAULT 49152u
 #define NG_POOL_BIG_DEFAULT 62885864u
 #define NG_NBUF 16
+// blokuitvoering: tijdelijke buffers (ingangsadres NG_TMP_ADDR + id, uitgang in de ob-byte) van NG_BLOCK_MAX samples;
+// process() rekent in stukken van hooguit NG_BLOCK_MAX samples
+#define NG_TMP_BUFS 32
+#define NG_BLOCK_MAX 48
+#define NG_TMP_ADDR 0xFF00u
+#define NG_OB_NONE 0x7Fu
+#define NG_OB_ISLAND 0x80u
 #define NG_NADC 10
 #define NG_NDAC 10
 #define NG_CMD_PING 1
@@ -187,15 +194,17 @@ enum NgNodeType {
 };
 #define NG_NTYPES 137
 
-static const uint8_t NG_ILEN[NG_NTYPES] = {0, 7, 5, 7, 7, 7, 7, 7, 5, 5, 7, 7, 7, 7, 7, 7, 7, 7, 5, 7, 7, 7, 5, 7, 7, 9, 7, 7, 9, 9, 9, 13, 11, 5, 7, 7, 11, 11, 9, 7, 7, 5, 0, 0, 0, 4, 6, 0, 0, 7, 5, 5, 5, 5, 11, 13, 5, 5, 9, 11, 11, 3, 3, 3, 5, 5, 5, 5, 5, 5, 10, 9, 7, 0, 0, 0, 0, 3, 9, 13, 7, 3, 5, 3, 5, 15, 16, 12, 12, 26, 24, 12, 16, 14, 14, 14, 16, 18, 8, 10, 12, 8, 22, 20, 24, 20, 20, 20, 14, 18, 14, 16, 10, 18, 14, 10, 14, 12, 14, 18, 12, 12, 8, 10, 8, 10, 20, 16, 10, 20, 18, 20, 12, 19, 13, 14, 10};
+static const uint8_t NG_ILEN[NG_NTYPES] = {0, 8, 6, 8, 8, 8, 8, 8, 6, 6, 8, 8, 8, 8, 8, 8, 8, 8, 6, 8, 8, 8, 6, 8, 8, 10, 8, 8, 10, 10, 10, 14, 12, 6, 8, 8, 12, 12, 10, 8, 8, 6, 0, 0, 0, 5, 7, 0, 0, 8, 6, 6, 6, 6, 12, 14, 6, 6, 10, 12, 12, 4, 4, 4, 6, 6, 6, 6, 6, 6, 11, 10, 8, 0, 0, 0, 0, 4, 10, 14, 8, 4, 6, 4, 6, 16, 17, 13, 13, 27, 25, 13, 17, 15, 15, 15, 17, 19, 9, 11, 13, 9, 23, 21, 25, 21, 21, 21, 15, 19, 15, 17, 11, 19, 15, 11, 15, 13, 15, 19, 13, 13, 9, 11, 9, 11, 21, 17, 11, 21, 19, 21, 13, 20, 14, 15, 11};
 static const uint8_t NG_NSTATE[NG_NTYPES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 static const uint8_t NG_NIN[NG_NTYPES] = {0, 2, 1, 2, 2, 2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 1, 2, 2, 3, 2, 2, 3, 3, 3, 5, 3, 1, 1, 1, 3, 3, 2, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 2, 1, 1, 1, 1, 3, 4, 1, 0, 2, 3, 3, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 2, 1, 0, 0, 0, 0, 0, 3, 4, 2, 0, 0, 0, 1, 6, 5, 3, 3, 10, 9, 3, 5, 4, 4, 4, 5, 6, 1, 2, 3, 1, 8, 7, 9, 7, 7, 7, 4, 6, 4, 5, 2, 6, 4, 2, 4, 3, 4, 6, 3, 3, 1, 2, 1, 2, 7, 5, 2, 7, 6, 7, 3, 6, 3, 4, 2};
 static const uint8_t NG_IMMLIM[NG_NTYPES] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NG_NADC, NG_NDAC, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 // aantal uitgangscellen (dst, dst+1, ...): 1, of meer bij een node met meerdere uitgangen (midi.in)
 static const uint8_t NG_NOUT[NG_NTYPES] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 5, 1, 1, 2, 1, 1, 1, 1, 2, 1, 1, 2, 1, 2, 1, 1, 1, 1, 1};
-// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ingangen...][adres u24][buffer-id?]
+// DaisySP-nodes (alleen met -DNG_DAISYSP en core/NodeGraphDaisySP.cpp): [op][dst][ob][ingangen...][adres u24][buffer-id?]
 #define NG_DSP_FIRST 86
 #define NG_DSP_MAXIN 10
+// alle nodetypes van de kern (geen DaisySP), voor de uitvoerlus: X(NG_ADD) X(NG_SUB) ...
+#define NG_CORE_OPS(X) X(NG_SLIDER) X(NG_NUM) X(NG_ADD) X(NG_SUB) X(NG_MUL) X(NG_DIV) X(NG_MOD) X(NG_NEG) X(NG_ABS) X(NG_EQ) X(NG_NE) X(NG_LT) X(NG_GT) X(NG_LE) X(NG_GE) X(NG_LAND) X(NG_LOR) X(NG_LNOT) X(NG_BAND) X(NG_BOR) X(NG_BXOR) X(NG_BNOT) X(NG_SHL) X(NG_SHR) X(NG_SEL) X(NG_MIN) X(NG_MAX) X(NG_CLIP) X(NG_WRAP) X(NG_FOLD) X(NG_MAP) X(NG_SLIDE) X(NG_Z) X(NG_DELTA) X(NG_CHANGE) X(NG_COUNTER) X(NG_ACC) X(NG_LATCH) X(NG_PHASOR) X(NG_LFO) X(NG_SIN) X(NG_ADC) X(NG_DAC) X(NG_MIDI_CC) X(NG_MIDI_PITCH) X(NG_MIDI_VEL) X(NG_MIDI_GATE) X(NG_MIDI_BEND) X(NG_MIDI_CCOUT) X(NG_MIDI_NOTEOUT) X(NG_MTOF) X(NG_NOISE) X(NG_SAH) X(NG_POSDELTA) X(NG_NEGDELTA) X(NG_SAMPLERATE) X(NG_BLOCKSIZE) X(NG_TICKS) X(NG_S2MS) X(NG_MS2S) X(NG_MS2HZ) X(NG_HZ2MS) X(NG_S2HZ) X(NG_HZ2S) X(NG_BUFFER) X(NG_WRITE) X(NG_READ) X(NG_MIDI_IN) X(NG_MIDI_NRPN) X(NG_MIDI_NRPNOUT) X(NG_KNOB) X(NG_TOGGLE) X(NG_TRIGGER) X(NG_NUMBOX) X(NG_METER) X(NG_MIDI_BIND)
 // PONG: welke nodetypes deze firmware kent (bitmap, bit i = type i); de DaisySP-nodes alleen met NG_DAISYSP
 #define NG_BITMAP_BYTES 18
 static const uint8_t NG_SUPPORTED[NG_BITMAP_BYTES] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 227, 63, 0, 0, 0, 0, 0, 0, 0};
