@@ -24,6 +24,9 @@ struct Buf {                 // de buffer van een looper/granular (nullptr/0 = g
 uint32_t size(uint8_t op);                                            // bytes per instantie (veelvoud van 8)
 void init(uint8_t op, void* obj, float sampleRate, Buf buf);          // bouwt (placement-new) en start een instantie in `obj`
 void process(uint8_t op, void* obj, const float* in, float* out);     // een sample: NG_NIN[op] ingangen, NG_NOUT[op] uitgangen
+// n samples (blokuitvoering): ingang k leest in[k][s * step[k]] (step 0 = een cel, 1 = een tijdelijke buffer); de uitgangen gaan
+// elke sample naar out[0..NG_NOUT-1] (de cellen) en, als ob niet nullptr is, naar ob[k * NG_BLOCK_MAX + s]
+void processBlock(uint8_t op, void* obj, const float* const* in, const uint32_t* step, float* out, float* ob, uint32_t n);
 
 }  // namespace dsp
 }  // namespace ng

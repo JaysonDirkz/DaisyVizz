@@ -38,6 +38,7 @@ struct Stats {
 
 class NodeGraph {
  public:
+  union DWord { uintptr_t u; float* p; const uint8_t* b; void* v; };   // een woord van het voorbereide programma (intern; publiek voor de blokkernels)
   NodeGraph();
 
   void init(float sampleRate);                       // roep voor de eerste process() aan
@@ -127,11 +128,12 @@ class NodeGraph {
   bool prepare(uint8_t slot, uint16_t* at);                 // false: een nieuw object/buffer overlapt het draaiende programma
   void startNew(uint8_t slot);                              // nieuwe buffers wissen, nieuwe DaisySP-objecten starten
   // graph
-  union DWord { uintptr_t u; float* p; const uint8_t* b; void* v; };   // een woord van het voorbereide programma
   void decode(uint8_t slot);                                 // bytecode van `slot` -> dec_[slot] (hoofdlus, voor de wissel)
   // w..end over n samples (profiler: curW_ wijst naar de kop die draait)
   void runProg(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t n);
   void runIsland(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t s);
+  // snelle bloklus voor veelgebruikte types; false = niet hier, dan de algemene lus (step<true>)
+  bool runFast(uint8_t op, const DWord* w, uint32_t n, const float* const* in, float* const* out);
   // een instructie, sample s; B: in een blok (een ingang kan een tijdelijke buffer zijn), anders in een eiland (alleen cellen)
   template <bool B> inline void step(uint8_t op, const DWord* w, uint32_t s, const float* const* in, float* const* out);
   // midi
@@ -213,6 +215,7 @@ class NodeGraph {
   float rawLast_[3];                       // het laatst gehaalde bericht (blijft staan tot er een nieuw is)
   uint32_t tick0_ = 0;                     // ticks_ bij de eerste sample van het stuk
   float tmp_[NG_TMP_BUFS][NG_BLOCK_MAX];    // tijdelijke buffers: een draad tussen boxes die per blok rekenen
+  float junk_[NG_BLOCK_MAX];               // kernels met toestand zonder lezer in het blok schrijven hierheen (een lus, geen test)
   uint8_t lastIn_[3], lastSeq_;            // laatst ontvangen bericht en volgnummer, voor de editor (ACTIVITY)
   volatile bool learn_;
   volatile bool learnNrpn_;                // LEARN 2: wacht alleen op een NRPN (CC 99/98 + 6/38), geen losse CC/noot/bend

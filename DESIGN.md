@@ -99,8 +99,17 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   de eilanden samen (`tmp.get` zou anders zijn cel overschrijven). Tijdelijke buffers leven van maker tot laatste lezer; meer dan 32
   tegelijk: alles per sample. `test_block_diff` vergelijkt 40 willekeurige patches (lussen, z, toestand, buffer) sample voor sample met
   alles-per-sample: gelijk. Gemeten: `+` 24,7 -> 21,6; `phasor` 61,5 -> 42,9; `ladder` 692 -> 716; patch.json 28,0 -> 24,7. De
-  bloklus is nog algemeen (per sample per ingang een masker, de cel elke sample, de ob-test): 15 instructies voor `+`. Stap 3: snelle
-  kernels.
+  bloklus is nog algemeen (per sample per ingang een masker, de cel elke sample, de ob-test): 15 instructies voor `+`.
+  Stap 3: `runFast()` (voor de algemene bloklus): kernels voor `+ - * / min max < > <= >= neg abs num clip map slide phasor lfo
+  z.blk adc dac`. Een ingang wordt een keer per blok bekeken (buffer: per sample; cel: het hele blok gelijk, want in het sampledeel
+  komt een cel alleen uit het blokdeel of van de PC); geen test per sample, de cel krijgt aan het eind de laatste sample. Zonder ob
+  rekent een type zonder toestand alleen de laatste sample (de cel is dan het enige dat telt); met toestand schrijft hij naar
+  `junk_`. Twee-ingangen-kernels hebben vier varianten (buffer/cel) en zijn vier keer uitgerold (`NG_UNROLL`, ~6 kB code, `+` 10,0 ->
+  8,7). DaisySP: `dsp::processBlock` (ingangen als pointer + stap, een lus per blok; een bloklus per type kopieerde alle wrappers en
+  kostte 9 kB). Dezelfde uitdrukkingen als in `step()`, dus `test_block_diff` blijft gelijk. Gemeten: `+` 21,6 -> 8,7 (waarvan ~2,4 de
+  vaste kosten van `process()`); `phasor` 42,9 -> 34,5 (de Kahan-keten is per sample afhankelijk); `ladder` 716 -> 665 (voor stap 1:
+  690); patch.json 24,7 -> 21,6, cpu 20,3 % (voor stap 1 ~26 %; 67 van zijn 94 instructies zitten in het blokdeel, het meeste
+  rekenwerk is nu DaisySP). SRAM 93 %.
 
 ## 5. Bytecode en protocol
 

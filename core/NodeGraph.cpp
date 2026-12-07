@@ -1218,6 +1218,155 @@ inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float*
 #undef IMM
 }
 
+// ---- snelle blokkernels ----------------------------------------------------------------------------------------------
+// Een instructie per blok, zonder de algemene ingang (masker per sample) en zonder test per sample: de ingangen worden een keer
+// bekeken (een tijdelijke buffer telt mee met s, een cel is het hele blok gelijk: die komt uit het blokdeel of de PC), de uitgang
+// gaat naar ob en de cel krijgt aan het eind de laatste sample. Zonder ob (niemand leest hem in het blok) rekent een type zonder
+// toestand alleen de laatste sample uit: de cel is dan het enige dat telt. Dezelfde uitdrukkingen als in step(), dus dezelfde uitkomst.
+namespace {
+struct Src {
+  const float* p;
+  bool v;                                                // per sample (tijdelijke buffer) of vast (cel)
+  explicit Src(uintptr_t u) : p((const float*)(u & ~(uintptr_t)1)), v((u & 1u) != 0) {}
+  float last(uint32_t n) const { return p[v ? n - 1 : 0]; }
+};
+
+// vier samples per ronde: de M7 kan dan laden, rekenen en schrijven van opeenvolgende samples door elkaar doen
+#define NG_UNROLL _Pragma("GCC unroll 4")
+
+template <class F>
+inline void kUn(const NodeGraph::DWord* w, uint32_t n, F f) {
+  float* const o = w[2].p;
+  const Src a(w[3].u);
+  if (!o) { *w[1].p = f(a.last(n)); return; }
+  if (a.v) { NG_UNROLL for (uint32_t s = 0; s < n; s++) o[s] = f(a.p[s]); }
+  else { const float r = f(*a.p); for (uint32_t s = 0; s < n; s++) o[s] = r; }
+  *w[1].p = o[n - 1];
+}
+
+template <class F>
+inline void kBin(const NodeGraph::DWord* w, uint32_t n, F f) {
+  float* const o = w[2].p;
+  const Src a(w[3].u), b(w[4].u);
+  if (!o) { *w[1].p = f(a.last(n), b.last(n)); return; }
+  if (a.v && b.v) { NG_UNROLL for (uint32_t s = 0; s < n; s++) o[s] = f(a.p[s], b.p[s]); }
+  else if (a.v) { const float y = *b.p; NG_UNROLL for (uint32_t s = 0; s < n; s++) o[s] = f(a.p[s], y); }
+  else if (b.v) { const float x = *a.p; NG_UNROLL for (uint32_t s = 0; s < n; s++) o[s] = f(x, b.p[s]); }
+  else { const float r = f(*a.p, *b.p); for (uint32_t s = 0; s < n; s++) o[s] = r; }
+  *w[1].p = o[n - 1];
+}
+
+template <int N, class F>                                // N ingangen, elk vast of per sample (pointer + stap)
+inline void kN(const NodeGraph::DWord* w, uint32_t n, F f) {
+  float* const o = w[2].p;
+  const float* p[N];
+  uint32_t d[N];
+  for (int k = 0; k < N; k++) { const Src a(w[3 + k].u); p[k] = a.p; d[k] = a.v ? 1u : 0u; }
+  float x[N];
+  if (!o) { for (int k = 0; k < N; k++) x[k] = p[k][d[k] * (n - 1)]; *w[1].p = f(x); return; }
+  for (uint32_t s = 0; s < n; s++) {
+    for (int k = 0; k < N; k++) { x[k] = *p[k]; p[k] += d[k]; }
+    o[s] = f(x);
+  }
+  *w[1].p = o[n - 1];
+}
+}  // namespace
+
+bool NodeGraph::runFast(uint8_t op, const DWord* w, uint32_t n, const float* const* in, float* const* out) {
+  switch (op) {
+    case NG_ADD: kBin(w, n, [](float a, float b) { return a + b; }); return true;
+    case NG_SUB: kBin(w, n, [](float a, float b) { return a - b; }); return true;
+    case NG_MUL: kBin(w, n, [](float a, float b) { return a * b; }); return true;
+    case NG_DIV: kBin(w, n, [](float a, float b) { return b == 0.0f ? 0.0f : a / b; }); return true;
+    case NG_MIN: kBin(w, n, [](float a, float b) { return a < b ? a : b; }); return true;
+    case NG_MAX: kBin(w, n, [](float a, float b) { return a > b ? a : b; }); return true;
+    case NG_LT: kBin(w, n, [](float a, float b) { return b2f(a < b); }); return true;
+    case NG_GT: kBin(w, n, [](float a, float b) { return b2f(a > b); }); return true;
+    case NG_LE: kBin(w, n, [](float a, float b) { return b2f(a <= b); }); return true;
+    case NG_GE: kBin(w, n, [](float a, float b) { return b2f(a >= b); }); return true;
+    case NG_NEG: kUn(w, n, [](float a) { return -a; }); return true;
+    case NG_ABS: kUn(w, n, [](float a) { return fabsf(a); }); return true;
+    case NG_NUM: kUn(w, n, [](float a) { return a; }); return true;
+    case NG_CLIP: kN<3>(w, n, [](const float* x) { float v = x[0]; if (v < x[1]) v = x[1]; if (v > x[2]) v = x[2]; return v; }); return true;
+    case NG_MAP: kN<5>(w, n, [](const float* x) {
+      const float inlo = x[1], din = x[2] - inlo, outlo = x[3];
+      return din == 0.0f ? outlo : outlo + (x[0] - inlo) * (x[4] - outlo) / din;
+    }); return true;
+    case NG_SLIDE: {                                     // toestand in een register; zonder ob naar junk_
+      float* const o = w[2].p ? w[2].p : junk_;
+      const Src a(w[3].u), up(w[4].u), dn(w[5].u);
+      float* const st = w[-1].p;
+      float y = st[0];
+      const uint32_t da = a.v, du = up.v, dd = dn.v;
+      for (uint32_t s = 0; s < n; s++) {
+        const float x = a.p[s * da];
+        const float sl = x > y ? up.p[s * du] : dn.p[s * dd];
+        if (sl <= 1.0f || x == y) y = x; else y += (x - y) / sl;
+        o[s] = y;
+      }
+      st[0] = y;
+      *w[1].p = y;
+      return true;
+    }
+    case NG_PHASOR: case NG_LFO: {
+      float* const o = w[2].p ? w[2].p : junk_;
+      const Src f(w[3].u);
+      float* const st = w[-1].p;
+      float ph = st[0], c = st[1];
+      const uint32_t df = f.v;
+      const float isr = invSr_;
+      for (uint32_t s = 0; s < n; s++) {
+        float y = f.p[s * df] * isr - c;
+        float t = ph + y;
+        c = (t - ph) - y;
+        if (t >= 1.0f || t < 0.0f) t -= floorf(t);
+        ph = t;
+        o[s] = (op == NG_PHASOR) ? t : (t < 0.5f ? t * 2.0f : (1.0f - t) * 2.0f);
+      }
+      st[0] = ph; st[1] = c;
+      *w[1].p = o[n - 1];
+      return true;
+    }
+    case NG_ZS: {
+      float* const o = w[2].p ? w[2].p : junk_;
+      const Src a(w[3].u);
+      float* const st = w[-1].p;
+      if (a.v) { o[0] = st[0]; for (uint32_t s = 1; s < n; s++) o[s] = a.p[s - 1]; st[0] = a.p[n - 1]; }
+      else { o[0] = st[0]; for (uint32_t s = 1; s < n; s++) o[s] = *a.p; st[0] = *a.p; }
+      *w[1].p = o[n - 1];
+      return true;
+    }
+    case NG_ADC: {
+      float* const o = w[2].p;
+      const float* src = in ? in[w[-2].b[0]] : nullptr;
+      if (!o) { *w[1].p = src ? src[n - 1] : 0.0f; return true; }
+      for (uint32_t s = 0; s < n; s++) o[s] = src ? src[s] : 0.0f;
+      *w[1].p = o[n - 1];
+      return true;
+    }
+    case NG_DAC: {
+      const Src a(w[3].u);
+      float* const d = out ? out[w[-2].b[0]] : nullptr;
+      float* const o = w[2].p;
+      if (d) { if (a.v) for (uint32_t s = 0; s < n; s++) d[s] = a.p[s]; else for (uint32_t s = 0; s < n; s++) d[s] = *a.p; }
+      if (o) { if (a.v) for (uint32_t s = 0; s < n; s++) o[s] = a.p[s]; else for (uint32_t s = 0; s < n; s++) o[s] = *a.p; }
+      *w[1].p = a.last(n);
+      return true;
+    }
+    default:
+#ifdef NG_DAISYSP
+      if (isDsp(op)) {                                   // DaisySP: een aanroep per blok (zie dsp::processBlock)
+        const float* p[NG_DSP_MAXIN];
+        uint32_t d[NG_DSP_MAXIN];
+        for (uint8_t k = 0; k < NG_NIN[op]; k++) { const Src a(w[3 + k].u); p[k] = a.p; d[k] = a.v ? 1u : 0u; }
+        dsp::processBlock(op, w[-2].v, p, d, w[1].p, w[2].p, n);
+        return true;
+      }
+#endif
+      return false;
+  }
+}
+
 // Voert w..end uit over n samples. Een instructie zonder eilandbit rekent alle n samples achter elkaar (een keer kiezen, dan een
 // lus); een reeks instructies met eilandbit draait samen sample voor sample (runIsland), zodat een draad naar een eerdere box in
 // een lus de vorige sample leest, net als vroeger. curW_ (profiler) wijst steeds naar de kop van de instructie die draait: per blok
@@ -1238,6 +1387,7 @@ void NodeGraph::runProg(const DWord* w, const DWord* const end, const float* con
     for (uint32_t s = 0; s < n; s++) profileSample();    // alleen voor de tests: een steekproef per uitgevoerde instructie en sample
 #endif
     const uint8_t op = (uint8_t)head;
+    if (runFast(op, w, n, in, out)) { w += (head >> 20) & kStepMask; continue; }
     switch (op) {
 #define NG_RUN(o) case o: for (uint32_t s = 0; s < n; s++) step<true>(o, w, s, in, out); break;
       NG_CORE_OPS(NG_RUN)

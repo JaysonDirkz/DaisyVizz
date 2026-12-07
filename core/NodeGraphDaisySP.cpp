@@ -661,7 +661,6 @@ struct WLimiter {
 
 template <class W> void initT(void* p, float sr, Buf b) { (new (p) W())->init(sr, b); }
 template <class W> void runT(void* p, const float* in, float* out) { static_cast<W*>(p)->run(in, out); }
-
 struct Entry {
   uint8_t op;
   uint32_t size;                                     // bytes, een veelvoud van 8
@@ -686,6 +685,21 @@ uint32_t size(uint8_t op) { return kTable[op - NG_DSP_FIRST].size; }
 void init(uint8_t op, void* obj, float sampleRate, Buf buf) { kTable[op - NG_DSP_FIRST].init(obj, sampleRate, buf); }
 
 void process(uint8_t op, void* obj, const float* in, float* out) { kTable[op - NG_DSP_FIRST].run(obj, in, out); }
+
+// een blok: de ingangen als pointer + stap (geen masker per sample), de wrapper via de tabel (een sprong die de M7 binnen een blok
+// goed voorspelt). Een bloklus per type zou de wrappers nog eens inline kopieren: +9 kB code voor een paar cycli.
+void processBlock(uint8_t op, void* obj, const float* const* in, const uint32_t* step, float* out, float* ob, uint32_t n) {
+  void (*const run)(void*, const float*, float*) = kTable[op - NG_DSP_FIRST].run;
+  const uint8_t nin = NG_NIN[op], nout = NG_NOUT[op];
+  const float* q[NG_DSP_MAXIN];
+  float x[NG_DSP_MAXIN];
+  for (uint8_t k = 0; k < nin; k++) q[k] = in[k];
+  for (uint32_t s = 0; s < n; s++) {
+    for (uint8_t k = 0; k < nin; k++) { x[k] = *q[k]; q[k] += step[k]; }
+    run(obj, x, out);
+    if (ob) for (uint8_t k = 0; k < nout; k++) ob[k * NG_BLOCK_MAX + s] = out[k];
+  }
+}
 
 }  // namespace dsp
 }  // namespace ng
