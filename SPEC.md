@@ -94,3 +94,4 @@ toekomst
 * mogelijkheid om subpatch te compileren tot een object die meegenomen kan worden in de compilatie van de c++ core, wat de cpu efficientie toen goede komt en waardoor je het gewoon als object kan kiezen in de editor:
     - met flash knop in de editor
         - en altijd optie om originele firmware terug te flashen
+* editor openen vanuit flash geheugen van Daisy
