@@ -69,6 +69,13 @@ static inline uint32_t rd24(const uint8_t* p) { return ((uint32_t)p[0] << 16) | 
 // Instructie: [op][dst u16][toestand u16?][ingangen u16...][imm?][ruwe bytes]. Celadressen zijn u16 (little-endian);
 // immAt(op) is waar de bytes na de celadressen beginnen.
 static inline uint8_t immAt(uint8_t op) { return (uint8_t)((NG_NSTATE[op] ? 6 : 4) + 2 * NG_NIN[op]); }
+// Draad met blokvertraging (zb.rd/zb.wr, hetzelfde object in de pool): woord 0 = schrijfplek, 1 = vooruit gelezen samples (zb.rd
+// telt op, zb.wr af), 2.. = ring van NG_BLOCK_MAX samples. zb.rd leest de sample van een blok (de blokgrootte van process(), hooguit
+// NG_BLOCK_MAX) eerder. Een stuk is nooit langer dan het blok, dus eerst een heel stuk lezen en dan schrijven kan altijd.
+static constexpr uint32_t kZbRing = NG_BLOCK_MAX;
+static inline uint32_t zbIdx(float x) { return (uint32_t)(x >= 0.0f ? x : 0.0f) % kZbRing; }   // een cel kan alles bevatten
+static inline uint32_t zbAhead(float x) { return x >= 0.0f ? (x <= (float)kZbRing ? (uint32_t)x : kZbRing) : 0u; }   // 0..kZbRing
+
 // het soort object: delay en delay.rd (een delay in een lus) zijn hetzelfde object, dus een delay die in of uit een lus gaat houdt zijn inhoud
 static inline uint8_t objType(uint8_t op) { return op == NG_DSP_DELAY_RD ? (uint8_t)NG_DSP_DELAY : op; }
 static_assert(NG_MAX_PROG / 3 + 1 < 0xFFF, "de kop van een voorbereide instructie heeft 12 bits voor haar nummer (0xFFF = geen)");
@@ -174,6 +181,7 @@ bool NodeGraph::regionOf(const uint8_t* p, Region* r) const {
   const uint8_t op = p[0];
   const uint8_t* q = p + immAt(op);
   if (op == NG_BUFFER) { r->a = rd24(q + 1); r->n = rd24(q + 4); return true; }
+  if (op == NG_ZB_RD) { r->a = rd24(q); r->n = 2 + kZbRing; return true; }   // zb.wr schrijft hetzelfde object (geen eigen gebied)
 #ifdef NG_DAISYSP
   if (isDsp(op)) { r->a = rd24(q); r->n = dsp::size(op) / 4; return true; }
 #endif
@@ -235,7 +243,7 @@ void NodeGraph::startNew(uint8_t slot) {
     Region r;
     if (!regionOf(p + pc, &r) || !isNew(slot, p + pc)) continue;
     const uint8_t op = p[pc];
-    if (op == NG_BUFFER) { memset(word(r.a), 0, r.n * sizeof(float)); continue; }   // een nieuwe buffer begint leeg
+    if (op == NG_BUFFER || op == NG_ZB_RD) { memset(word(r.a), 0, r.n * sizeof(float)); continue; }   // een nieuwe buffer/blokdraad begint leeg
 #ifdef NG_DAISYSP
     const uint8_t* q = p + pc + immAt(op);
     dsp::Buf b = {nullptr, 0};
@@ -420,6 +428,15 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, size_t ctl, uint16_t* at,
     }
     // delay.rd: de vertraging moet voor het stuk vastliggen (cel), zie process(); delay.wr: hoort bij een delay.rd op hetzelfde adres
     if (op == NG_DSP_DELAY_RD && rd16(p + pc + 4) >= NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
+    if (op == NG_ZB_WR) {                                // zb.wr: hoort bij een zb.rd op hetzelfde pooladres
+      const uint32_t a = rd24(p + pc + immAt(op));
+      bool found = false;
+      for (size_t rc = 0; rc < len && !found; rc += NG_ILEN[p[rc]]) {
+        if (NG_ILEN[p[rc]] == 0) break;
+        found = p[rc] == NG_ZB_RD && rc + NG_ILEN[p[rc]] <= len && rd24(p + rc + immAt(NG_ZB_RD)) == a;
+      }
+      if (!found) { *code = NG_ERR_BAD_ADDR; return false; }
+    }
     if (op == NG_DELAY_WR) {
 #ifdef NG_DAISYSP
       const uint32_t a = rd24(p + pc + immAt(op));
@@ -1021,6 +1038,23 @@ inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float*
       case NG_ZS: v = ST(0); ST(0) = IN(0); break;       // z buiten een lus: met toestand, draait na zijn bron
       case NG_TMP_GET: v = INP(0)[s]; break;             // eiland: sample s van een blokbuffer in de cel van de box die hem vulde
       case NG_TMP_PUT: v = IN(0); w[2].p[s] = v; break;  // eiland: de cel (dst = dezelfde cel) per sample naar de buffer
+      case NG_ZB_RD: {                                     // draad met blokvertraging: de bron van een blok eerder
+        float* const st = (float*)EXTRA.v;
+        const uint32_t D = blk_ == 0 ? 1u : (blk_ < kZbRing ? blk_ : kZbRing);
+        const uint32_t rp = zbAhead(st[1]);
+        v = st[2 + (zbIdx(st[0]) + rp + kZbRing - D) % kZbRing];
+        st[1] = (float)(rp + 1);
+        break;
+      }
+      case NG_ZB_WR: {                                     // de bron de ring in; dst (de cel van zb.rd) blijft
+        float* const st = (float*)EXTRA.v;
+        const uint32_t wi = zbIdx(st[0]), rp = zbAhead(st[1]);
+        st[2 + wi] = IN(0);
+        st[0] = (float)((wi + 1) % kZbRing);
+        st[1] = (float)(rp ? rp - 1 : 0);
+        v = *dst;
+        break;
+      }
       case NG_DELAY_WR:                                    // delay in een lus: in + feedback * y de lijn in; dst = de cel van de delay
         v = IN(2);
 #ifdef NG_DAISYSP
@@ -1370,6 +1404,26 @@ bool NodeGraph::runFast(uint8_t op, const DWord* w, uint32_t n, const float* con
       *w[1].p = o[n - 1];
       return true;
     }
+    case NG_ZB_RD: {                                     // zelfde als step(): n samples lezen, de teller n verder
+      float* const o = w[2].p ? w[2].p : junk_;
+      float* const st = (float*)w[-2].v;
+      const uint32_t D = blk_ == 0 ? 1u : (blk_ < kZbRing ? blk_ : kZbRing);
+      const uint32_t rp = zbAhead(st[1]);
+      const uint32_t at = zbIdx(st[0]) + rp + kZbRing - D;
+      for (uint32_t s = 0; s < n; s++) o[s] = st[2 + (at + s) % kZbRing];
+      st[1] = (float)(rp + n);
+      *w[1].p = o[n - 1];
+      return true;
+    }
+    case NG_ZB_WR: {
+      const Src a(w[3].u);
+      float* const st = (float*)w[-2].v;
+      const uint32_t wi = zbIdx(st[0]), rp = zbAhead(st[1]);
+      for (uint32_t s = 0; s < n; s++) st[2 + (wi + s) % kZbRing] = a.p[a.v ? s : 0];
+      st[0] = (float)((wi + n) % kZbRing);
+      st[1] = (float)(rp >= n ? rp - n : 0);
+      return true;
+    }
     case NG_ADC: {
       float* const o = w[2].p;
       const float* src = in ? in[w[-2].b[0]] : nullptr;
@@ -1492,6 +1546,7 @@ void NodeGraph::decode(uint8_t slot) {
       if (isDsp(op) || op == NG_DELAY_WR) d[-2].v = word(rd24(q + immAt(op)));
 #endif
     }
+    if (op == NG_ZB_RD || op == NG_ZB_WR) d[-2].v = word(rd24(q + immAt(op)));
     if (op == NG_NOISE) d[-2].u = 0xC39EC3u + 2u * pc;
     if (extra || nst) d[-1].p = nst ? m_ + rd16(q + 4) : nullptr;
     if (prev < 0) dfirst_[slot] = h;

@@ -69,6 +69,8 @@ HELP_KEYS = [
     ("Ctrl+A", "alles selecteren"),
     ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
     ("Delete", "selectie of geselecteerde draden verwijderen"),
+    ("B / rechtsklik op een draad", "blokvertraging aan/uit: de draad levert de bron een blok (48 samples) later, blauw gestreept; "
+                                    "een lus erdoor rekent per blok (veel sneller dan per sample) en de draad telt als een box"),
     ("cpu per box", "vinkje in de werkbalk: de MCU meet elke seconde hoeveel van een blok elke box kost en zet dat boven de box (een patcher telt zijn inhoud op); steekproeven, dus de getallen schommelen wat; kost bijna niets"),
     ("overbelast: ...", "keuzelijst in de werkbalk: wat de audio doet als de patch te zwaar is (een blok rekent langer dan het duurt): rafelig doorrekenen, een blok stilte, het vorige blok herhalen of op halve snelheid (octaaf lager); de editor blijft werken, en haal je een box weg dan herstelt alles. Wordt op de MCU bewaard"),
     ("L", "MIDI-learn voor de geselecteerde midi-box of bedieningsbox: de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
@@ -96,6 +98,7 @@ SEL = (46, 108, 232, 255)             # selectie: Max-blauw
 RED = (214, 48, 49, 255)
 GRAY = (120, 120, 120, 255)           # bijschriften op het canvas
 ORANGE = (222, 125, 0, 255)           # draad met een sample vertraging (feedback)
+BLOCK_WIRE = (0, 150, 190, 255)       # draad met blokvertraging
 GUIDE = (255, 64, 160, 130)         # doorzichtige uitlijnlijn bij het slepen
 RUBBER = (46, 108, 232, 40)
 GREEN = (36, 168, 82, 255)
@@ -146,6 +149,7 @@ KEY_N, KEY_C, KEY_V = _key("mvKey_N"), _key("mvKey_C"), _key("mvKey_V")
 KEY_UP, KEY_DOWN, KEY_TAB = _key("mvKey_Up"), _key("mvKey_Down"), _key("mvKey_Tab")
 KEY_DELETE = _key("mvKey_Delete")
 KEY_L = _key("mvKey_L")
+KEY_B = _key("mvKey_B")
 KEY_E, KEY_BACKSPACE = _key("mvKey_E"), _key("mvKey_Back")
 KEY_Z, KEY_Y, KEY_A, KEY_F, KEY_F1 = (_key("mvKey_Z"), _key("mvKey_Y"), _key("mvKey_A"), _key("mvKey_F"), _key("mvKey_F1"))
 KEY_LEFT, KEY_RIGHT = _key("mvKey_Left"), _key("mvKey_Right")
@@ -164,6 +168,7 @@ KEYS_CTRL = _mods("mvKey_LControl", "mvKey_RControl", "mvKey_Control", "mvKey_Mo
 KEYS_SHIFT = _mods("mvKey_LShift", "mvKey_RShift", "mvKey_Shift", "mvKey_ModShift")
 KEYS_ALT = _mods("mvKey_LAlt", "mvKey_RAlt", "mvKey_Alt", "mvKey_ModAlt")
 MOUSE_LEFT = getattr(dpg, "mvMouseButton_Left", 0)
+MOUSE_RIGHT = getattr(dpg, "mvMouseButton_Right", 1)
 
 
 def _any_down(keys):
@@ -247,6 +252,9 @@ class Editor:
                 dpg.add_button(label="Opslaan en laden", callback=lambda *_: self.load_answer("save"))
                 dpg.add_button(label="Laden zonder opslaan", callback=lambda *_: self.load_answer("discard"))
                 dpg.add_button(label="Annuleren", callback=lambda *_: self.load_answer("cancel"))
+        with dpg.window(tag="wire_menu", popup=True, show=False, no_title_bar=True, autosize=True):   # rechtsklik op een draad
+            dpg.add_button(tag="wire_menu_blk", label="blokvertraging aan (B)", callback=lambda *_: self.wire_menu_do("blk"))
+            dpg.add_button(label="draad verwijderen (Delete)", callback=lambda *_: self.wire_menu_do("del"))
         # Opslaan als: bestandskiezer (verborgen tot de knop)
         with dpg.file_dialog(directory_selector=False, show=False, modal=True, tag="saveas_dlg", width=640, height=420,
                              default_filename="patch", callback=self.on_save_as, cancel_callback=lambda *_: None):
@@ -343,6 +351,8 @@ class Editor:
                 self.unlearn() if shift else self.start_learn()
             elif KEY_F is not None and dpg.is_key_pressed(KEY_F):
                 self.fit_view()
+            elif KEY_B is not None and dpg.is_key_pressed(KEY_B):
+                cv.toggle_block_delay()
             step = 10 if shift else 1
             for key, dx, dy in ((KEY_LEFT, -step, 0), (KEY_RIGHT, step, 0), (KEY_UP, 0, -step), (KEY_DOWN, 0, step)):
                 if key is not None and not ctrl and cv.sel and dpg.is_key_pressed(key):
@@ -354,6 +364,8 @@ class Editor:
             if KEY_BACKSPACE is not None and dpg.is_key_pressed(KEY_BACKSPACE) and not cv.sel and not cv.sel_links:
                 self.do_leave()
 
+        if hovered and cv.edit is None and not cv.drag and dpg.is_mouse_button_clicked(MOUSE_RIGHT):
+            self.wire_menu(mx, my)
         down = bool(dpg.is_mouse_button_down(MOUSE_LEFT))
         pressed, released = down and not self._prev_down, self._prev_down and not down
         self._prev_down = down
@@ -524,6 +536,28 @@ class Editor:
             elif ev[0] == "param":
                 self.mark_dirty(0.0)                            # alleen een argument: meteen sturen
 
+    def wire_menu(self, mx, my):
+        """Rechtsklik op een draad: menuutje met blokvertraging aan/uit en verwijderen."""
+        h = self.cv.hit(mx, my)
+        if h is None or h[0] != "link":
+            return
+        link = h[1]
+        self.cv.sel, self.cv.sel_links = set(), {link}
+        self._menu_link = link
+        dpg.configure_item("wire_menu_blk", label="blokvertraging " + ("uit" if link in self.cv.graph.block_delays else "aan") + " (B)")
+        dpg.configure_item("wire_menu", pos=dpg.get_mouse_pos(local=False), show=True)
+
+    def wire_menu_do(self, what):
+        dpg.configure_item("wire_menu", show=False)
+        link = getattr(self, "_menu_link", None)
+        if link is None or link not in self.cv.graph.links:
+            return
+        if what == "blk":
+            self.cv.toggle_block_delay([link])
+        else:
+            self.cv.sel, self.cv.sel_links = set(), {link}
+            self.cv.delete_selection()
+
     def _dashed(self, p, q, col, on=6.0, off=4.0, z=1.0, thick=1.5):
         dx, dy = q[0] - p[0], q[1] - p[1]
         length = (dx * dx + dy * dy) ** 0.5
@@ -563,10 +597,13 @@ class Editor:
 
         for link in cv.graph.links:
             sel = link in cv.sel_links
-            col = SEL if sel else (ORANGE if link in cv.delays else WIRE)
+            blk = link in cv.graph.block_delays
+            col = SEL if sel else (BLOCK_WIRE if blk else (ORANGE if link in cv.delays else WIRE))
             pts = [P(q) for q in cv.link_points(link)]
             for p, q in zip(pts, pts[1:]):
-                if link in cv.delays:
+                if blk:                                       # blokvertraging: lange streepjes, dikker
+                    self._dashed(p, q, col, on=10.0, off=4.0, z=z, thick=(3.0 if sel else 2.5) * z)
+                elif link in cv.delays:
                     self._dashed(p, q, col, z=z, thick=1.5 * z)
                 else:
                     dpg.draw_line(p, q, color=col, thickness=(2.5 if sel else 1.5) * z, parent="canvas")

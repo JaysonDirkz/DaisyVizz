@@ -106,6 +106,10 @@ automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet d
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 Een lus door de **in**- of **feedback**-ingang van een `delay` heeft geen vertraagde draad nodig: de delay breekt hem zelf (eerst lezen,
 later schrijven), dus de echo komt precies `time` samples later. Zo'n lus rekent per blok (zie versie 20).
+Een draad kan ook een **blokvertraging** krijgen: selecteer hem en druk B, of rechtsklik erop. Hij levert de bron dan een blok later
+(48 samples; bij een kleinere `process()` die grootte) en wordt blauw gestreept getekend. Een lus erdoor rekent per blok in plaats van per
+sample (een lus van 20 boxen: cpu 9,0 -> 5,5 %). Zo'n draad telt als een box voor het maximum aantal nodes; hij gaat tussen twee gewone boxen
+(geen subpatch-in/uitgang, mc-box of box met meer uitgangen) en wordt met de patch bewaard (`block_delays`).
 
 ## Multikanaals nodes (mc.*)
 Een multikanaals draad is een rij cellen. De editor klapt mc-boxen bij het compileren uit naar gewone instructies, dus de firmware
@@ -124,8 +128,12 @@ automatisch de laatst gemaakte draad van die lus. Wil je het zelf bepalen, zet d
 precies een sample en wordt altijd als laatste uitgevoerd. Een lus van alleen `z`'s kan niet.
 Een lus door de **in**- of **feedback**-ingang van een `delay` heeft geen vertraagde draad nodig: de delay breekt hem zelf (eerst lezen,
 later schrijven), dus de echo komt precies `time` samples later. Zo'n lus rekent per blok (zie versie 20).
+Een draad kan ook een **blokvertraging** krijgen: selecteer hem en druk B, of rechtsklik erop. Hij levert de bron dan een blok later
+(48 samples; bij een kleinere `process()` die grootte) en wordt blauw gestreept getekend. Een lus erdoor rekent per blok in plaats van per
+sample (een lus van 20 boxen: cpu 9,0 -> 5,5 %). Zo'n draad telt als een box voor het maximum aantal nodes; hij gaat tussen twee gewone boxen
+(geen subpatch-in/uitgang, mc-box of box met meer uitgangen) en wordt met de patch bewaard (`block_delays`).
 
-## Protocol (versie 20)
+## Protocol (versie 21)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`; celadressen, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n, blokdeel)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`, `PROFILE(aan)`, `OVERLOAD(modus)`.
@@ -138,6 +146,13 @@ program change (6, nummer = programma); de CC's van een NRPN tellen dan niet los
 De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 is. Een instructie mag meer dan een uitgangscel hebben (`midi.in`: `dst` t/m `dst+3`, tabel `NG_NOUT`).
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
+
+Versie 21: **blokvertraging op een draad.** Twee nieuwe interne nodetypes: `zb.rd` (nummer 90, `[op][dst][ob][adres u24]`) en `zb.wr`
+(nummer 91, `[op][dst][ob][in][adres u24]`); de DaisySP-nodes beginnen nu bij 92. Ze delen een ring van 2 + 48 woorden in de pool
+(schrijfplek, vooruit gelezen, 48 samples; de MCU wist hem als hij nieuw is). `zb.rd` staat vooraan en leest wat D samples eerder
+geschreven is (D = de grootte van de `process()`-aanroep, hooguit 48), `zb.wr` komt na de bron en schrijft hem; `dst` van beide is de
+cel van `zb.rd` (een uitgangscel, telt als een box). `zb.wr` zonder `zb.rd` op hetzelfde adres: `ERROR(BAD_ADDR)`. Bij laden uit de
+MCU wordt het paar weer een draad met die markering.
 
 Versie 20: **delay in een lus.** Twee nieuwe interne nodetypes: `delay.wr` (nummer 89, `[op][dst][ob][in][feedback][y][adres u24]`:
 schrijft `in + feedback * y` in de delaylijn op dat adres; `dst` is de cel van de delay) en `delay.rd` (het laatste DaisySP-type,

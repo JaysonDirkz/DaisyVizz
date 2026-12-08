@@ -1,5 +1,5 @@
 {
- "protocol_version": 20,
+ "protocol_version": 21,
  "baud": 115200,
  "sample_rate": 48000,
  "report_hz": 1000,
@@ -1843,6 +1843,32 @@
   },
   {
    "id": 90,
+   "cname": "ZB_RD",
+   "name": "zb.rd",
+   "internal": true,
+   "inputs": [],
+   "doc": "intern (draad met blokvertraging): leest wat zb.wr een blok eerder schreef (een blok = de blokgrootte van process(), hooguit 48). [op][dst][ob][adres u24]: in de pool 50 woorden: schrijfplek, vooruit gelezen samples, ring van 48",
+   "out": "de bron, een blok eerder",
+   "immlen": 3
+  },
+  {
+   "id": 91,
+   "cname": "ZB_WR",
+   "name": "zb.wr",
+   "internal": true,
+   "inputs": [
+    {
+     "name": "in",
+     "default": 0,
+     "doc": "de bron van de draad"
+    }
+   ],
+   "doc": "intern (draad met blokvertraging): schrijft de bron in de ring van zb.rd op hetzelfde pooladres; dst is de cel van zb.rd",
+   "out": "de cel van zb.rd (onveranderd)",
+   "immlen": 3
+  },
+  {
+   "id": 92,
    "cname": "DSP_OSC",
    "name": "osc",
    "aliases": [
@@ -1889,7 +1915,7 @@
    "out": "het signaal (-amp..amp)"
   },
   {
-   "id": 91,
+   "id": 93,
    "cname": "DSP_FM2",
    "name": "fm2",
    "inputs": [
@@ -1922,7 +1948,7 @@
    "out": "het signaal -1..1"
   },
   {
-   "id": 92,
+   "id": 94,
    "cname": "DSP_FORMANT",
    "name": "formantosc",
    "inputs": [
@@ -1955,7 +1981,7 @@
    "out": "het signaal"
   },
   {
-   "id": 93,
+   "id": 95,
    "cname": "DSP_HARM",
    "name": "harmosc",
    "inputs": [
@@ -2030,7 +2056,7 @@
    "out": "het signaal"
   },
   {
-   "id": 94,
+   "id": 96,
    "cname": "DSP_OSCBANK",
    "name": "oscbank",
    "inputs": [
@@ -2099,7 +2125,7 @@
    "out": "het signaal"
   },
   {
-   "id": 95,
+   "id": 97,
    "cname": "DSP_VARSAW",
    "name": "varsaw",
    "inputs": [
@@ -2132,7 +2158,7 @@
    "out": "het signaal"
   },
   {
-   "id": 96,
+   "id": 98,
    "cname": "DSP_VARSHAPE",
    "name": "varshape",
    "inputs": [
@@ -2177,7 +2203,7 @@
    "out": "het signaal"
   },
   {
-   "id": 97,
+   "id": 99,
    "cname": "DSP_VOSIM",
    "name": "vosim",
    "inputs": [
@@ -2216,7 +2242,7 @@
    "out": "het signaal"
   },
   {
-   "id": 98,
+   "id": 100,
    "cname": "DSP_ZOSC",
    "name": "zosc",
    "inputs": [
@@ -2255,7 +2281,7 @@
    "out": "het signaal"
   },
   {
-   "id": 99,
+   "id": 101,
    "cname": "DSP_GRAINLET",
    "name": "grainlet",
    "inputs": [
@@ -2294,7 +2320,7 @@
    "out": "het signaal"
   },
   {
-   "id": 100,
+   "id": 102,
    "cname": "DSP_ADSR",
    "name": "adsr",
    "inputs": [
@@ -2338,7 +2364,7 @@
    "out": "de envelope 0..1"
   },
   {
-   "id": 101,
+   "id": 103,
    "cname": "DSP_ADENV",
    "name": "adenv",
    "inputs": [
@@ -2388,7 +2414,7 @@
    "out": "de envelope min..max"
   },
   {
-   "id": 102,
+   "id": 104,
    "cname": "DSP_METRO",
    "name": "metro",
    "inputs": [
@@ -2409,7 +2435,7 @@
    "out": "1 in het sample van een tik, anders 0"
   },
   {
-   "id": 103,
+   "id": 105,
    "cname": "DSP_MAYTRIG",
    "name": "maytrig",
    "inputs": [
@@ -2435,7 +2461,7 @@
    "out": "de gate als hij doorgelaten wordt, anders 0"
   },
   {
-   "id": 104,
+   "id": 106,
    "cname": "DSP_SAMPLEHOLD",
    "name": "samplehold",
    "inputs": [
@@ -2466,7 +2492,7 @@
    "out": "de vastgehouden waarde"
   },
   {
-   "id": 105,
+   "id": 107,
    "cname": "DSP_SMOOTHRAND",
    "name": "smoothrand",
    "inputs": [
@@ -2487,7 +2513,7 @@
    "out": "willekeurige waarde -1..1"
   },
   {
-   "id": 106,
+   "id": 108,
    "cname": "DSP_BASSDRUM",
    "name": "bassdrum",
    "inputs": [
@@ -2548,7 +2574,7 @@
    "out": "het signaal"
   },
   {
-   "id": 107,
+   "id": 109,
    "cname": "DSP_SNARE",
    "name": "snare",
    "inputs": [
@@ -2603,7 +2629,7 @@
    "out": "het signaal"
   },
   {
-   "id": 108,
+   "id": 110,
    "cname": "DSP_SYNTHBD",
    "name": "synthbd",
    "inputs": [
@@ -2670,7 +2696,7 @@
    "out": "het signaal"
   },
   {
-   "id": 109,
+   "id": 111,
    "cname": "DSP_SYNTHSD",
    "name": "synthsd",
    "inputs": [
@@ -2725,7 +2751,7 @@
    "out": "het signaal"
   },
   {
-   "id": 110,
+   "id": 112,
    "cname": "DSP_HIHAT",
    "name": "hihat",
    "inputs": [
@@ -2780,7 +2806,7 @@
    "out": "het signaal"
   },
   {
-   "id": 111,
+   "id": 113,
    "cname": "DSP_HIHAT_RING",
    "name": "hihat.ring",
    "inputs": [
@@ -2835,7 +2861,7 @@
    "out": "het signaal"
   },
   {
-   "id": 112,
+   "id": 114,
    "cname": "DSP_AUTOWAH",
    "name": "autowah",
    "inputs": [
@@ -2873,7 +2899,7 @@
    "out": "het signaal"
   },
   {
-   "id": 113,
+   "id": 115,
    "cname": "DSP_CHORUS",
    "name": "chorus",
    "inputs": [
@@ -2933,7 +2959,7 @@
    "out": "linkerkanaal"
   },
   {
-   "id": 114,
+   "id": 116,
    "cname": "DSP_DECIMATOR",
    "name": "decimator",
    "inputs": [
@@ -2971,7 +2997,7 @@
    "out": "het signaal"
   },
   {
-   "id": 115,
+   "id": 117,
    "cname": "DSP_FLANGER",
    "name": "flanger",
    "inputs": [
@@ -3015,7 +3041,7 @@
    "out": "het signaal"
   },
   {
-   "id": 116,
+   "id": 118,
    "cname": "DSP_OVERDRIVE",
    "name": "overdrive",
    "inputs": [
@@ -3041,7 +3067,7 @@
    "out": "het signaal"
   },
   {
-   "id": 117,
+   "id": 119,
    "cname": "DSP_PHASER",
    "name": "phaser",
    "inputs": [
@@ -3091,7 +3117,7 @@
    "out": "het signaal"
   },
   {
-   "id": 118,
+   "id": 120,
    "cname": "DSP_PITCHSHIFT",
    "name": "pitchshift",
    "inputs": [
@@ -3129,7 +3155,7 @@
    "out": "het signaal"
   },
   {
-   "id": 119,
+   "id": 121,
    "cname": "DSP_SRR",
    "name": "srr",
    "aliases": [
@@ -3158,7 +3184,7 @@
    "out": "het signaal"
   },
   {
-   "id": 120,
+   "id": 122,
    "cname": "DSP_TREMOLO",
    "name": "tremolo",
    "inputs": [
@@ -3196,7 +3222,7 @@
    "out": "het signaal"
   },
   {
-   "id": 121,
+   "id": 123,
    "cname": "DSP_WAVEFOLDER",
    "name": "wavefolder",
    "inputs": [
@@ -3228,7 +3254,7 @@
    "out": "het signaal"
   },
   {
-   "id": 122,
+   "id": 124,
    "cname": "DSP_SVF",
    "name": "svf",
    "inputs": [
@@ -3288,7 +3314,7 @@
    "out": "laagdoorlaat"
   },
   {
-   "id": 123,
+   "id": 125,
    "cname": "DSP_LADDER",
    "name": "ladder",
    "inputs": [
@@ -3338,7 +3364,7 @@
    "out": "het signaal"
   },
   {
-   "id": 124,
+   "id": 126,
    "cname": "DSP_ONEPOLE",
    "name": "onepole",
    "inputs": [
@@ -3370,7 +3396,7 @@
    "out": "het signaal"
   },
   {
-   "id": 125,
+   "id": 127,
    "cname": "DSP_SOAP",
    "name": "soap",
    "inputs": [
@@ -3412,7 +3438,7 @@
    "out": "banddoorlaat"
   },
   {
-   "id": 126,
+   "id": 128,
    "cname": "DSP_DCBLOCK",
    "name": "dcblock",
    "inputs": [
@@ -3432,7 +3458,7 @@
    "out": "het signaal zonder dc"
   },
   {
-   "id": 127,
+   "id": 129,
    "cname": "DSP_CLOCKEDNOISE",
    "name": "clockednoise",
    "inputs": [
@@ -3458,7 +3484,7 @@
    "out": "willekeurige waarde -1..1"
   },
   {
-   "id": 128,
+   "id": 130,
    "cname": "DSP_DUST",
    "name": "dust",
    "inputs": [
@@ -3479,7 +3505,7 @@
    "out": "impulsen"
   },
   {
-   "id": 129,
+   "id": 131,
    "cname": "DSP_FRACTAL",
    "name": "fractal",
    "inputs": [
@@ -3506,7 +3532,7 @@
    "out": "willekeurige waarde"
   },
   {
-   "id": 130,
+   "id": 132,
    "cname": "DSP_PARTICLE",
    "name": "particle",
    "inputs": [
@@ -3572,7 +3598,7 @@
    "out": "het signaal"
   },
   {
-   "id": 131,
+   "id": 133,
    "cname": "DSP_STRING",
    "name": "string",
    "inputs": [
@@ -3616,7 +3642,7 @@
    "out": "het signaal"
   },
   {
-   "id": 132,
+   "id": 134,
    "cname": "DSP_DRIP",
    "name": "drip",
    "inputs": [
@@ -3642,7 +3668,7 @@
    "out": "het signaal"
   },
   {
-   "id": 133,
+   "id": 135,
    "cname": "DSP_MODAL",
    "name": "modal",
    "inputs": [
@@ -3707,7 +3733,7 @@
    "out": "het signaal"
   },
   {
-   "id": 134,
+   "id": 136,
    "cname": "DSP_RESONATOR",
    "name": "resonator",
    "inputs": [
@@ -3757,7 +3783,7 @@
    "out": "het signaal"
   },
   {
-   "id": 135,
+   "id": 137,
    "cname": "DSP_STRINGVOICE",
    "name": "stringvoice",
    "inputs": [
@@ -3822,7 +3848,7 @@
    "out": "het signaal"
   },
   {
-   "id": 136,
+   "id": 138,
    "cname": "DSP_DELAY",
    "name": "delay",
    "aliases": [
@@ -3857,7 +3883,7 @@
    "out": "het vertraagde signaal"
   },
   {
-   "id": 137,
+   "id": 139,
    "cname": "DSP_LOOPER",
    "name": "looper",
    "inputs": [
@@ -3910,7 +3936,7 @@
    "out": "het signaal (lus + ingang)"
   },
   {
-   "id": 138,
+   "id": 140,
    "cname": "DSP_GRANULAR",
    "name": "granular",
    "inputs": [
@@ -3948,7 +3974,7 @@
    "out": "het signaal"
   },
   {
-   "id": 139,
+   "id": 141,
    "cname": "DSP_XFADE",
    "name": "xfade",
    "aliases": [
@@ -3988,7 +4014,7 @@
    "out": "de mix"
   },
   {
-   "id": 140,
+   "id": 142,
    "cname": "DSP_LIMITER",
    "name": "limiter",
    "inputs": [
@@ -4014,7 +4040,7 @@
    "out": "het signaal"
   },
   {
-   "id": 141,
+   "id": 143,
    "cname": "DSP_DELAY_RD",
    "name": "delay.rd",
    "internal": true,

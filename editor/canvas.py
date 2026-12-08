@@ -375,6 +375,7 @@ class Canvas:
         keep = root._next_uid
         root.nodes, root.links, root.outlets = g.nodes, g.links, g.outlets
         root.fixed_delays = g.fixed_delays
+        root.block_delays = g.block_delays
         root._next_uid = max(keep, g._next_uid)
         while self.path:                                   # de subpatch waar je in zat bestaat misschien niet meer
             try:
@@ -734,7 +735,7 @@ class Canvas:
         """Haalt de draad los aan het ene uiteinde ('inlet' = de ingangskant komt los) en laat hem aan de muis hangen.
         Loslaten op een ingang/uitgang sluit hem daar aan, loslaten op niets zet hem terug."""
         src, dst, slot = link
-        orig = (src, dst, slot, self.graph.outlet_of(link), link in self.graph.fixed_delays)
+        orig = (src, dst, slot, self.graph.outlet_of(link), link in self.graph.fixed_delays, link in self.graph.block_delays)
         self.graph.disconnect(*link)
         if end == "inlet":
             return {"kind": "link", "src": src, "outlet": orig[3], "cur": cur, "rewire": orig}
@@ -873,10 +874,12 @@ class Canvas:
         finally:
             rw = d.get("rewire") if d else None
             if rw and set(self.graph.links) == set(before):          # niet opnieuw aangesloten: de draad terugzetten
-                s0, d0, slot0, out0, delayed = rw
+                s0, d0, slot0, out0, delayed, blk = rw
                 self.graph.connect(s0, d0, slot0, out0)
                 if delayed:
                     self.graph.fixed_delays.add((s0, d0, slot0))
+                if blk:
+                    self.graph.block_delays.add((s0, d0, slot0))
             elif rw:
                 self.events.append(("structure",))
 
@@ -1019,6 +1022,21 @@ class Canvas:
         return len(bridges)
 
     @_action
+    def toggle_block_delay(self, links=None):
+        """Blokvertraging aan/uit op de geselecteerde draden (of `links`): allemaal aan, of uit als ze al allemaal aan staan."""
+        g = self.graph
+        links = [l for l in (self.sel_links if links is None else links) if l in set(g.links)]
+        if not links:
+            self.msg = "selecteer een draad voor blokvertraging (B)"
+            return
+        on = not all(l in g.block_delays for l in links)
+        msgs = [g.toggle_block_delay(l) for l in links if (l in g.block_delays) != on]
+        bad = [m for m in msgs if not m.startswith("blokvertraging")]
+        self.msg = bad[0] if bad else msgs[0] if len(msgs) == 1 else f"blokvertraging {'aan' if on else 'uit'} op {len(msgs)} draden"
+        if len(bad) < len(msgs):
+            self.events.append(("structure",))
+
+    @_action
     def delete_selection(self):
         changed = False
         if self.sel_links:
@@ -1149,6 +1167,8 @@ class Canvas:
                 sub.connect(new[s_], new[d_], slot, g.outlet_of(link))
                 if link in g.fixed_delays:
                     sub.fixed_delays.add((new[s_], new[d_], slot))
+                if link in g.block_delays:
+                    sub.block_delays.add((new[s_], new[d_], slot))
 
         order_in = sorted(ins, key=lambda k: (min(sub.nodes[new[u]]["pos"][0] for u, _ in ins[k]), k))
         last = -1e9

@@ -132,6 +132,19 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   Gemeten (bench, cycli per blok van 48, `_isl` = alles per sample zoals voor C): echo met 20 boxen in de lus 52338 -> 30771 (cpu
   10,9 -> 6,4 %; zonder de vaste ~12400 van `process()` 2,2 keer zo snel); Karplus-achtig (delay 109, z-middeling) 36041 -> 26905
   (1,6 keer). `delay.rd` en `delay.wr` gaan nog via de algemene lussen (een aanroep per sample); eigen blokkernels kunnen nog wat geven.
+- **Blokvertraging op een draad (B, protocol 21).** Een lus zonder delay moet per sample (een eiland). Een draad met blokvertraging
+  (de gebruiker zet hem: B of rechtsklik) breekt de lus met een vertraging van een blok: `zb.rd` (vooraan, met de andere lezers van de
+  vorige sample) leest, `zb.wr` (na de bron) schrijft. D = `blk_` (de grootte van de `process()`-aanroep, hooguit 48), dus de stukken van
+  `process()` (hooguit 48 en nooit langer dan de aanroep) zijn nooit langer dan D en lezen-voor-schrijven klopt altijd, zonder
+  `dlim_`. Zelfde rekenregel als C: een ring (48 samples) met schrijfplek en een teller `rp` (vooruit gelezen); `zb.rd` leest
+  `ring[(wi + rp + 48 - D) % 48]`, `zb.wr` schrijft `ring[wi]`. Eigen blokkernels in `runFast()`. Gekozen: een blok (niet instelbaar),
+  en de ring in de pool (`regionOf`, gewist bij nieuw) in plaats van toestandscellen, zodat het aantal blokdraden niet apart begrensd
+  is: de cel van `zb.rd` is een uitgangscel en telt mee voor het maximum aantal nodes. De editor bewaart de markering in de patch
+  (`block_delays`), neemt hem mee bij herverbinden en samennemen, en `adopt`/`recall` maken van een `zb.rd`/`zb.wr`-paar (zelfde adres)
+  weer een draad. Tests: `test_block_wire` (precies een blok bij bs 48/16/5/1 en 100 -> 48; echo's om de 48; per blok, geen eiland;
+  adopt en recall; validatie; blok == per sample; ring wissen; telt als box) en canvas-tests (B, undo, herverbinden, samennemen).
+  Gemeten (bench, lus van 20 `*` terug naar `+`): met blokdraad 26401 cycli per blok van 48 (cpu 5,5 %), met een gewone vertraagde
+  draad (eiland) 43647 (9,0 %): 1,65 keer zo snel. Bij bs4 is D = 4 en is het voordeel weg (56732 tegen 57837).
 
 ## 5. Bytecode en protocol
 

@@ -32,6 +32,10 @@ ZS = next(n for n in SPEC["nodes"] if n["name"] == "z.blk")            # z buite
 DELAY_RD = next(n for n in SPEC["nodes"] if n["name"] == "delay.rd")   # delay in een lus: lezen (vooraan) ...
 DELAY_WR = next(n for n in SPEC["nodes"] if n["name"] == "delay.wr")   # ... en schrijven (na de bron van in/feedback)
 DELAY_ID = LOOKUP["delay"]["id"]
+ZB_RD = next(n for n in SPEC["nodes"] if n["name"] == "zb.rd")         # draad met blokvertraging: lezen (vooraan) ...
+ZB_WR = next(n for n in SPEC["nodes"] if n["name"] == "zb.wr")         # ... en de bron schrijven (na de bron)
+ZB_WORDS = 2 + SPEC["limits"]["block_max"]          # pool-woorden per blokdraad (schrijfplek, vooruit gelezen, ring)
+ZB_IDS = 10 ** 9                                   # nummers van de lees/schrijfdelen van blokdraden in de compiler (negatief)
 DELAY_LATE = (0, 2)                                # ingangen van delay die pas bij het schrijven nodig zijn (in, feedback)
 
 
@@ -169,8 +173,8 @@ def control_rate(g, an, nodes, spec_of) -> set:
         ctrl = set()
         for u in an.order:
             name = names[u]
-            if not all(spec_of[l[0]]["kind"] == "const" or (l[0] in ctrl and pos[l[0]] < pos[u] and l not in an.broken)
-                       for l in ins.get(u, ())):
+            if not all((spec_of[l[0]]["kind"] == "const" or (l[0] in ctrl and pos[l[0]] < pos[u] and l not in an.broken))
+                       and l not in g.block_delays for l in ins.get(u, ())):
                 continue
             if name in CTRL_SOURCES or name in CTRL_PURE or (name in ("read", "write") and buf(u) in safe):
                 ctrl.add(u)
@@ -458,6 +462,7 @@ class Graph:
         self.nodes = {}     # uid -> {"type": int, "args": [float, ...], "pos": (x, y)}
         self.links = []     # (src_uid, dst_uid, slot), in volgorde van aanmaken
         self.fixed_delays = set()   # draden die vast een sample vertraging hebben (bij het laden uit de MCU)
+        self.block_delays = set()   # draden met een blokvertraging (zelf gekozen): de lezer krijgt de bron van een blok eerder
         self.outlets = {}   # draad -> uitgangsnummer van de bron, alleen als dat niet 0 is (mc.split heeft er meer dan een)
         self._next_uid = 1
 
@@ -478,6 +483,7 @@ class Graph:
         self.nodes.pop(uid, None)
         self.links = [l for l in self.links if uid not in (l[0], l[1])]
         self.fixed_delays = {l for l in self.fixed_delays if uid not in (l[0], l[1])}
+        self.block_delays = {l for l in self.block_delays if uid not in (l[0], l[1])}
         self._sync_outlets()
 
     def set_args(self, uid: int, args):
@@ -498,6 +504,7 @@ class Graph:
         if outlet >= max(1, n_outlets_of(self.nodes[src], TYPES[self.nodes[src]["type"]])):
             raise GraphError("deze node heeft die uitgang niet", src)
         self.fixed_delays = {l for l in self.fixed_delays if not (l[1] == dst and l[2] == slot)}
+        self.block_delays = {l for l in self.block_delays if not (l[1] == dst and l[2] == slot)}
         self.links = [l for l in self.links if not (l[1] == dst and l[2] == slot)]  # een draad per ingang
         self.links.append((src, dst, slot))
         self._sync_outlets()
@@ -507,6 +514,7 @@ class Graph:
     def disconnect(self, src: int, dst: int, slot: int):
         self.links = [l for l in self.links if l != (src, dst, slot)]
         self.fixed_delays.discard((src, dst, slot))
+        self.block_delays.discard((src, dst, slot))
         self._sync_outlets()
 
     def prune_links(self) -> bool:
@@ -517,8 +525,33 @@ class Graph:
         changed = len(keep) != len(self.links)
         self.links = keep
         self.fixed_delays = {l for l in self.fixed_delays if l in set(keep)}
+        self.block_delays = {l for l in self.block_delays if l in set(keep)}
         self._sync_outlets()
         return changed
+
+    def block_delay_ok(self, link) -> str:
+        """Waarom deze draad geen blokvertraging kan krijgen ('' = kan wel): alleen tussen twee gewone boxen met een kanaal."""
+        src, dst, _slot = link
+        for u in (src, dst):
+            sp = TYPES[self.nodes[u]["type"]]
+            if sp["kind"] in ("sub", "port", "virtual") or mc_role(sp) == "chan" or n_outs(sp) > 1:
+                return "blokvertraging kan alleen op een draad tussen twee gewone boxen (geen subpatch, mc of box met meer uitgangen)"
+        return ""
+
+    def toggle_block_delay(self, link) -> str:
+        """Blokvertraging op een draad aan/uit. Geeft een melding."""
+        link = tuple(link)
+        if link not in self.links:
+            return ""
+        if link in self.block_delays:
+            self.block_delays.discard(link)
+            return "blokvertraging uit"
+        why = self.block_delay_ok(link)
+        if why:
+            return why
+        self.block_delays.add(link)
+        self.fixed_delays.discard(link)
+        return "blokvertraging aan: de draad levert de bron van een blok eerder (een lus erdoor rekent per blok)"
 
     # ---- analyse ----------------------------------------------------------
     def analyze(self) -> Analysis:
@@ -528,7 +561,8 @@ class Graph:
         ops = [u for u, n in self.nodes.items() if TYPES[n["type"]]["kind"] in ("op", "mc")]
         zs = [u for u, n in self.nodes.items() if TYPES[n["type"]]["kind"] == "delay"]
         opset = set(ops)
-        indexed = [(i, l) for i, l in enumerate(self.links) if l[0] in opset and l[1] in opset]
+        # een draad met blokvertraging telt niet voor de volgorde (de lezer krijgt de bron van een blok eerder) en is nooit vertraagd
+        indexed = [(i, l) for i, l in enumerate(self.links) if l[0] in opset and l[1] in opset and l not in self.block_delays]
         broken = {l for _, l in indexed if l in self.fixed_delays and not delay_late(self, l)}
         cut = set()                                      # draden naar in/feedback van een delay die een lus breken
         while True:
@@ -631,6 +665,7 @@ class Graph:
             "links": [list(l) for l in self.links],
             "outlets": [list(l) + [o] for l, o in sorted(self.outlets.items())],
             "fixed_delays": sorted(list(l) for l in self.fixed_delays),
+            **({"block_delays": sorted(list(l) for l in self.block_delays)} if self.block_delays else {}),
         }
 
     @classmethod
@@ -654,6 +689,7 @@ class Graph:
         for s, d, slot in data["links"]:
             g.connect(s, d, slot, outs.get((s, d, slot), 0))
         g.fixed_delays = {tuple(l) for l in data.get("fixed_delays", []) if tuple(l) in set(g.links)}
+        g.block_delays = {tuple(l) for l in data.get("block_delays", []) if tuple(l) in set(g.links)}
         return g
 
 
@@ -721,6 +757,8 @@ def flatten(root: "Graph"):
                 flat.outlets[fl] = src[1]
             if link in ctx.g.fixed_delays and src[0] == fid(ctx, s):
                 flat.fixed_delays.add(fl)
+            if link in ctx.g.block_delays and src[0] == fid(ctx, s):
+                flat.block_delays.add(fl)
         for child in ctx.children.values():
             wire(child)
 
@@ -764,6 +802,7 @@ class _State:
         self.bufs = {}           # buffernaam -> (adres, grootte) in woorden in de pool; blijft staan zolang de grootte gelijk is
         self.dsp = {}            # uid -> (type, adres, buffer) van een DaisySP-box: het object op de MCU (buffer = (adres, grootte) of None)
         self.binds = {}          # uid van een bedieningsbox -> (cel van zijn midi.bind, (ch, num, modus, lo, hi als raw, doelcel))
+        self.bw = {}             # draad met blokvertraging -> (cel van zb.rd, adres van de ring in de pool): blijft zolang de draad blijft
 
 
 class Device:
@@ -821,7 +860,8 @@ class Device:
     def regions(self, s=None):
         """[(adres, woorden)] van alles wat de indeling `s` (standaard de huidige) in de pool zet, na de cellen."""
         s = s or self._s
-        return [tuple(v) for v in s.bufs.values()] + [(a, self.dsp_words(t)) for (t, a, _b) in s.dsp.values()]
+        return [tuple(v) for v in s.bufs.values()] + [(a, self.dsp_words(t)) for (t, a, _b) in s.dsp.values()] + \
+            [(a, ZB_WORDS) for (_c, a) in s.bw.values()]
 
     def mem_usage(self):
         """(bytes in gebruik, bytes in de pool): cellen, objecten en buffers."""
@@ -911,8 +951,8 @@ class Device:
         virtual = {u for u, sp in spec_of.items() if sp["kind"] == "virtual"}
         real = sorted(u for u in nodes if u not in virtual)
         nch = {u: (len(mc_channels(nodes[u], spec_of[u])) if mc_role(spec_of[u]) == "chan" else n_outs(spec_of[u])) for u in real}
-        if sum(nch.values()) > self.out_cells:
-            raise GraphError(f"te veel nodes: {sum(nch.values())} (max {self.out_cells})")
+        if sum(nch.values()) + len(g.block_delays) > self.out_cells:   # een draad met blokvertraging telt als een box (een uitgangscel)
+            raise GraphError(f"te veel nodes: {sum(nch.values()) + len(g.block_delays)} (max {self.out_cells})")
         resolved = {uid: g.resolve_args(uid) for uid in real}
         # De pool: wat het draaiende programma gebruikt blijft bezet tot de wissel (de MCU start nieuwe objecten en wist nieuwe
         # buffers voordat het oude programma stopt), dus geheugen dat nu vrijkomt wordt pas bij een volgende compilatie weer uitgedeeld.
@@ -980,6 +1020,13 @@ class Device:
                     seen_links.add((rs, dst, slot))
                     eg.links.append((rs, dst, slot))
         eg.fixed_delays = {l for l in g.fixed_delays if l in seen_links}
+        for l in g.block_delays:
+            why = g.block_delay_ok(l)
+            if why:
+                raise GraphError(why, l[1])
+        eg.block_delays = {l for l in g.block_delays if l in seen_links}
+        if eg.block_delays and self.supported is not None and not {ZB_RD["id"], ZB_WR["id"]} <= self.supported:
+            raise GraphError("de MCU-firmware kent blokvertraging op een draad niet (firmware bijwerken)", min(eg.block_delays)[1])
         an = eg.analyze()
 
         # cellen die vorige keer vrijkwamen zijn nu pas herbruikbaar
@@ -1034,6 +1081,28 @@ class Device:
                         writes[base + k] = 0
                         fresh.add(base + k)
                     s.blocks[uid] = (base, spec["state"])
+
+        # draden met blokvertraging: een uitgangscel voor zb.rd (telt als een box) en een ring in de pool (gedeeld met zb.wr; de MCU
+        # wist hem als hij nieuw is); beide blijven zolang de draad blijft
+        for l in list(s.bw):
+            if l not in eg.block_delays:
+                s.pend.add(s.bw.pop(l)[0])               # de ring komt vrij met de volgende compilatie (busy is al gemaakt)
+        for l in sorted(eg.block_delays):
+            if l in s.bw:
+                continue
+            c = self._lowest(s.free, below=self.out_cells)
+            if c is None:
+                raise GraphError("geen vrije cel voor een draad met blokvertraging", l[1])
+            s.free.discard(c)
+            writes[c] = 0
+            fresh.add(c)
+            s.bw[l] = (c, self._alloc(busy, ZB_WORDS, True, "blokvertraging", l[1]))
+        bw_id = {}                                       # draad -> (nummer zb.rd, nummer zb.wr) in deze compilatie (negatief)
+        bw_of = {}                                       # nummer -> (draad, 'rd'/'wr')
+        for k, l in enumerate(sorted(eg.block_delays)):
+            bw_id[l] = (-(ZB_IDS + 2 * k), -(ZB_IDS + 2 * k + 1))
+            bw_of[bw_id[l][0]], bw_of[bw_id[l][1]] = (l, "rd"), (l, "wr")
+        bw_in = {(l[1], l[2]): s.bw[l][0] for l in eg.block_delays}   # (lezer, ingang) -> cel van zb.rd
 
         # MIDI-learn op bedieningsboxen: per box een midi.bind-instructie met een eigen cel (de laatst geziene MIDI-waarde + 1).
         # Een nieuwe of gewijzigde koppeling krijgt een nieuwe cel (0), zodat de box pas bij het volgende bericht meegaat.
@@ -1094,6 +1163,8 @@ class Device:
 
         def inlist(u, slot, n, default_raw):
             """De n kanalen voor een ingang: te veel kanalen vallen af, te weinig: het laatste wordt herhaald."""
+            if (u, slot) in bw_in:                       # draad met blokvertraging: de cel van zb.rd
+                return [bw_in[(u, slot)]] * n
             w = by_dst.get((u, slot))
             full = chan(w[0], w[1]) if w else []
             if not full:
@@ -1104,7 +1175,15 @@ class Device:
         # sampledeel in blokken (een box rekent een heel stuk achter elkaar, via tijdelijke buffers) en eilanden (lussen e.d., per sample)
         def emit(uid, zs=False):
             """De instructie(s) van een box (een per kanaal bij een multikanaals box); zs: een z die buiten een lus per blok draait.
-            -uid (negatief): het schrijfdeel van een gesplitste delay."""
+            -uid (negatief): het schrijfdeel van een gesplitste delay; bw_of: lees/schrijfdeel van een draad met blokvertraging."""
+            if uid in bw_of:
+                l, part = bw_of[uid]
+                c, at = s.bw[l]
+                adr = list(at.to_bytes(3, "big"))
+                if part == "rd":
+                    return [[ZB_RD["id"], ("a", c), OB] + adr]
+                w = by_dst[(l[1], l[2])]
+                return [[ZB_WR["id"], ("a", c), OB, _addr(chan(w[0], w[1])[0])] + adr]
             if uid < 0 or uid in split:
                 d = -uid if uid < 0 else uid
                 raws_d = resolved[d][0]
@@ -1160,13 +1239,13 @@ class Device:
         split = {}
         comp_of = {}
         if any(spec_of[u]["id"] == DELAY_ID for u in sample):
-            for k, comp in enumerate(_tarjan(sample, [l for l in eg.links if l[0] in sset and l[1] in sset])):
+            for k, comp in enumerate(_tarjan(sample, [l for l in eg.links if l[0] in sset and l[1] in sset and l not in eg.block_delays])):
                 for x in comp:
                     comp_of[x] = k
         for u in sample:
             if spec_of[u]["id"] != DELAY_ID:
                 continue
-            late = [l[0] for l in eg.links if l[1] == u and l[2] in DELAY_LATE and l[0] in sset]
+            late = [l[0] for l in eg.links if l[1] == u and l[2] in DELAY_LATE and l[0] in sset and l not in eg.block_delays]
             # een z telt niet voor de plek: die rekent per sample als laatste, zijn cel is tot dan de vorige sample
             late_nz = [x for x in late if spec_of[x]["kind"] != "delay"]
             if not any(apos[x] >= apos[u] for x in late_nz) and not any(comp_of[x] == comp_of[u] for x in late):
@@ -1174,19 +1253,37 @@ class Device:
             if self.supported is not None and not {DELAY_RD["id"], DELAY_WR["id"]} <= self.supported:
                 raise GraphError("de MCU-firmware kent een delay in een lus niet (firmware bijwerken)", u)
             split[u] = max(late_nz + [u], key=apos.get)  # delay.wr komt direct na deze box (voor de z's)
-        sample_x = []                                    # het sampledeel met de schrijfdelen erbij
+        # het sampledeel met de schrijfdelen erbij; blokdraden: zb.rd vooraan (voor alles, dus ook voor zijn zb.wr), zb.wr na de bron
+        sample_x = []
+        for k, l in enumerate(sorted(eg.block_delays)):
+            sample_x.append(bw_id[l][0])
+            apos[bw_id[l][0]] = -1.0 - (len(eg.block_delays) - k) * 1e-3
         for u in sample:
             sample_x.append(u)
             for d, after in sorted(split.items(), key=lambda kv: apos[kv[0]]):
                 if after == u:
                     sample_x.append(-d)
                     apos[-d] = apos[u] + 0.5
+        for k, l in enumerate(sorted(eg.block_delays)):
+            wid = bw_id[l][1]
+            if l[0] in sset:                             # na de bron (en voor de z's)
+                at = sample_x.index(l[0]) + 1
+                apos[wid] = apos[l[0]] + 0.25
+            else:                                        # bron uit het blokdeel of een constante: direct na de zb.rd's
+                at = len(eg.block_delays)
+                apos[wid] = -0.5 + k * 1e-3
+            sample_x.insert(at, wid)
         blocks_ok = self.supported is None or {TMP_GET["id"], TMP_PUT["id"], ZS["id"]} <= self.supported
         segs = [(True, sample_x)]                        # zonder blokuitvoering (oude firmware): alles per sample, als vroeger
         if blocks_ok and sample:
             edges = set()
             for l in eg.links:
-                if l[0] in sset and l[1] in sset:
+                if l in eg.block_delays:                 # blokdraad: bron -> zb.wr, zb.rd -> lezer, zb.rd voor zb.wr
+                    rd_, wr_ = bw_id[l]
+                    edges |= {(rd_, l[1] if l[1] not in split or l[2] not in DELAY_LATE else -l[1]), (rd_, wr_)}
+                    if l[0] in sset:
+                        edges.add((l[0], wr_))
+                elif l[0] in sset and l[1] in sset:
                     edges.add((l[0], -l[1] if l[1] in split and l[2] in DELAY_LATE else l[1]))
             edges |= {(d, -d) for d in split}
             together = [{l[0], l[1]} for l in an.broken if l[0] in sset and l[1] in sset]
@@ -1224,12 +1321,12 @@ class Device:
             for k, (isl, us) in enumerate(segs):
                 for uid in us:
                     zs = not isl and uid > 0 and spec_of[uid]["kind"] == "delay"
-                    box = -uid if uid < 0 else uid
+                    box = (bw_of[uid][0][1] if bw_of[uid][1] == "rd" else bw_of[uid][0][0]) if uid in bw_of else (-uid if uid < 0 else uid)
                     L += [{"b": b, "uid": box, "mode": "isl" if isl else "blk", "seg": k} for b in emit(uid, zs)]
             ncs = len([x for x in L if x["mode"] == "ctrl"])
 
             def outs(x):
-                if x["b"][0] == DELAY_WR["id"]:
+                if x["b"][0] in (DELAY_WR["id"], ZB_WR["id"]):
                     return []                            # schrijft alleen y terug in de cel van de delay (delay.rd maakt hem)
                 return [x["b"][1][1] + k for k in range(max(1, len(TYPES[x["b"][0]]["outs"])))]
 
@@ -1435,6 +1532,7 @@ class Device:
         instrs, pc = [], 0
         tmp_cell = {}                                 # tijdelijke buffer -> de cel die hij per sample draagt (blokuitvoering)
         rd_at = {}                                    # delay in een lus: objectadres -> de delay (delay.rd), delay.wr vult in/feedback
+        zb_rd, zb_wr = {}, {}                         # blokdraad: adres van de ring -> cel van zb.rd / bronscel van zb.wr
         while pc < len(prog):
             spec = TYPES.get(prog[pc])
             if spec is None or spec["kind"] in ("const", "mc", "virtual"):
@@ -1454,6 +1552,16 @@ class Device:
             if spec is TMP_GET or spec is TMP_PUT:    # alleen vervoer tussen blokken en eilanden, geen box
                 if spec is TMP_PUT:
                     tmp_cell[obuf] = ins[0]
+                pc += il
+                continue
+            if spec is ZB_RD or spec is ZB_WR:        # draad met blokvertraging: wordt weer een draad (met die markering)
+                at = int.from_bytes(bytes(prog[pc + ia:pc + ia + 3]), "big")
+                if spec is ZB_RD:
+                    zb_rd[at] = u(pc + 1)
+                    if obuf != OB_NONE:                   # zb.rd vult ook een tijdelijke buffer voor een blok erna
+                        tmp_cell[obuf] = u(pc + 1)
+                else:
+                    zb_wr[at] = ins[0]
                 pc += il
                 continue
             if spec is DELAY_WR:                      # schrijfdeel van een delay in een lus: in en feedback horen bij de delay
@@ -1477,6 +1585,10 @@ class Device:
             pc += il
         if any(c is None for i in instrs for c in i["ins"]):
             raise GraphError("delay.rd zonder delay.wr in het programma op de MCU")
+        if set(zb_rd) != set(zb_wr):
+            raise GraphError("zb.rd zonder zb.wr (of omgekeerd) in het programma op de MCU")
+        zb_src = {zb_rd[b]: (zb_wr[b], b) for b in zb_rd}   # cel van zb.rd -> (bronscel, adres van de ring)
+        zb_links = {}                                 # (bron, lezer, ingang) -> (cel van zb.rd, adres van de ring)
         bind_ins = [i for i in instrs if i["spec"] is BIND]          # MIDI-learn: horen bij een bedieningsbox, zijn geen eigen box
         instrs = [i for i in instrs if i["spec"] is not BIND]
         # multikanaals boxes: de instructies van hun kanalen weer samenvoegen
@@ -1570,6 +1682,15 @@ class Device:
                 continue
             vals, links = [], []
             for slot, c in enumerate(ins["ins"]):
+                if c in zb_src:                       # leest een blokdraad: de draad komt van de bron van zb.wr
+                    c_rd, (c, b) = c, zb_src[c]
+                    if c >= self.cells or not (by_cell.get(c) is not None or is_box(c)):
+                        raise GraphError("blokdraad zonder bronbox in het programma op de MCU")
+                    src = box_at(c)
+                    links.append((src, ins["uid"], slot, c - first_cell[src] if TYPES[g.nodes[src]["type"]]["outs"] else 0))
+                    vals.append(None)
+                    zb_links[(src, ins["uid"], slot)] = (c_rd, b)
+                    continue
                 if c >= self.cells:
                     raise GraphError("adres buiten het geheugen")
                 w = edge_in.get((ins["dst"], slot))
@@ -1614,7 +1735,10 @@ class Device:
         for src, out, d, slot in edges:               # draden naar mc.combine / mc.split
             if d >= VREF:
                 g.connect(ref_uid(src), vref[d], slot, out)
+        g.block_delays = set(zb_links)
         for l in g.links:                             # achterwaartse draden tussen gewone nodes waren vertraagd
+            if l in g.block_delays:
+                continue
             sk, dk = index[l[0]], index[l[1]]
             if sk >= 0 and dk >= 0 and TYPES[g.nodes[l[0]]["type"]]["kind"] in ("op", "mc") \
                     and TYPES[g.nodes[l[1]]["type"]]["kind"] in ("op", "mc") and sk >= dk and not delay_late(g, l):
@@ -1653,6 +1777,9 @@ class Device:
                     raise GraphError("toestandscellen buiten het geheugen")
                 s.blocks[ins["uid"]] = (ins["st"], n)
                 s.free -= set(range(ins["st"], ins["st"] + n))
+        for l, (c, at) in zb_links.items():          # blokdraden houden hun cel en hun ring (en de inhoud daarvan)
+            s.bw[l] = (c, at)
+            s.free.discard(c)
         src_kind = {v: k for k, v in BIND_SRC.items()}
         src_kind[3] = "note"
         for ins in bind_ins:
@@ -1713,7 +1840,7 @@ class Device:
             s = _State(self.out_cells, self.cells)
             s.consts, s.shadow, s.free, s.pend = dict(a.consts), dict(a.shadow), set(a.free), set(a.pend)
             s.bufs = {str(k): (int(v[0]), int(v[1])) for k, v in rec.get("bufs", {}).items()}
-            used = set()
+            used, au2f = set(), {}
             for key, cl in rec["cells"].items():
                 f, cl = int(key), [int(x) for x in cl]
                 n = flat.nodes.get(f)
@@ -1730,6 +1857,7 @@ class Device:
                     if au in a.binds:
                         s.binds[f] = a.binds[au]
                     used.add(au)
+                    au2f[au] = f
                 else:                                       # een const-box die nergens op aangesloten is (staat niet in het programma)
                     if any(c not in s.free for c in cl) or not holds_value(TYPES[n["type"]]):
                         raise GraphError("opgeslagen patch klopt niet met het programma op de MCU")
@@ -1738,6 +1866,7 @@ class Device:
                 s.out[f], s.chs[f] = (cl[0], n["type"]), cl
             if set(a.out) - used:
                 raise GraphError("op de MCU staan boxes die niet in de opgeslagen patch zitten")
+            s.bw = {(au2f[src], au2f[dst], slot): v for (src, dst, slot), v in a.bw.items()}   # blokdraden: zelfde cel en ring
             for f, n in walk_fids(g):                       # bedieningsboxen: de stand op de MCU telt
                 if TYPES[n["type"]].get("widget") in VALUE_WIDGETS and f in s.out:
                     n["val"] = from_raw(cells[s.out[f][0]])

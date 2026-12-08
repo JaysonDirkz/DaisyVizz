@@ -613,6 +613,36 @@ check("opnieuw maken wist de vaste vertraging", g.fixed_delays == set())
 g.fixed_delays.add((q, p, 0)); g.remove_node(q)
 check("verwijderen van een node ruimt op", g.fixed_delays == set())
 
+# blokvertraging op een draad (toets B / rechtsklikmenu): aan/uit, ongedaan maken, herverbinden, samennemen
+cv = Canvas()
+a_ = make(cv, "adc 0", 20, 20); m_ = make(cv, "* 0.5", 20, 120); d_ = make(cv, "dac 0", 20, 220)
+mid = wire(cv, a_, m_); wire(cv, m_, d_)
+cv.sel, cv.sel_links = set(), set()
+cv.toggle_block_delay()
+check("blokvertraging zonder draad: melding", "selecteer een draad" in cv.msg, cv.msg)
+cv.sel_links = {(a_, m_, 0)}; cv.toggle_block_delay()
+check("blokvertraging aan", cv.graph.block_delays == {(a_, m_, 0)} and "aan" in cv.msg, cv.msg)
+cv.undo()
+check("blokvertraging: ongedaan maken", cv.graph.block_delays == set())
+cv.redo()
+check("blokvertraging: opnieuw", cv.graph.block_delays == {(a_, m_, 0)})
+cv.sel_links = {(a_, m_, 0), (m_, d_, 0)}; cv.toggle_block_delay()
+check("twee draden: allebei aan", cv.graph.block_delays == {(a_, m_, 0), (m_, d_, 0)}, cv.msg)
+cv.toggle_block_delay()
+check("twee draden: allebei uit", cv.graph.block_delays == set(), cv.msg)
+cv.toggle_block_delay([(a_, m_, 0)])
+cv.sel_links = {(a_, m_, 0)}
+ends = cv.link_points((a_, m_, 0))
+cv.mouse_down(*ends[-1]); cv.mouse_up(300, 300)
+check("draadeinde loslaten op niets: blokvertraging blijft", (a_, m_, 0) in cv.graph.links and (a_, m_, 0) in cv.graph.block_delays,
+      (cv.graph.links, cv.graph.block_delays))
+cv.sel, cv.sel_links = {a_, m_}, set()
+cv.encapsulate()
+sub_ = next(n["sub"] for n in cv.graph.nodes.values() if n.get("sub") is not None)
+check("samennemen: de blokdraad gaat mee het subpatch in", len(sub_.block_delays) == 1, sub_.block_delays)
+from compiler import Graph as G3, Device as D3  # noqa: E402
+check("blokdraad in een subpatch: compileert", D3().compile(G3.from_dict(cv.root.to_dict())) is not None)
+
 # ---- keuzelijst ---------------------------------------------------------------------------------
 check("suggesties: prefix", [x[0] for x in suggestions("cli")] == ["clip"])
 check("suggesties: leeg en na spatie niets", suggestions("") == [] and suggestions("clip ") == [] and suggestions("clip 0") == [])

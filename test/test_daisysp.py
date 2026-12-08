@@ -582,6 +582,164 @@ def _loop_two(g):
     g.connect(d2, g.add_node("dac", [1]), 0)
 
 
+def _bw_loop(g, fb=0.5):
+    """adc 0 -> + -> * fb -> (blokdraad) -> terug naar +; + naar dac 0. De lus loopt via een draad met blokvertraging."""
+    a = g.add_node("adc", [0])
+    p = g.add_node("+")
+    m = g.add_node("*", [fb])
+    g.connect(a, p, 0)
+    g.connect(p, m, 0)
+    g.connect(m, p, 1)
+    msg = g.toggle_block_delay((m, p, 1))
+    g.connect(p, g.add_node("dac", [0]), 0)
+    return (m, p, 1), msg
+
+
+def test_block_wire(h):
+    """Optie B: een draad met blokvertraging levert de bron een blok (de grootte van process(), hooguit 48) later; een lus erdoor
+    rekent per blok, de ring zit in de pool en de draad telt als een box."""
+    from compiler import TMP_GET, TMP_PUT, ZS, ZB_WR, ZB_WORDS
+    import dataclasses
+    # rechte draad adc -> dac met blokvertraging: precies een blok later, ook bij kleinere process()-groottes
+    for n in (48, 16, 5, 1):
+        g = Graph()
+        a = g.add_node("adc", [0]); d = g.add_node("dac", [0]); g.connect(a, d, 0)
+        g.toggle_block_delay((a, d, 0))
+        dev, c = load(h, g)
+        names = [x for _p, x, _o in _instrs(c.program)]
+        ok(f"blokdraad bs{n}: zb.rd en zb.wr", "zb.rd" in names and "zb.wr" in names, str(names))
+        sig = [f32(1.0 + i) for i in range(4 * n)]
+        y = []
+        for k in range(4):
+            h.adc(0, sig[k * n:(k + 1) * n]); y += list(h.run(n)[0])
+        ok(f"blokdraad bs{n}: de bron precies {n} samples later", y == [0.0] * n + sig[:3 * n], str(y[:2 * n + 2]))
+        ok(f"blokdraad bs{n}: geen fout van de MCU", not h.errors(), str(h.errors()))
+    # process() langer dan 48: D = 48
+    g = Graph()
+    a = g.add_node("adc", [0]); d = g.add_node("dac", [0]); g.connect(a, d, 0)
+    g.toggle_block_delay((a, d, 0))
+    load(h, g)
+    sig = [f32(1.0 + i) for i in range(128)]
+    h.adc(0, sig[:64]); y = list(h.run(100)[0]); h.adc(0, sig[64:]); y += list(h.run(100)[0])
+    x = [sig[i % 64] for i in range(100)] + [sig[64 + i % 64] for i in range(100)]   # de harness herhaalt de adc na 64 samples
+    ok("blokdraad bs100: hooguit 48 samples later", y == [0.0] * 48 + x[:152], str(y[:60]))
+    # een lus via een blokdraad: per blok, geen eiland, geen vertraagde draad; echo's om de 48 samples
+    g = Graph()
+    l, msg = _bw_loop(g)
+    ok("blokdraad: toggle meldt aan", msg.startswith("blokvertraging aan"), msg)
+    dev, c = load(h, g)
+    ins = _instrs(c.program)
+    ok("blokdraad-lus: geen vertraagde draad", not c.delays, str(c.delays))
+    ok("blokdraad-lus: per blok (geen eiland)", all(not (o & 0x80) for _p, x, o in ins if x not in ("zb.rd", "zb.wr")), str(ins))
+    h.adc(0, [1.0] + [0.0] * 47); y = list(h.run(48)[0])
+    h.adc(0, [0.0] * 48)
+    for _ in range(3): y += list(h.run(48)[0])
+    want = [0.0] * len(y)
+    for k in range(4):
+        want[48 * k] = 0.5 ** k
+    ok("blokdraad-lus: echo's om de 48 samples", y == want, str([(i, v) for i, v in enumerate(y) if v]))
+    # adopt: dezelfde draad terug (met markering), hetzelfde programma
+    d = get_dump(h)
+    dev2, _ = connect(h)
+    g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
+    names = sorted(TYPES[nd["type"]]["name"] for nd in g2.nodes.values())
+    ok("adopt blokdraad: geen zb-boxes", not any(x.startswith("zb.") for x in names), str(names))
+    ok("adopt blokdraad: een draad met blokvertraging", len(g2.block_delays) == 1 and not g2.fixed_delays, str((g2.block_delays, g2.fixed_delays)))
+    c2 = dev2.compile(g2)
+    ok("adopt blokdraad + hercompileren: hetzelfde programma", c2.program == c.program, (c.program.hex(), c2.program.hex()))
+    # recall: de complete patch uit de meta, met de blokdraad
+    from compiler import pack_patch, unpack_patch, PATCH_OFF
+    from test_daisy import full_meta_flat, send_meta
+    meta = bytearray(full_meta_flat(c, dev))
+    pk = pack_patch(g, c, dev._s.bufs)
+    meta[PATCH_OFF:PATCH_OFF + len(pk)] = pk
+    send_meta(h, bytes(meta))
+    d = get_dump(h)
+    dev3, _ = connect(h)
+    dev3.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
+    g3 = dev3.recall(unpack_patch(bytes(d["meta"])), bytes(d["prog"][:d["plen"]]), d["cells"])
+    ok("recall blokdraad: de draad houdt zijn markering", g3.block_delays == {l}, str(g3.block_delays))
+    ok("recall blokdraad: hetzelfde programma", dev3.compile(g3).program == c.program)
+    # validatie: zb.wr op een adres zonder zb.rd
+    pcw = next(p for p, x, _o in ins if x == "zb.wr")
+    bad = bytearray(c.program); bad[pcw + 4 + 2 * len(ZB_WR["inputs"]) + 2] ^= 0x01
+    h.events.clear()
+    h.send_all(dev.frames(dataclasses.replace(c, program=bytes(bad))))
+    ok("validatie: zb.wr zonder zb.rd op zijn adres wordt geweigerd", any(e[0] == "BAD_ADDR" for e in h.errors()), str(h.errors()))
+    # blok == per sample (zonder tmp-ops), ook met slide, z en een gewone lus erbij
+    no_blk = {TMP_GET["id"], TMP_PUT["id"], ZS["id"]}
+
+    def mixed(g):
+        l, _ = _bw_loop(g, 0.7)
+        sl = g.add_node("slide", [5, 9]); z = g.add_node("z"); cl = g.add_node("clip", [-1, 1])
+        g.connect(l[1], sl, 0); g.connect(sl, z, 0); g.connect(z, cl, 0)
+        a1 = g.add_node("adc", [1]); g.connect(a1, sl, 1)
+        g.connect(cl, g.add_node("dac", [1]), 0)
+        g.toggle_block_delay((sl, z, 0))
+    outs = []
+    for blocks in (True, False):
+        g = Graph(); mixed(g)
+        h.send(proto.msg_reset())
+        dev, _ = connect(h)
+        if not blocks:
+            dev.supported -= no_blk
+        c = dev.compile(g)
+        h.events.clear()
+        h.send_all(dev.frames(c))
+        sig = [f32(math.sin(0.37 * i) * (0.9 if i % 13 else -0.4)) for i in range(400)]
+        o, at = [], 0
+        for n in (150, 50, 1, 3, 47, 96):
+            h.adc(0, sig[at:at + n]); h.adc(1, [f32(0.5 + 0.3 * math.sin(0.05 * (at + i))) for i in range(n)])
+            r = h.run(n)
+            o += list(r[0]) + list(r[1])
+            at += n
+        outs.append((o, h.errors()))
+    ok("blokdraad blok == per sample", outs[0][0] == outs[1][0] and not outs[0][1] and not outs[1][1],
+       str((outs[0][1], outs[1][1], next((i for i, (x, y) in enumerate(zip(outs[0][0], outs[1][0])) if x != y), None))))
+    # draad uit: de ring komt vrij (een compilatie later), weer aan: een nieuwe, gewiste ring
+    g = Graph()
+    a = g.add_node("adc", [0]); d = g.add_node("dac", [0]); g.connect(a, d, 0)
+    g.toggle_block_delay((a, d, 0))
+    dev, c = load(h, g)
+    r1 = dict(dev._s.bw)
+    ok("blokdraad uit: melding", g.toggle_block_delay((a, d, 0)) == "blokvertraging uit")
+    h.send_all(dev.frames(dev.compile(g)))
+    ok("blokdraad uit: geen ring meer", not dev._s.bw and not any(n == ZB_WORDS for _a, n in dev.regions()), str(dev.regions()))
+    h.send_all(dev.frames(dev.compile(g)))
+    h.adc(0, [5.0] * 48); h.run(48)
+    g.toggle_block_delay((a, d, 0))
+    h.send_all(dev.frames(dev.compile(g)))
+    h.adc(0, [7.0] * 48); y = list(h.run(48)[0])
+    ok("blokdraad weer aan: nieuwe ring is gewist", y == [0.0] * 48, str(y[:4]))
+    ok("blokdraad weer aan: geen fout", not h.errors(), str(h.errors()))
+    # serialiseren, ongeldige draden, telt als box
+    g = Graph(); l, _ = _bw_loop(g)
+    g3 = Graph.from_dict(g.to_dict())
+    ok("blokdraad: bewaard in de patch", g3.block_delays == {l}, str(g3.block_delays))
+    ok("blokdraad: zonder blokdraden geen sleutel", "block_delays" not in Graph().to_dict())
+    g.disconnect(*l)
+    ok("blokdraad: weg met de draad", l not in g.block_delays, str(g.block_delays))
+    g = Graph()
+    s_ = g.add_node("svf"); d = g.add_node("dac", [0]); g.connect(s_, d, 0)
+    ok("blokdraad: niet uit een box met meer uitgangen", g.toggle_block_delay((s_, d, 0)).startswith("blokvertraging kan alleen"))
+    ok("blokdraad: geweigerd = geen markering", not g.block_delays)
+    dev, _ = connect(h)
+    g = Graph()
+    us = [g.add_node("adc", [0]) for _ in range(dev.out_cells - 1)]   # plus de dac
+    d = g.add_node("dac", [0]); g.connect(us[0], d, 0)
+    try:
+        dev.compile(g); err = ""
+    except GraphError as e:
+        err = str(e)
+    ok("precies genoeg nodes (geen telfout; het programma mag te groot zijn)", "te veel nodes" not in err, err)
+    g.toggle_block_delay((us[0], d, 0))
+    try:
+        dev.compile(g); err = ""
+    except GraphError as e:
+        err = str(e)
+    ok("een blokdraad telt als een box", "te veel nodes" in err, err)
+
+
 def test_recall(h):
     """Complete patch in de meta (subpatch met een osc, looper op een benoemde buffer): terughalen geeft hetzelfde programma en dezelfde slots."""
     from compiler import pack_patch, unpack_patch, PATCH_OFF
@@ -649,7 +807,7 @@ def main():
     else:
         test_without_daisysp()
         h = Harness7(dsp=True)
-        for t in (test_every_node, test_reference, test_state_and_slots, test_validation, test_buffers, test_save_adopt, test_recall, test_delay_loop, test_delay_random):
+        for t in (test_every_node, test_reference, test_state_and_slots, test_validation, test_buffers, test_save_adopt, test_recall, test_delay_loop, test_delay_random, test_block_wire):
             try:
                 t(h)
             except Exception as e:                       # noqa: BLE001
