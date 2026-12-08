@@ -21,7 +21,7 @@ class Item(str):
 
 class FakeDPG(types.ModuleType):
     mvKey_N, mvKey_C, mvKey_V, mvKey_Delete, mvKey_Escape = 78, 67, 86, 261, 256
-    mvKey_Up, mvKey_Down, mvKey_Tab = 265, 264, 258
+    mvKey_Up, mvKey_Down, mvKey_Tab, mvKey_Return, mvKey_F2 = 265, 264, 258, 257, 291
     mvKey_Z, mvKey_Y, mvKey_A, mvKey_F, mvKey_F1, mvKey_Left, mvKey_Right = 90, 89, 65, 70, 290, 263, 262
     mvKey_LAlt, mvKey_RAlt = 342, 346
     mvKey_LControl, mvKey_RControl, mvKey_LShift, mvKey_RShift = 341, 345, 340, 344
@@ -55,8 +55,15 @@ class FakeDPG(types.ModuleType):
     def delete_item(self, item, children_only=False, **kw):
         if item == "canvas" and children_only:
             self.draws.clear()
-        elif item == "edit_input":
-            self.config.setdefault(item, {})["show"] = False
+        elif item in ("edit_input", "edit_win"):        # het venstertje met het tekstveld
+            for t in ("edit_input", "edit_win"):
+                self.config.setdefault(t, {})["show"] = False
+
+    def window(self, **kw):
+        tag = Item(kw.get("tag") or f"window{self._n}")
+        self._n += 1
+        self.config.setdefault(tag, {}).update(kw, show=kw.get("show", True))
+        return tag
 
     def add_input_text(self, **kw):
         tag = Item(kw.get("tag") or f"input{self._n}")
@@ -65,7 +72,7 @@ class FakeDPG(types.ModuleType):
             self.callbacks[tag] = kw["callback"]
         if "default_value" in kw:
             self.values[tag] = kw["default_value"]
-        self.config.setdefault(tag, {}).update(kw)
+        self.config.setdefault(tag, {}).update(kw, show=kw.get("show", True))
         return tag
 
     def __getattr__(self, name):
@@ -209,8 +216,9 @@ check("Ctrl+N doet niets meer (dat is Ctrl+niets)", cv.edit is None)
 fake.pressed, fake.keys_down = set(), set()
 ctrl_n(100, 60)
 check("N start bewerken op de muispositie", cv.edit is not None and (cv.edit.x, cv.edit.y) == (100, 60))
-cfg = fake.config["edit_input"]
-check("tekstveld getoond op de juiste plek", cfg.get("show") is True and cfg.get("pos") == [100, 60], cfg)
+cfg = fake.config["edit_win"]
+check("tekstveld getoond op de juiste plek (eigen venstertje boven het canvas)", cfg.get("show") is True and cfg.get("pos") == [100, 60]
+      and fake.config["edit_input"].get("show") is True, cfg)
 frame(3)
 check("tekstveld krijgt focus", "edit_input" in fake.focused)
 
@@ -1007,6 +1015,47 @@ qo.put(("dump", proto.DUMP_PROG, (0, progo)))
 qo.put(("dump", proto.DUMP_END, None)); edo.poll_events()
 check("overbelasting: modus uit de dump overgenomen", edo.ovl == 2 and fake.values.get(edo.ovl_combo) == editor.OVL_LABELS[2],
       str((edo.ovl, fake.values.get(edo.ovl_combo), edo.note)))
+
+# ruimte op de MCU: boxes / programma / cellen van het laatst gecompileerde programma
+room = fake.values.get(edo.room_text, "")
+check("ruimte: boxes, programma en cellen getoond", room.startswith(f"boxes {edo.compiled.boxes_used}/{PONG7['out_cells']}")
+      and f"programma {len(progo)}/" in room and "cellen " in room, room)
+check("ruimte: 2 boxes in gebruik", edo.compiled.boxes_used == 2, edo.compiled.boxes_used)
+
+# meldingenvenster: elke melding met tijd, dezelfde melding direct na elkaar een keer, fouten tellen op de knop
+edo.clear_log(); edo.log_open = False
+edo.set_msg("iets gelukt"); edo.set_msg("iets gelukt"); edo.set_msg("versturen mislukt: test")
+check("meldingen: bewaard zonder dubbele", [t for _, t, _k in edo.log] == ["iets gelukt", "versturen mislukt: test"], list(edo.log))
+edo.update_log()
+check("meldingen: knop telt nieuwe fouten", fake.config[edo.log_btn]["label"] == "Meldingen (1)", fake.config.get(edo.log_btn))
+edo.toggle_log(); edo.update_log()
+check("meldingen: openen zet de teller op 0", fake.config[edo.log_btn]["label"] == "Meldingen" and edo.log_open)
+edo.cv.msg = "niet gekopieerd: test"; edo.draw()
+check("meldingen: canvasmeldingen gaan ook in de lijst", edo.log[-1][1] == "niet gekopieerd: test" and edo.log[-1][2] == "warn")
+edo.cv.msg = ""; edo.toggle_log(False)
+
+# Enter op een geselecteerde box bewerkt hem; de Enter die een bewerking afsluit opent geen nieuwe
+ed.cv.cancel_edit(); frame()                   # een frame zonder open bewerking
+ed.cv.sel = {sorted(ed.cv.graph.nodes)[0]}
+key(editor.KEY_ENTER)
+check("Enter: geselecteerde box bewerken", ed.cv.edit is not None)
+fake.callbacks["edit_input"]("edit_input", ed.cv.edit.text)   # Enter in het tekstveld bevestigt (callback) ...
+key(editor.KEY_ENTER)                          # ... en dezelfde toets is in dat frame ook 'ingedrukt'
+check("Enter na bevestigen opent niet meteen opnieuw", ed.cv.edit is None)
+key(editor.KEY_F2)
+check("F2: geselecteerde box bewerken", ed.cv.edit is not None)
+ed.cv.cancel_edit(); frame()
+
+# Esc sluit het subpatch; Esc tijdens bewerken in het subpatch annuleert alleen de bewerking
+pu = ed.cv.graph.add_node("patcher", [], (400, 400))
+ed.cv.enter(pu); frame()
+ed.cv.new_box(10, 10); frame()
+key(editor.KEY_ESCAPE)
+check("Esc tijdens bewerken in een subpatch: alleen de bewerking weg", ed.cv.edit is None and ed.cv.path == [pu], ed.cv.path)
+key(editor.KEY_ESCAPE)
+check("Esc sluit het subpatch", ed.cv.path == [], ed.cv.path)
+key(editor.KEY_ESCAPE)
+check("Esc in het hoofdpatch doet niets", ed.cv.path == [])
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

@@ -5,7 +5,7 @@ Starten:  pip install dearpygui pyserial   en dan   python editor.py
 Bediening
   N                 nieuwe box op de muispositie (of midden op de geselecteerde draad: dan komt hij erin); typ de naam,
                     een keuzelijst klapt uit (pijltjes of klik, Enter/Tab neemt over), Enter bevestigt, Esc annuleert
-  dubbelklik        tekst van een box bewerken ("clip 0 0.5": naam gevolgd door argumenten voor de ingangen)
+  dubbelklik        tekst van een box bewerken ("clip 0 0.5": naam gevolgd door argumenten voor de ingangen); ook Enter of F2
   slepen            box verplaatsen; vanaf de uitgang (onderrand) naar een ingang (bovenrand) = draad
   klik op een draad selecteren; Delete verwijdert de selectie (boxes en/of draad)
   slepen op leeg    selectiekader (Shift voegt toe)
@@ -24,6 +24,8 @@ Draden mogen terug naar eerdere boxes of naar de box zelf (feedback). Zo'n draad
 en is oranje gestippeld; met een z-box maak je de vertraging zelf zichtbaar. Elke wijziging gaat na 50 ms naar de MCU
 als verschil met wat daar al staat; de toestand van ongewijzigde boxes (slide, counter, ...) blijft behouden.
 """
+import collections
+import datetime
 import json
 import math
 import os
@@ -54,13 +56,13 @@ PROF_WARN = 10                        # % van een blok waarbij het profiler-geta
 ERROR_WORDS = ("niet gestuurd", "fout", "mislukt", "verbroken", "geen antwoord", "antwoordde niet", "kies eerst")
 HELP_KEYS = [
     ("N", "nieuwe box op de muispositie (draad geselecteerd: midden op die draad)"),
-    ("dubbelklik / Enter", "tekst van een box bewerken; typ de naam en argumenten, bijv. clip 0 1 of 0.8"),
+    ("dubbelklik / Enter / F2", "tekst van een box bewerken (een geselecteerde box: Enter of F2); typ de naam en argumenten, bijv. clip 0 1 of 0.8"),
     ("slepen uit een uitgang", "draad maken; ook van een ingang naar een uitgang kan"),
     ("slepen op leeg canvas", "selectiebox: kiest boxes en de draden die erdoor lopen (Shift: erbij)"),
     ("Shift + box slepen", "de box laat de draad meteen los (draad loopt door); loslaten boven een draad plaatst hem erin"),
-    ("Alt + slepen", "kopieren"),
+    ("Alt + slepen", "kopieren (Alt mag ook pas tijdens het slepen)"),
     ("Ctrl+C / Ctrl+V", "kopieren en plakken; de selectie staat als JSON op het klembord en is te plakken in een andere editor"),
-    ("Ctrl+E", "de selectie samennemen in een subpatch (patcher) met in- en uitgangen; dubbelklik opent hem, Backspace of de knop gaat terug"),
+    ("Ctrl+E", "de selectie samennemen in een subpatch (patcher) met in- en uitgangen; Ctrl+klik opent hem, dubbelklik bewerkt zijn naam, Esc, Backspace of de knop gaat terug"),
     ("knob / numbox", "verticaal slepen verandert de waarde (Shift = fijn); de kop van de knob en het driehoekje van de numbox slepen de box"),
     ("toggle / trigger", "klikken zet de toggle om of geeft een puls van een sample; slepen verplaatst de box"),
     ("rand van een box slepen", "box breder maken (schuif en getalbox ook hoger); de ingangen verdelen zich over de breedte"),
@@ -83,7 +85,10 @@ HELP_KEYS = [
 PING_TRIES = 6
 SAVE_DELAY = 10.0                     # seconden rust voordat de graph in het geheugen van de MCU wordt bewaard
 DUMP_TIMEOUT = 4.0
+LOG_MAX = 300                         # meldingen die het meldingenvenster onthoudt
+ROOM_WARN = 0.9                       # deel van een limiet waarbij de ruimte-aanduiding oranje wordt
 SUGG_ROW_H = 18
+EDIT_H = 24                           # hoogte van het venstertje met het tekstveld (pixels)
 
 # Kleuren in de stijl van Cycling '74 Max: lichtgrijs patcher-vlak, lichte boxen met een donkere rand, donkere
 # draden en in- en uitgangen, blauw voor selectie.
@@ -153,6 +158,7 @@ KEY_B = _key("mvKey_B")
 KEY_E, KEY_BACKSPACE = _key("mvKey_E"), _key("mvKey_Back")
 KEY_Z, KEY_Y, KEY_A, KEY_F, KEY_F1 = (_key("mvKey_Z"), _key("mvKey_Y"), _key("mvKey_A"), _key("mvKey_F"), _key("mvKey_F1"))
 KEY_LEFT, KEY_RIGHT = _key("mvKey_Left"), _key("mvKey_Right")
+KEY_ENTER, KEY_F2 = _key("mvKey_Return", "mvKey_Enter"), _key("mvKey_F2")
 ALIGN_TITLE = "Uitlijnen / verdelen..."
 ALIGN_LABELS = {"Links uitlijnen": "links", "Rechts uitlijnen": "rechts", "Boven uitlijnen": "boven", "Onder uitlijnen": "onder",
                 "Midden horizontaal": "midden horizontaal", "Midden verticaal": "midden verticaal",
@@ -224,6 +230,7 @@ class Editor:
         self._shown_edit = None
         self._edit_rect = None
         self._edit_w, self._edit_zoom, self._edit_w0 = 140, 1.0, 140
+        self._edit_at = None
         self._port_map = {}
         self.cur_path, self._saved_snapshot, self._load_pending = None, None, False
         self.auto_connect_at = None
@@ -234,11 +241,16 @@ class Editor:
         self._mouse, self._tip_key, self._tip_since, self._tip = (0, 0, False), None, 0.0, None
         self.help_open = False
         self._edit_theme = None
+        self._was_editing = False
+        self.log = collections.deque(maxlen=LOG_MAX)   # (tijd, tekst, soort): alle meldingen, voor het meldingenvenster
+        self.log_open, self._log_shown, self._log_unseen = False, None, 0
+        self._last_cv_msg = ""
 
     # ---- UI opbouw ---------------------------------------------------------------
     def build(self):
         dpg.create_context()
         self.build_help()
+        self.build_log()
         with dpg.window(tag="sync_modal", modal=True, show=False, no_close=True, label="Verbonden met de MCU",
                         pos=[220, 180], width=480, autosize=False):
             self.sync_text = dpg.add_text("", wrap=450)
@@ -296,8 +308,16 @@ class Editor:
                 self.align_combo = dpg.add_combo(list(ALIGN_LABELS), default_value=ALIGN_TITLE, width=190, callback=self.on_align)
                 dpg.add_button(label="Alles in beeld (F)", callback=lambda *_: self.fit_view())
                 dpg.add_button(label="Samennemen (Ctrl+E)", callback=lambda *_: self.do_encapsulate())
-                self.back_btn = dpg.add_button(label="< Terug (Backspace)", callback=lambda *_: self.do_leave())
+                self.back_btn = dpg.add_button(label="< Terug (Esc)", callback=lambda *_: self.do_leave())
                 dpg.add_button(label="Hulp (F1)", callback=lambda *_: self.toggle_help())
+                self.log_btn = dpg.add_button(label="Meldingen", callback=lambda *_: self.toggle_log())
+                with dpg.group(tag="room_grp"):
+                    self.room_text = dpg.add_text("", color=TOOL_GRAY)
+                with dpg.tooltip("room_grp"):
+                    dpg.add_text("Wat het programma op de MCU gebruikt van wat er past:\n"
+                                 "boxes = uitgangscellen (een per box, bij mc-boxen een per kanaal),\n"
+                                 "programma = bytes bytecode (elke draad kost 2 bytes),\n"
+                                 "cellen = alle cellen (boxes, constanten, toestand).")
                 self.crumb = dpg.add_text("")
             self.msg_item = dpg.add_text("")
             with dpg.child_window(tag="area", border=False, no_scroll_with_mouse=True, horizontal_scrollbar=True,
@@ -309,7 +329,8 @@ class Editor:
     # ---- invoer (elk frame gepolld) -------------------------------------------------
     def handle_input(self):
         cv = self.cv
-        typing = dpg.is_item_active(self.file_name)          # niet reageren op toetsen in het bestandsveld
+        typing = any(dpg.is_item_active(i) for i in (self.file_name, self.update_input, self.help_filter))   # niet reageren op toetsen in een invoerveld
+        was_editing = self._was_editing                      # de Enter die een bewerking afsluit opent geen nieuwe
         hovered = bool(dpg.is_item_hovered("area") or dpg.is_item_hovered("canvas"))
         mx, my = dpg.get_drawing_mouse_pos()
         mx, my = mx / self.zoom, my / self.zoom                # wereldcoordinaten
@@ -318,8 +339,11 @@ class Editor:
 
         if self.sync_state == "ask" or self._load_pending:
             return                                           # de popup is modaal
-        if cv.edit is None and self.learn and KEY_ESCAPE is not None and dpg.is_key_pressed(KEY_ESCAPE):
+        esc = KEY_ESCAPE is not None and dpg.is_key_pressed(KEY_ESCAPE)
+        if cv.edit is None and self.learn and esc:
             self.stop_learn("MIDI-learn gestopt")
+        elif cv.edit is None and esc and not was_editing and not cv.drag:
+            self.do_leave()                                  # Esc sluit het subpatch (terug naar het niveau erboven)
         if cv.edit is not None:
             if KEY_ESCAPE is not None and dpg.is_key_pressed(KEY_ESCAPE):
                 cv.cancel_edit()
@@ -353,6 +377,8 @@ class Editor:
                 self.fit_view()
             elif KEY_B is not None and dpg.is_key_pressed(KEY_B):
                 cv.toggle_block_delay()
+            elif not was_editing and any(k is not None and dpg.is_key_pressed(k) for k in (KEY_ENTER, KEY_F2)):
+                cv.edit_selected()                           # Enter of F2: de geselecteerde box hernoemen / bewerken
             step = 10 if shift else 1
             for key, dx, dy in ((KEY_LEFT, -step, 0), (KEY_RIGHT, step, 0), (KEY_UP, 0, -step), (KEY_DOWN, 0, step)):
                 if key is not None and not ctrl and cv.sel and dpg.is_key_pressed(key):
@@ -384,9 +410,9 @@ class Editor:
             double = (now - self._t_click < DOUBLE_CLICK_S and abs(mx - self._p_click[0]) < 6
                       and abs(my - self._p_click[1]) < 6)
             self._t_click, self._p_click = (0.0, (0, 0)) if double else (now, (mx, my))
-            cv.mouse_down(mx, my, shift=_any_down(KEYS_SHIFT), double=double, alt=_any_down(KEYS_ALT))
+            cv.mouse_down(mx, my, shift=_any_down(KEYS_SHIFT), double=double, alt=_any_down(KEYS_ALT), ctrl=_any_down(KEYS_CTRL))
         elif down and cv.drag:
-            cv.mouse_move(mx, my, shift=_any_down(KEYS_SHIFT))
+            cv.mouse_move(mx, my, shift=_any_down(KEYS_SHIFT), alt=_any_down(KEYS_ALT))
         if released:
             cv.mouse_up(mx, my, shift=_any_down(KEYS_SHIFT))
 
@@ -470,14 +496,23 @@ class Editor:
         ed = self.cv.edit
         self._sugg_rect = (ed.x, ed.y + 26 / self.zoom, 300 / self.zoom, SUGG_ROW_H * len(self.sugg) / self.zoom) if self.sugg else None
 
+    def _edit_pos(self, ed):
+        """Plek van het tekstveld in viewport-coordinaten (het venstertje ligt boven het canvas, ook als dat geschoven is)."""
+        try:
+            cx, cy = dpg.get_item_rect_min("canvas")
+        except Exception:
+            cx, cy = self._canvas_offset()
+        return [int(cx + ed.x * self.zoom), int(cy + ed.y * self.zoom)]
+
     def sync_edit_widget(self):
-        """Toont een echt tekstveld precies boven de box die bewerkt wordt. Het veld wordt elke keer nieuw gemaakt:
-        een verborgen veld dat opnieuw getoond wordt, krijgt de focus niet betrouwbaar (alleen de eerste keer)."""
+        """Toont een echt tekstveld precies boven de box die bewerkt wordt. Het veld staat in een eigen randloos venstertje
+        boven het canvas: zo gaat een klik in het veld (cursor verzetten, selecteren) naar het veld en niet naar het canvas
+        eronder, dat anders de focus pakt. Het venstertje wordt elke keer nieuw gemaakt: een verborgen veld dat opnieuw
+        getoond wordt, krijgt de focus niet betrouwbaar (alleen de eerste keer)."""
         ed, z = self.cv.edit, self.zoom
-        ox, oy = self._canvas_offset()
         if ed is not self._shown_edit:
             if self._edit_tag_alive:
-                dpg.delete_item("edit_input")
+                dpg.delete_item("edit_win")
                 self._edit_tag_alive = False
             if ed is not None:
                 if ed.uid is not None and ed.uid in self.cv.graph.nodes:
@@ -486,9 +521,12 @@ class Editor:
                     w = max(60, box_width(ed.text))
                 self._edit_w = w
                 self._edit_w0 = w
-                dpg.add_input_text(tag="edit_input", parent="area", default_value=ed.text, on_enter=True,
-                                   pos=[int(ox + ed.x * z), int(oy + ed.y * z)], width=int(w * z), callback=self.on_edit_enter)
-                dpg.configure_item("edit_input", show=True, pos=[int(ox + ed.x * z), int(oy + ed.y * z)], width=int(w * z))
+                self._edit_at = self._edit_pos(ed)
+                with dpg.window(tag="edit_win", pos=self._edit_at, width=int(w * z), height=EDIT_H, no_title_bar=True,
+                                no_resize=True, no_move=True, no_scrollbar=True, no_collapse=True, no_background=True,
+                                no_saved_settings=True):
+                    dpg.add_input_text(tag="edit_input", default_value=ed.text, on_enter=True, width=int(w * z),
+                                       callback=self.on_edit_enter)
                 self.style_edit_input()
                 dpg.set_value("edit_input", ed.text)
                 self._edit_tag_alive = True
@@ -498,19 +536,19 @@ class Editor:
             else:
                 self._edit_rect = None
             self._shown_edit = ed
-        elif ed is not None:                                    # het veld groeit mee met wat je typt (en met de zoom)
+        elif ed is not None:                                    # het veld groeit mee met wat je typt (en met zoom en schuiven)
             text = dpg.get_value("edit_input") or ""
             w = max(self._edit_w0, box_width(text) + 12)
-            if w != self._edit_w or self._edit_zoom != z:
-                self._edit_w, self._edit_zoom = w, z
-                dpg.configure_item("edit_input", pos=[int(ox + ed.x * z), int(oy + ed.y * z)], width=int(w * z))
+            at = self._edit_pos(ed)
+            if w != self._edit_w or self._edit_zoom != z or at != self._edit_at:
+                self._edit_w, self._edit_zoom, self._edit_at = w, z, at
+                dpg.configure_item("edit_win", pos=at, width=int(w * z))
+                dpg.configure_item("edit_input", width=int(w * z))
             self._edit_rect = (ed.x, ed.y, self._edit_w, 24 / z)
         if self._focus_in:
             self._focus_in -= 1
             if self._focus_in == 0 and self.cv.edit is not None:
                 dpg.focus_item("edit_input")
-            elif self._focus_in == 0:
-                pass
 
     def style_edit_input(self):
         """Het tekstveld krijgt de kleuren van een Max-box (licht met een blauwe rand); mislukt dat, dan blijft het standaardthema."""
@@ -519,13 +557,17 @@ class Editor:
                 return
             if self._edit_theme is None:
                 with dpg.theme() as th:
+                    with dpg.theme_component(dpg.mvAll):       # het venstertje zelf: geen rand of opvulling
+                        dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 0, 0)
+                        dpg.add_theme_style(dpg.mvStyleVar_WindowBorderSize, 0)
+                        dpg.add_theme_style(dpg.mvStyleVar_WindowMinSize, 1, 1)
                     with dpg.theme_component(dpg.mvInputText):
                         dpg.add_theme_color(dpg.mvThemeCol_FrameBg, BOX_SEL_FILL)
                         dpg.add_theme_color(dpg.mvThemeCol_Text, TEXT)
                         dpg.add_theme_color(dpg.mvThemeCol_Border, SEL)
                         dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, 1)
                 self._edit_theme = th
-            dpg.bind_item_theme("edit_input", self._edit_theme)
+            dpg.bind_item_theme("edit_win", self._edit_theme)
         except Exception:
             self._edit_theme = False
 
@@ -690,6 +732,10 @@ class Editor:
             for k, line in enumerate(self._tip):
                 dpg.draw_text((tx + 6, ty + 4 + k * 16 * z), line, color=RED if line.startswith("!") else (TEXT if k else SEL), size=fs, parent="canvas")
 
+        if cv.msg != self._last_cv_msg:                      # meldingen van het canvas ook in het meldingenvenster
+            self._last_cv_msg = cv.msg
+            if cv.msg:
+                self.add_log(cv.msg, "warn")
         if cv.msg:
             dpg.set_value(self.msg_item, cv.msg)
             dpg.configure_item(self.msg_item, color=WARN_AMBER)
@@ -1040,6 +1086,7 @@ class Editor:
         if self.compiled is None or c.offsets != self.compiled.offsets:
             self.prof = {}                                      # andere instructies: de oude meting klopt niet meer
         self.compiled = c
+        self.update_room(c)
         self.err_until = {u: v for u, v in self.err_until.items() if v != float("inf")}
         self.cell_uid = c.uid_of_cell()
         self.cv.delays = c.delays
@@ -1367,6 +1414,55 @@ class Editor:
         """Melding onder de werkbalk; meldingen over een fout blijven rood staan tot er iets nieuws te melden is."""
         self.note = text
         self.note_err = any(w in text.lower() for w in ERROR_WORDS) if error is None else error
+        if text:
+            self.add_log(text, "err" if self.note_err else "info")
+
+    # ---- meldingenvenster -----------------------------------------------------------------
+    def add_log(self, text, kind="info"):
+        """Bewaart een melding (met tijd) voor het meldingenvenster; dezelfde melding direct na elkaar telt een keer."""
+        if self.log and self.log[-1][1] == text:
+            return
+        self.log.append((time.time(), text, kind))
+        if not self.log_open and kind == "err":
+            self._log_unseen += 1
+
+    def build_log(self):
+        with dpg.window(tag="log_win", label="Meldingen", show=False, width=700, height=360, pos=[160, 110],
+                        on_close=lambda *_: self.toggle_log(False)):
+            dpg.add_button(label="Wissen", callback=lambda *_: self.clear_log())
+            with dpg.child_window(tag="log_list", border=True, height=-1):
+                pass
+
+    def toggle_log(self, show=None):
+        self.log_open = (not self.log_open) if show is None else show
+        dpg.configure_item("log_win", show=self.log_open)
+        if self.log_open:
+            self._log_unseen, self._log_shown = 0, None       # opnieuw vullen
+
+    def clear_log(self):
+        self.log.clear()
+        self._log_unseen, self._log_shown = 0, None
+
+    def update_log(self):
+        """Werkt de knop (aantal nieuwe fouten) en, als het venster open is, de lijst bij."""
+        dpg.configure_item(self.log_btn, label=f"Meldingen ({self._log_unseen})" if self._log_unseen else "Meldingen")
+        key = (len(self.log), self.log[-1] if self.log else None)
+        if not self.log_open or key == self._log_shown:
+            return
+        self._log_shown = key
+        dpg.delete_item("log_list", children_only=True)
+        colors = {"err": ERR_RED, "warn": WARN_AMBER, "info": WHITE}
+        for t, text, kind in reversed(self.log):              # nieuwste bovenaan
+            dpg.add_text(f"{datetime.datetime.fromtimestamp(t):%H:%M:%S}  {text}", parent="log_list", wrap=660, color=colors.get(kind, WHITE))
+
+    def update_room(self, c):
+        """Toont hoeveel boxes, programmabytes en cellen het programma gebruikt van wat de MCU heeft."""
+        dv = self.device
+        used = [("boxes", c.boxes_used, dv.out_cells, ""), ("programma", len(c.program), dv.prog_bytes, " B"),
+                ("cellen", c.cells_used, dv.cells, "")]
+        dpg.set_value(self.room_text, "   ".join(f"{name} {u}/{cap}{unit}" for name, u, cap, unit in used))
+        full = any(cap and u >= ROOM_WARN * cap for _n, u, cap, _x in used)
+        dpg.configure_item(self.room_text, color=WARN_AMBER if full else TOOL_GRAY)
 
     def show_stats(self, s):
         """Statusregel: verbonden, programmagrootte en hoe vol de MCU zit (duur van de langste process() t.o.v. een blok)."""
@@ -1723,6 +1819,8 @@ class Editor:
         if self.dirty and time.time() >= self.push_at:
             self.push_program()
         self.draw()
+        self.update_log()
+        self._was_editing = self.cv.edit is not None         # stond er aan het eind van dit frame een bewerking open?
 
     def run(self):
         self.build()

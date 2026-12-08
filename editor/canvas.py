@@ -664,7 +664,7 @@ class Canvas:
         return None
 
     # ---- muis -------------------------------------------------------------------
-    def mouse_down(self, px, py, shift=False, double=False, alt=False):
+    def mouse_down(self, px, py, shift=False, double=False, alt=False, ctrl=False):
         if self.edit is not None:
             return                      # de GUI rondt eerst het bewerken af
         self.msg = ""
@@ -708,11 +708,11 @@ class Canvas:
             self.sel = {a}
             self.drag = {"kind": "value", "uid": a, "fine": shift, "y0": py, "v0": self.widget_value(a)}
         else:                           # box of inlet-zone: selecteren en verslepen, dubbelklik = bewerken
+            if ctrl and not shift and TYPES[self.graph.nodes[a]["type"]]["kind"] == "sub":
+                self.enter(a)                            # Ctrl+klik op een patcher opent hem ook
+                return
             if double:
-                if not shift and TYPES[self.graph.nodes[a]["type"]]["kind"] == "sub":
-                    self.enter(a)                        # dubbelklik op een patcher opent hem (Shift+dubbelklik: de naam bewerken)
-                    return
-                self.begin_edit(a)
+                self.begin_edit(a)                       # bij een patcher: de naam bewerken (openen doet Ctrl+klik)
                 return
             toggle = None
             if shift:
@@ -722,14 +722,9 @@ class Canvas:
                     self.sel = self.sel | {a}
             elif a not in self.sel:
                 self.sel = {a}
-            if alt and self.sel:        # Alt+slepen: de selectie (of alleen deze box) kopieren en de kopie verslepen
-                if len(self.graph.nodes) + len(self.sel) > MAX_NODES:
-                    self.msg = f"niet gekopieerd: maximaal {MAX_NODES} nodes"
-                    return
-                self.sel = set(self._instantiate(self._snapshot(self.sel), 0, 0))
-                self.events.append(("structure",))
+            # Alt+slepen kopieert de selectie (of alleen deze box), maar pas als je echt sleept: zie mouse_move
             self.drag = {"kind": "move", "start": (px, py), "toggle": toggle, "click": a if not shift and not alt else None,
-                         "orig": {u: tuple(self.graph.nodes[u]["pos"]) for u in self.sel}}
+                         "orig": {u: tuple(self.graph.nodes[u]["pos"]) for u in self.sel}, "alt": alt}
 
     def _start_rewire(self, link, end, cur):
         """Haalt de draad los aan het ene uiteinde ('inlet' = de ingangskant komt los) en laat hem aan de muis hangen.
@@ -755,7 +750,27 @@ class Canvas:
         self.sel = set()
         return self._start_rewire(link, "inlet" if db <= da else "outlet", (px, py))
 
-    def mouse_move(self, px, py, shift=False):
+    def _copy_while_dragging(self, d):
+        """Alt+slepen (Alt voor of tijdens het slepen ingedrukt): de originelen gaan terug naar hun plek en een kopie hangt
+        aan de muis. Past de kopie niet meer, dan stopt het slepen en blijft alles staan."""
+        uids = {u for u in d["orig"] if u in self.graph.nodes}
+        d["copied"] = True                        # ook als het niet lukt: niet elke muisbeweging opnieuw proberen
+        if not uids:
+            return
+        if len(self.graph.nodes) + len(uids) > MAX_NODES:
+            for u in uids:
+                self.graph.nodes[u]["pos"] = d["orig"][u]
+            self.msg = f"niet gekopieerd: maximaal {MAX_NODES} nodes"
+            self.drag = None
+            return
+        for u in uids:
+            self.graph.nodes[u]["pos"] = d["orig"][u]
+        self.sel = set(self._instantiate(self._snapshot(uids), 0, 0))
+        d["orig"] = {u: tuple(self.graph.nodes[u]["pos"]) for u in self.sel}
+        d["click"] = d["toggle"] = None
+        self.events.append(("structure",))
+
+    def mouse_move(self, px, py, shift=False, alt=False):
         d = self.drag
         if not d:
             return
@@ -774,6 +789,10 @@ class Canvas:
             self.drag_value(d, py, shift)
         elif d["kind"] == "move":
             dx, dy = px - d["start"][0], py - d["start"][1]
+            if (alt or d.get("alt")) and (dx or dy) and not d.get("copied") and not d.get("detached"):
+                self._copy_while_dragging(d)
+                if self.drag is None:
+                    return
             if dx or dy:
                 d["moved"] = True
                 dx, dy, d["guides"] = self._snap_move(d["orig"], dx, dy)
@@ -1196,8 +1215,8 @@ class Canvas:
                 g.connect(P, d_, slot, rank)
         self.sel, self.sel_links = {P}, set()
         self.events.append(("structure",))
-        self.msg = (f"{len(S)} box(en) samengenomen in '{g.nodes[P]['args'][0]}' (dubbelklik opent het subpatch, "
-                    f"Shift+dubbelklik geeft het een andere naam)")
+        self.msg = (f"{len(S)} box(en) samengenomen in '{g.nodes[P]['args'][0]}' (Ctrl+klik opent het subpatch, "
+                    f"dubbelklik geeft het een andere naam)")
         return True
 
     def patcher_names(self):
@@ -1292,6 +1311,16 @@ class Canvas:
             y = (pts[0][1] + pts[-1][1]) / 2 - BOX_H / 2
         self.sel, self.sel_links, self.msg = set(), set(), ""
         self.edit = Edit(None, max(0.0, x), max(0.0, y), "", link)
+        return True
+
+    def edit_selected(self):
+        """Enter of F2: de tekst van de enige geselecteerde box bewerken (bij een patcher de naam). True als dat lukt."""
+        if self.edit is not None or self.drag or len(self.sel) != 1:
+            return False
+        uid = next(iter(self.sel))
+        if uid not in self.graph.nodes:
+            return False
+        self.begin_edit(uid)
         return True
 
     def begin_edit(self, uid):

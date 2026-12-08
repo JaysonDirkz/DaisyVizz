@@ -785,6 +785,8 @@ class Compiled:
     ctrl: set = field(default_factory=set)        # de boxen in dat blokdeel
 
     owner: dict = field(default_factory=dict)     # box in een subpatch -> patcher-box op het hoogste niveau
+    boxes_used: int = 0                           # bezette uitgangscellen (boxes) na dit programma
+    cells_used: int = 0                           # bezette cellen in totaal
 
     def uid_of_cell(self) -> dict:
         return {c: u for u, c in self.out_cell.items()}
@@ -848,6 +850,9 @@ class Device:
                 e.inner_uid, e.uid = e.uid, owner[e.uid]
             raise
         c.owner = owner
+        unused = s.free | s.pend                      # pend: net vrijgekomen, dit programma gebruikt ze niet meer
+        c.cells_used = self.cells - len(unused)
+        c.boxes_used = self.out_cells - sum(1 for x in unused if x < self.out_cells)
         if not dry:
             self._s = s
         return c

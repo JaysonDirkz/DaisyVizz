@@ -264,7 +264,12 @@ a = make(cv, "add", 100, 200)
 cv.graph.connect(c, a, 0)
 cv.pop_events()
 cv.mouse_down(110, 110, alt=True)
-check("Alt+klik maakt een kopie die geselecteerd is", len(cv.graph.nodes) == 3 and len(cv.sel) == 1 and c not in cv.sel
+check("Alt ingedrukt + muisknop omlaag: nog geen kopie", len(cv.graph.nodes) == 2 and cv.pop_events() == [])
+cv.mouse_up(110, 110)
+check("Alt+klik zonder slepen: geen kopie", len(cv.graph.nodes) == 2)
+cv.mouse_down(110, 110, alt=True)
+cv.mouse_move(111, 110)
+check("Alt+slepen: bij de eerste beweging een geselecteerde kopie", len(cv.graph.nodes) == 3 and len(cv.sel) == 1 and c not in cv.sel
       and cv.pop_events() == [("structure",)])
 cv.mouse_move(310, 160); cv.mouse_up(310, 160)
 cp = next(iter(cv.sel))
@@ -281,13 +286,13 @@ check("groepskopie behoudt de interne draad", len([l for l in cv.graph.links if 
       and len(cv.graph.links) == 2)
 check("originelen van de groep onaangeroerd", cv.graph.nodes[c]["pos"] == (100, 100) and cv.graph.nodes[a]["pos"] == (100, 200))
 cv.sel = set()
-cv.mouse_down(100 + 2, 200 + 10, alt=True)
-check("Alt-klik op box buiten de selectie kopieert alleen die box", len(cv.sel) == 1 and len(cv.graph.nodes) == 6)
+cv.mouse_down(100 + 2, 200 + 10, alt=True); cv.mouse_move(102, 300); cv.mouse_up(102, 300)
+check("Alt-slepen van een box buiten de selectie kopieert alleen die box", len(cv.sel) == 1 and len(cv.graph.nodes) == 6)
 
 cv = Canvas()
 ids = [make(cv, "const", 10 + 40 * i, 10) for i in range(MAX_NODES)]
-cv.mouse_down(15, 15, alt=True)
-check("Alt-kopie boven het maximum: geweigerd, niets verplaatst",
+cv.mouse_down(15, 15, alt=True); cv.mouse_move(25, 95)
+check("Alt-kopie boven het maximum: geweigerd, niets verplaatst", cv.graph.nodes[ids[0]]["pos"] == (10, 10) and
       len(cv.graph.nodes) == MAX_NODES and cv.drag is None and "maximaal" in cv.msg)
 
 cv = Canvas()
@@ -907,7 +912,11 @@ for a_, b_, k_ in ((fa, fm, 0), (fb, fm, 1), (fm, fn, 0), (fn, fd, 0), (fn, fe, 
 c2 = Device().compile(g_flat)
 check("zelfde programma lengte als zonder subpatch", len(c1.program) == len(c2.program) and len(c1.order) == len(c2.order))
 # openen en terug
-check("dubbelklik opent de patcher", (cv.mouse_down(cv.rect(P)[0] + 10, cv.rect(P)[1] + 10, double=True), cv.mouse_up(0, 0))[0] is None and cv.path == [P], cv.path)
+cv.mouse_down(cv.rect(P)[0] + 10, cv.rect(P)[1] + 10, double=True); cv.mouse_up(0, 0)
+check("dubbelklik op een patcher bewerkt de naam (opent niet)", cv.path == [] and cv.edit is not None and cv.edit.uid == P
+      and cv.edit.text.startswith("patcher"), (cv.path, cv.edit and cv.edit.text))
+cv.cancel_edit()
+check("Ctrl+klik opent de patcher", (cv.mouse_down(cv.rect(P)[0] + 10, cv.rect(P)[1] + 10, ctrl=True), cv.mouse_up(0, 0))[0] is None and cv.path == [P], cv.path)
 check("in het subpatch zie je de boxes ervan", set(cv.graph.nodes) == set(sub.nodes) and cv.breadcrumb().startswith("hoofdpatch > patcher"))
 check("fid: platte nummering", cv.fid(2) == (P + 1) * 100000 + 2)
 n_sub, n_root = len(cv.graph.nodes), len(cv.root.nodes)
@@ -933,6 +942,42 @@ except GraphError as e:
     msg_ = (e.uid, getattr(e, "inner_uid", None))
 check("fout in het subpatch: melding op de patcher-box", msg_ is None or msg_[0] == bp, msg_)
 cv.sel = set(); check("niets geselecteerd: samennemen meldt het", cv.encapsulate() is False and "niets" in cv.msg)
+# Ctrl+klik opent een patcher ook
+cv.mouse_down(cv.rect(P)[0] + 10, cv.rect(P)[1] + 10, ctrl=True); cv.mouse_up(0, 0)
+check("Ctrl+klik opent de patcher", cv.path == [P], cv.path)
+cv.leave()
+
+# ---- Enter/F2 bewerkt de geselecteerde box ----------------------------------------------
+cv = Canvas()
+a = make(cv, "+ 1", 50, 50); b = make(cv, "neg", 50, 150)
+cv.sel = {a}
+check("Enter/F2: een box geselecteerd -> bewerken", cv.edit_selected() and cv.edit is not None and cv.edit.uid == a)
+check("Enter/F2: tekst is de huidige tekst", cv.edit.text == cv.text_of(a))
+cv.commit_edit("* 2")
+check("Enter/F2: hernoemen werkt", TYPES[cv.graph.nodes[a]["type"]]["name"] == "*")
+cv.sel = {a, b}
+check("Enter/F2: twee boxes geselecteerd -> niets", not cv.edit_selected() and cv.edit is None)
+cv.sel = set()
+check("Enter/F2: niets geselecteerd -> niets", not cv.edit_selected())
+
+# ---- Alt pas tijdens het slepen ingedrukt: kopie ----------------------------------------
+cv = Canvas()
+a = make(cv, "+ 1", 100, 100); b = make(cv, "neg", 100, 200); cv.graph.connect(a, b, 0)
+pa, pb = cv.graph.nodes[a]["pos"], cv.graph.nodes[b]["pos"]
+cv.sel = {a, b}
+x0, y0 = cv.rect(a)[0] + 10, cv.rect(a)[1] + 10
+cv.mouse_down(x0, y0)
+cv.mouse_move(x0 + 40, y0)                      # eerst gewoon slepen
+cv.mouse_move(x0 + 300, y0 + 20, alt=True)       # dan Alt erbij
+cv.mouse_move(x0 + 310, y0 + 20, alt=True)       # nog een beweging: geen tweede kopie
+cv.mouse_up(x0 + 310, y0 + 20)
+check("Alt tijdens slepen: een kopie (4 boxes)", len(cv.graph.nodes) == 4, len(cv.graph.nodes))
+check("Alt tijdens slepen: originelen terug op hun plek", cv.graph.nodes[a]["pos"] == pa and cv.graph.nodes[b]["pos"] == pb)
+new = set(cv.graph.nodes) - {a, b}
+check("Alt tijdens slepen: de kopie is geselecteerd en verplaatst", cv.sel == new and all(cv.graph.nodes[u]["pos"][0] > 300 for u in new))
+check("Alt tijdens slepen: draad tussen de kopieen mee", any(l[0] in new and l[1] in new for l in cv.graph.links))
+cv.undo()
+check("Alt tijdens slepen: een undo haalt de kopie weg", len(cv.graph.nodes) == 2 and cv.graph.nodes[a]["pos"] == pa)
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

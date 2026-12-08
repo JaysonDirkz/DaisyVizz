@@ -37,7 +37,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   of klik kiezen, Enter of Tab neemt de naam over (en laat je de argumenten typen); Enter zonder keuze bevestigt de box.
 - **Argumenten** zijn de standaardwaarde van ingangen zonder draad, van links naar rechts (`clip` = ingangen `lo` en `hi`).
   Een ingang met een draad negeert zijn argument. Bij `adc` en `dac` is het argument het kanaalnummer.
-- **Dubbelklik** op een box bewerkt de tekst. Verandert alleen een argument, dan gaat alleen die waarde naar de MCU en
+- **Dubbelklik** op een box bewerkt de tekst; **Enter** of **F2** doet hetzelfde met de geselecteerde box (precies een). Verandert alleen een argument, dan gaat alleen die waarde naar de MCU en
   blijft de toestand van alle nodes behouden.
 - **Draad**: sleep vanaf de uitgang (onderrand) naar een ingang (bovenrand) of op de box zelf (dichtstbijzijnde ingang).
   Klik op een draad om hem te selecteren.
@@ -48,7 +48,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Shift ingedrukt slepen** haalt een box (of groep) uit zijn keten: de draad loopt door van de bron naar de bestemmingen (ingangsnummer blijft, bij een box met
   meerdere ingangen telt de laagste aangesloten ingang; draden binnen een groep blijven). Laat je de box boven een andere draad los, dan komt hij daar in.
 - **Delete** verwijdert de selectie en verbindt de draden door zoals hierboven (een geselecteerde draad wordt gewoon verwijderd). Slepen op leeg vlak maakt een selectiekader, Shift voegt toe.
-- **Alt+slepen** sleept een kopie weg (bij een groepsselectie de hele groep). **Ctrl+C / Ctrl+V** kopieert en plakt op
+- **Alt+slepen** sleept een kopie weg (bij een groepsselectie de hele groep). De kopie ontstaat pas als je echt sleept (Alt+klik zonder slepen kopieert niets); Alt mag ook pas tijdens het slepen: de originelen springen dan terug en de kopie hangt aan de muis. **Ctrl+C / Ctrl+V** kopieert en plakt op
   de muispositie. Bij een groep gaan de draden tussen de gekopieerde boxes mee.
 - **Getalbox** (`num`): sluit een draad aan en de box toont de waarde die hij van de MCU terugkrijgt (hij kopieert zijn ingang naar een eigen cel; 3 bytes programma). Alleen cellen met een getalbox worden teruggestuurd; hoe vaak staat bij *waarden/s* in de werkbalk. Een box wordt 3 s rood bij een foutmelding.
 - **Slider** (`slider lo hi`): verticale schuif met eigen grenzen; is een echt nodetype met de stand in zijn eigen cel: een constante die je met de muis instelt (verslepen stuurt alleen die waarde). Stand en grenzen worden bewaard en komen terug bij laden uit de MCU. De kop van de box sleept de box zelf.
@@ -61,7 +61,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   in ongeveer 0,3 s terugvallen; de editor leest hem net als een getalbox (zo vaak als *waarden/s* in de werkbalk).
 - De stand van slider, knob, toggle en numbox wordt bewaard (in het patchbestand en in de Daisy) en komt terug bij laden uit de MCU; een trigger heeft geen stand.
 - **Zoomen** met het scrollwiel (rond de muis). De schuifbalken groeien mee met de boxes.
-- **Tekstveld**: cursor en selectie met de muis (ook na opnieuw klikken in het veld), Ctrl+A selecteert alles; het veld groeit mee met wat je typt en elke keer dat je opnieuw bewerkt werkt het weer.
+- **Tekstveld**: cursor en selectie met de muis (ook na opnieuw klikken in het veld: het veld ligt in een eigen venstertje boven het canvas), Ctrl+A selecteert alles; het veld groeit mee met wat je typt en elke keer dat je opnieuw bewerkt werkt het weer.
 - **COM-poort**: precies een poort wordt automatisch gekozen en na 100 ms verbonden; bij meerdere kies je er een in het uitklapmenu, dat verbindt meteen. *Ververs* leest de poorten opnieuw.
 - **Laden** vraagt eerst of een niet opgeslagen patch bewaard moet worden (zonder eerdere naam wordt het `patch.json`, of `patch-<tijd>.json` als die al bestaat).
 - **Opslaan als...** opent een bestandskiezer (in de map van het huidige bestand); de gekozen naam komt daarna in het bestandsveld.
@@ -70,11 +70,13 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Box schalen:** sleep de rechterrand (bij `slider` en `num` ook de onderrand); de ingangen en uitgangen verdelen zich gelijk over de breedte. Slider en getalbox zijn los van verhouding te schalen.
 - **Uitlijnen tijdens slepen:** randen en middens klikken vast op omringende boxes (binnen 6 px), met een doorzichtige roze lijn.
 - **Klembord:** Ctrl+C zet de selectie als JSON-tekst op het systeemklembord; Ctrl+V plakt die weer, ook in een andere geopende editor. Je kunt ook de complete inhoud van een patchbestand (bijv. `patch.json`) kopieren en met Ctrl+V plakken: de boxes komen dan bij wat er al staat, in de weergave waar je bent (Ctrl+Z maakt het ongedaan). MIDI-learn-koppelingen gaan mee.
-- **Subpatch (Ctrl+E):** de selectie wordt een `patcher`-box met een naam (`sub1`, `sub2`, ...; Shift+dubbelklik op de box of `patcher naam` typen geeft hem een eigen naam). Elke draad die de selectie in- of uitgaat wordt een `inlet` of `outlet` (de volgorde van links naar rechts bepaalt het nummer). Dubbelklik opent het subpatch, Backspace of *Terug* gaat omhoog; de naam staat in de broodkruimel. Je kunt zelf `inlet`/`outlet`-boxes toevoegen en subpatches nesten.
+- **Subpatch (Ctrl+E):** de selectie wordt een `patcher`-box met een naam (`sub1`, `sub2`, ...; dubbelklik op de box of `patcher naam` typen geeft hem een eigen naam). Elke draad die de selectie in- of uitgaat wordt een `inlet` of `outlet` (de volgorde van links naar rechts bepaalt het nummer). **Ctrl+klik** opent het subpatch (dubbelklik bewerkt de naam), **Esc**, Backspace of *Terug* gaat omhoog; de naam staat in de broodkruimel. Je kunt zelf `inlet`/`outlet`-boxes toevoegen en subpatches nesten.
   De compiler klapt alles open: de MCU ziet gewoon alle boxes. Een fout in een subpatch kleurt de patcher-box rood.
 - **Subpatches bewaren in en terughalen uit de Daisy:** bij elke opslag zet de editor de complete patch (subpatches met namen, boxformaten, MIDI-learn, buffernamen en de bestandsnaam) gecomprimeerd in de meta-ruimte van de Daisy (16 kB, vanaf byte 1024).
   Laad je de graph uit de Daisy (bij verbinden), dan komt die patch terug in plaats van een platte graph, zonder iets opnieuw te sturen: de toestand op de Daisy blijft. De editor controleert eerst of de bewaarde patch precies het programma geeft dat draait; zo niet (bijv. gewijzigd en nog niet bewaard),
   dan komt de platte graph terug en staat de reden in de melding. Opslaan stuurt alleen de stukken meta die veranderd zijn.
+- **Meldingen:** de knop *Meldingen* opent een lijst met alle meldingen van deze sessie (nieuwste bovenaan, met tijd; fouten rood, waarschuwingen oranje). Zolang het venster dicht is telt de knop de nieuwe fouten, bijv. *Meldingen (2)*. *Wissen* maakt de lijst leeg.
+- **Ruimte op de MCU:** naast *Meldingen* staat wat het programma gebruikt van wat er op de MCU past: `boxes 12/1024   programma 340/4096 B   cellen 60/2048`. Een draad kost geen box maar 2 bytes programma. Vanaf 90% van een limiet wordt de regel oranje.
 - **IO-balk bovenin** (naast *Verbind*): peilmeters voor alle 10 audio-ingangen en -uitgangen, lampjes voor MIDI in/uit, samplerate, blokgrootte en cpu-belasting, en het laatst ontvangen MIDI-bericht (leesbaar en ruw, bijv. `CC 74 = 127, kanaal 1  [B0 4A 7F]`; groen als het net binnenkwam).
 - **Kleuren van in- en uitgangen:** audio-IO (`adc`, `dac`, `mc.adc`, `mc.dac`) is groen, MIDI-boxes zijn lila en een via MIDI-learn gekoppelde box is oranje met een dikkere rand. Naast elke midi-box staat waar hij aan gekoppeld is, bijv. `<- CC 74, kanaal 3` (kanalen 1..16 zoals op apparaten; het argument is 0..15) of `-> noten, kanaal 1` bij uitgaande MIDI.
 - **MIDI-learn (L):** de geselecteerde midi-box knippert met `MIDI-learn: wacht op een regelaar (CC)...` erboven en de werkbalk toont dat learn loopt. Speel een noot of beweeg een regelaar: de box krijgt kanaal (en cc-nummer) en wordt oranje. Een noot voor een cc-box wordt genegeerd en learn blijft wachten. Nog eens **L** of **Esc** stopt. Ctrl+Z maakt een learn ongedaan; verander je de argumenten zelf, dan is de box niet meer 'geleerd'.

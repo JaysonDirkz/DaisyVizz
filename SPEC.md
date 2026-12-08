@@ -12,8 +12,9 @@ specs
         - program change
 * ondersteuning voor subpatches:
     - openen door:
-        - dubbelklik rand van de box
+        - dubbelklik rand van de box, niet op de text.
         - ctrl+linkermuisklik op de box
+    - ESC sluit de subpatch
 * welke objecten (nodes)?
     * alle c++ operators
     * alle objecten uit de DaisySP library
@@ -62,7 +63,7 @@ specs van de node editor:
     - box geselecteerd en dan enter
     - F2
     - je kan met je linkermuisknop ook altijd een deel van de text selecteren om te renamen
-* bij een selectie van:
+* bij een rechtermuisknopselectie van:
     - meerdere objecten met wel/niet patchkabels, optie met de rechtermuisknop:
         - subpatch maken
         - delete
@@ -83,6 +84,7 @@ specs van de node editor:
 * patchkabels altijd om objecten heen routen
 * objecten mogen elkaar niet overlappen
 * objecten snappen naar een uitlijning van uitgelijnde IO punten
+* weergave hoeveel object en verbindingen je nog kan plaatsen
 
 toekomst
 * sample player met mogelijkheid:
@@ -90,4 +92,6 @@ toekomst
     - om een audio sample op te nemen uit de mcu
     - samples af te spelen uit flash of sd kaart
     - nvs opslag in flash of sd kaart
-* mogelijkheid om subpatch te compileren tot een object die meegenomen kan worden in de compilatie van de c++ core, wat de cpu efficientie toen goede komt en waardoor je het gewoon als object kan kiezen in de editor
+* mogelijkheid om subpatch te compileren tot een object die meegenomen kan worden in de compilatie van de c++ core, wat de cpu efficientie toen goede komt en waardoor je het gewoon als object kan kiezen in de editor:
+    - met flash knop in de editor
+        - en altijd optie om originele firmware terug te flashen
