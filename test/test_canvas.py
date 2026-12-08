@@ -1110,5 +1110,104 @@ cv.graph.connect(s1, d2, 0); cv.graph.connect(s2, d1, 0)
 rts = cv.routes()
 check("canvas: draden lopen niet over elkaar", shared(rts, {l: l[0] for l in rts}) == 0, rts)
 
+# ---- rechtsklikmenu en subpatch uitklappen (punt 6) ----------------------------------------------
+def graph_sig(g):
+    """Wat de graph doet, los van nummers en plekken: (bron, uitgang, doel, ingang) als (type, args)."""
+    from compiler import flatten
+    fl, _ = flatten(g)
+    name = lambda u: (fl.nodes[u]["type"], tuple(fl.nodes[u]["args"]))   # noqa: E731
+    return sorted((name(s), fl.outlet_of((s, d, k)), name(d), k, (s, d, k) in fl.block_delays) for s, d, k in fl.links)
+cv = Canvas()
+src = make(cv, "phasor 2", 100, 100)
+m1 = make(cv, "* 0.5", 100, 160); m2 = make(cv, "+ 1", 100, 220)
+dst = make(cv, "dac 0", 100, 300); dst2 = make(cv, "dac 1", 200, 300)
+cv.graph.connect(src, m1, 0); cv.graph.connect(m1, m2, 0); cv.graph.connect(m2, dst, 0); cv.graph.connect(m2, dst2, 0)
+cv.graph.block_delays.add((m1, m2, 0))
+before = graph_sig(cv.graph)
+cv.sel = {m1, m2}
+check("menu: meerdere boxes -> subpatch maken, verwijderen",
+      [w for w, _ in cv.menu_items(*cv.rect(m1)[:2])] == ["encapsulate", "delete"])
+check("menu: subpatch maken via het menu", cv.menu_do("encapsulate"))
+P = next(iter(cv.sel))
+check("menu: subpatch -> uitklappen, openen, naam, verwijderen",
+      [w for w, _ in cv.menu_items(cv.rect(P)[0] + 5, cv.rect(P)[1] + 10)] == ["explode", "enter", "rename", "delete"])
+check("uitklappen: zelfde werking als ervoor", graph_sig(cv.graph) == before)
+check("menu: uitklappen", cv.menu_do("explode"))
+check("uitklappen: de draden lopen weer rechtstreeks (ook de blokvertraging binnenin)", graph_sig(cv.graph) == before, graph_sig(cv.graph))
+check("uitklappen: geen patcher meer, de boxes zijn geselecteerd",
+      not any(TYPES[n["type"]]["kind"] == "sub" for n in cv.graph.nodes.values()) and len(cv.sel) == 2)
+check("uitklappen: geen overlap", no_overlap(cv))
+cv.undo()
+check("uitklappen: Ctrl+Z zet het subpatch terug", P in cv.graph.nodes and graph_sig(cv.graph) == before)
+# rechtsklik op een box die niet geselecteerd is: die wordt de selectie; een gewone box: subpatch maken, naam, verwijderen
+x0, y0, _, _ = cv.rect(src)
+check("menu: gewone box", [w for w, _ in cv.menu_items(x0 + 5, y0 + 10)] == ["encapsulate", "rename", "delete"] and cv.sel == {src})
+check("menu: naam wijzigen opent het tekstveld", cv.menu_do("rename") and cv.edit is not None and cv.edit.uid == src)
+cv.cancel_edit() if hasattr(cv, "cancel_edit") else setattr(cv, "edit", None)
+check("menu: lege plek -> geen menu", cv.menu_items(2000, 2000) == [])
+cv.sel = {P}
+check("menu: subpatch openen", cv.menu_do("enter") and cv.path == [P]); cv.leave()
+# doorgeefdraad: inlet rechtstreeks naar outlet in het subpatch
+g_ = Graph()
+a_ = g_.add_node("phasor", [1], (0, 0)); P2 = g_.add_node("patcher", ["pt"], (0, 60)); d_ = g_.add_node("dac", [0], (0, 120))
+sg = g_.nodes[P2]["sub"]; i_ = sg.add_node("inlet", [], (0, 0)); o_ = sg.add_node("outlet", [], (0, 60)); sg.connect(i_, o_, 0)
+g_.connect(a_, P2, 0); g_.connect(P2, d_, 0)
+cv = Canvas(); cv.set_graph(g_); cv.sel = {P2}
+check("uitklappen: inlet recht naar outlet wordt een draad van bron naar doel", cv.explode() and cv.graph.links == [(a_, d_, 0)], cv.graph.links)
+
+# ---- meerdere draden tegelijk herverbinden met handvatten (punt 7) -------------------------------------
+def drag_to(cv, a, b):
+    cv.mouse_down(*a); cv.mouse_move(*b); cv.mouse_up(*b)
+cv = Canvas()
+s1 = make(cv, "phasor 1", 100, 100); s2 = make(cv, "phasor 2", 300, 100)
+t1 = make(cv, "+", 100, 250); t2 = make(cv, "+", 300, 250); t3 = make(cv, "neg", 500, 250)
+cv.graph.connect(s1, t1, 0); cv.graph.connect(s1, t1, 1)
+cv.sel_links = {(s1, t1, 0), (s1, t1, 1)}
+check("handvatten: twee per geselecteerde draad", len(cv.wire_handles()) == 4)
+drag_to(cv, cv.outlet_anchor(s1, 0), cv.outlet_anchor(s2, 0))
+check("uitgangskant van twee draden naar een andere uitgang", sorted(cv.graph.links) == [(s2, t1, 0), (s2, t1, 1)], cv.graph.links)
+check("na herverbinden zijn de nieuwe draden geselecteerd", cv.sel_links == {(s2, t1, 0), (s2, t1, 1)})
+cv.undo()
+check("Ctrl+Z zet beide draden terug", sorted(cv.graph.links) == [(s1, t1, 0), (s1, t1, 1)], cv.graph.links)
+cv.graph.links.clear(); cv.graph.connect(s1, t1, 0); cv.graph.connect(s2, t1, 1)
+cv.sel_links = {(s1, t1, 0), (s2, t1, 1)}
+drag_to(cv, cv.inlet_anchor(t1, 1), cv.inlet_anchor(t2, 0))
+check("ingangskant van twee draden: naast elkaar vanaf de aangewezen ingang (op volgorde van de bron)",
+      sorted(cv.graph.links) == sorted([(s1, t2, 0), (s2, t2, 1)]), cv.graph.links)
+cv.sel_links = {(s1, t2, 0), (s2, t2, 1)}
+drag_to(cv, cv.inlet_anchor(t2, 0), cv.inlet_anchor(t3, 0))
+check("te weinig ingangen: wat past gaat mee, de rest terug", sorted(cv.graph.links) == sorted([(s1, t3, 0), (s2, t2, 1)]), cv.graph.links)
+check("te weinig ingangen: melding", "ingang" in cv.msg, cv.msg)
+before_ = sorted(cv.graph.links)
+cv.sel_links = set(cv.graph.links)
+drag_to(cv, cv.inlet_anchor(t3, 0), (800, 600))
+check("loslaten op niets: alle draden terug", sorted(cv.graph.links) == before_, cv.graph.links)
+cv.sel_links = {(s1, t3, 0)}
+drag_to(cv, cv.inlet_anchor(t3, 0), (cv.rect(t1)[0] + 3, cv.rect(t1)[1] + 10))
+check("een draad op een box: dichtstbijzijnde ingang", (s1, t1, 0) in cv.graph.links, cv.graph.links)
+
+# ---- snappen op in- en uitgangen (punt 8) ---------------------------------------------------------------
+from canvas import SNAP_PIN  # noqa: E402
+cv = Canvas()
+src = make(cv, "phasor 1", 100, 100); dst = make(cv, "* 1", 400, 300)
+cv.graph.connect(src, dst, 1)
+ox_ = cv.outlet_anchor(src)[0]
+off = cv.inlet_anchor(dst, 1)[0] - cv.rect(dst)[0]          # ingang 1 ten opzichte van de linkerrand
+x_, y_, _, _ = cv.rect(dst)
+target = ox_ - off + SNAP_PIN - 2                             # ingang 1 bijna onder de uitgang (verder dan SNAP_D)
+cv.mouse_down(x_ + 5, y_ + 12); cv.mouse_move(target + 5, y_ + 12)
+check("snappen: ingang recht onder de uitgang waar zijn draad vandaan komt", abs(cv.inlet_anchor(dst, 1)[0] - ox_) < 1e-9,
+      (cv.inlet_anchor(dst, 1), ox_))
+check("snappen: geleider op de lijn van de draad", any(g[0] == "v" and abs(g[1] - ox_) < 1e-9 for g in cv.guides), cv.guides)
+cv.mouse_up(target + 5, y_ + 12)
+check("snappen: de draad loopt nu recht omlaag", len(cv.routes()[(src, dst, 1)]) == 2, cv.routes()[(src, dst, 1)])
+# zonder draad: een uitgang klikt vast op de rechteringang van een buur
+cv = Canvas()
+nb = make(cv, "* 1", 100, 100); mv = make(cv, "neg", 400, 300)
+in1 = cv.inlet_anchor(nb, 1)[0]
+x_, y_, _, _ = cv.rect(mv)
+cv.mouse_down(x_ + 5, y_ + 12); cv.mouse_move(x_ + 5 + (in1 - cv.outlet_anchor(mv)[0]) + 4, y_ + 12)
+check("snappen: pin op pin bij een box zonder draad", abs(cv.outlet_anchor(mv)[0] - in1) < 1e-9, (cv.outlet_anchor(mv), in1))
+
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

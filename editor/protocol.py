@@ -1,4 +1,4 @@
-"""Framing en berichten tussen PC en MCU (protocol versie 12).
+"""Framing en berichten tussen PC en MCU (protocol: zie protocol_version in shared/nodes.json).
 
 Frame op de draad:  COBS( cmd | payload | crc8 ) + 0x00
 CRC-8: polynoom 0x07, startwaarde 0, over cmd+payload. Alle getallen little-endian.
@@ -215,12 +215,15 @@ def decode_stats(payload: bytes):
 
 def decode_activity(payload: bytes):
     """ACTIVITY: piek (0..255) van 10 ingangen en 10 uitgangen, het aantal MIDI-berichten in/uit sinds het vorige bericht,
-    en (nieuwere firmware) het laatst ontvangen MIDI-bericht (status, d1, d2) met een volgnummer dat bij elk bericht ophoogt."""
+    en (nieuwere firmware) het laatst ontvangen en het laatst verzonden MIDI-bericht (status, d1, d2), elk met een volgnummer dat
+    bij elk bericht ophoogt."""
     if len(payload) < 22:
         raise ValueError("ACTIVITY te kort")
     a = {"in": list(payload[:10]), "out": list(payload[10:20]), "midi_in": payload[20], "midi_out": payload[21]}
     if len(payload) >= 26:
         a["last"], a["last_seq"] = tuple(payload[22:25]), payload[25]
+    if len(payload) >= 30:                                 # versie 22: ook het laatst verzonden bericht
+        a["last_out"], a["last_out_seq"] = tuple(payload[26:29]), payload[29]
     return a
 
 

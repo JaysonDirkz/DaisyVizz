@@ -76,20 +76,40 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **COM-poort**: precies een poort wordt automatisch gekozen en na 100 ms verbonden; bij meerdere kies je er een in het uitklapmenu, dat verbindt meteen. *Ververs* leest de poorten opnieuw.
 - **Laden** vraagt eerst of een niet opgeslagen patch bewaard moet worden (zonder eerdere naam wordt het `patch.json`, of `patch-<tijd>.json` als die al bestaat).
 - **Opslaan als...** opent een bestandskiezer (in de map van het huidige bestand); de gekozen naam komt daarna in het bestandsveld.
-- **Slepen:** sleep een `.json`-patch uit de Verkenner op het venster om hem te openen (net als Laden, dus met de vraag om eerst op te slaan). Alleen op Windows.
-- **Draden** kun je ook van een ingang naar een uitgang slepen. **Herverbinden:** klik een draad en sleep een van zijn uiteinden naar een andere ingang of uitgang (loslaten op niets zet hem terug); Alt+slepen vanaf een aangesloten ingang pakt die draad ook.
+- **Openen...** opent een bestandskiezer om een patch te openen (net als Laden, dus met de vraag om eerst op te slaan); werkt op elk systeem.
+- **Slepen:** sleep een `.json`-patch uit de Verkenner op het venster om hem te openen (net als Laden). Op Windows getest; op Linux en
+  macOS probeert de editor het via GLFW (de bibliotheek onder Dear PyGui). Dat is daar nog niet getest, en zonder OpenGL-context
+  (macOS met Metal) lukt het niet; gebruik dan *Openen...*.
+- **Draden** kun je ook van een ingang naar een uitgang slepen. **Herverbinden:** geselecteerde draden hebben een wit handvat aan beide
+  uiteinden. Sleep een handvat naar een andere ingang of uitgang; loslaten op niets zet de draad terug. Alt+slepen vanaf een aangesloten
+  ingang pakt die draad ook.
+  **Meerdere draden tegelijk:** selecteer ze (Shift+klik of een selectiekader) en sleep een handvat: die kant van alle geselecteerde
+  draden gaat mee. Op een uitgang komen ze allemaal uit die uitgang; op een ingang krijgt elke draad zijn eigen ingang, van links naar
+  rechts vanaf de aangewezen ingang (op volgorde van hun bron). Zijn er te weinig ingangen, dan gaat de rest terug.
 - **Box schalen:** sleep de rechterrand (bij `slider` en `num` ook de onderrand); de ingangen en uitgangen verdelen zich gelijk over de breedte. Slider en getalbox zijn los van verhouding te schalen.
-- **Uitlijnen tijdens slepen:** randen en middens klikken vast op omringende boxes (binnen 6 px), met een doorzichtige roze lijn.
+- **Uitlijnen tijdens slepen:** een ingang klikt recht onder de uitgang waar zijn draad vandaan komt (en een uitgang recht boven
+  de ingang waar zijn draad heen gaat), binnen 10 px, zodat de draad recht omlaag loopt. Anders klikken randen, middens en in- en
+  uitgangen vast op die van omringende boxes (binnen 6 px). Een doorzichtige roze lijn laat zien waarop.
 - **Klembord:** Ctrl+C zet de selectie als JSON-tekst op het systeemklembord; Ctrl+V plakt die weer, ook in een andere geopende editor. Je kunt ook de complete inhoud van een patchbestand (bijv. `patch.json`) kopieren en met Ctrl+V plakken: de boxes komen dan bij wat er al staat, in de weergave waar je bent (Ctrl+Z maakt het ongedaan). MIDI-learn-koppelingen gaan mee.
 - **Subpatch (Ctrl+E):** de selectie wordt een `patcher`-box met een naam (`sub1`, `sub2`, ...; dubbelklik op de box of `patcher naam` typen geeft hem een eigen naam). Elke draad die de selectie in- of uitgaat wordt een `inlet` of `outlet` (de volgorde van links naar rechts bepaalt het nummer). **Ctrl+klik** opent het subpatch (dubbelklik bewerkt de naam), **Esc**, Backspace of *Terug* gaat omhoog; de naam staat in de broodkruimel. Je kunt zelf `inlet`/`outlet`-boxes toevoegen en subpatches nesten.
   De compiler klapt alles open: de MCU ziet gewoon alle boxes. Een fout in een subpatch kleurt de patcher-box rood.
+- **Rechtsklikmenu:** rechtsklik op een box (die nog niet geselecteerd is, wordt dan de selectie). Meerdere boxes: *Subpatch maken*
+  en *Verwijderen*. Een box: ook *Naam wijzigen*. Een subpatch: *Subpatch uitklappen*, *Subpatch openen*, *Naam wijzigen* en
+  *Verwijderen*. Rechtsklik op een draad geeft het draadmenu (blokvertraging, verwijderen).
+- **Subpatch uitklappen:** de boxes uit het subpatch komen terug als losse boxes op de plek van de patcher-box (het omgekeerde
+  van Ctrl+E). Draden via een `inlet` of `outlet` worden rechtstreekse draden, een blokvertraging blijft alleen op draden die al
+  binnen het subpatch liepen (net als bij het compileren, dus de patch klinkt hetzelfde). Ctrl+Z zet het subpatch terug.
 - **Subpatches bewaren in en terughalen uit de Daisy:** bij elke opslag zet de editor de complete patch (subpatches met namen, boxformaten, MIDI-learn, buffernamen en de bestandsnaam) gecomprimeerd in de meta-ruimte van de Daisy (16 kB, vanaf byte 1024).
   Laad je de graph uit de Daisy (bij verbinden), dan komt die patch terug in plaats van een platte graph, zonder iets opnieuw te sturen: de toestand op de Daisy blijft. De editor controleert eerst of de bewaarde patch precies het programma geeft dat draait; zo niet (bijv. gewijzigd en nog niet bewaard),
   dan komt de platte graph terug en staat de reden in de melding. Opslaan stuurt alleen de stukken meta die veranderd zijn.
 - **Meldingen:** de knop *Meldingen* opent een lijst met alle meldingen van deze sessie (nieuwste bovenaan, met tijd; fouten rood, waarschuwingen oranje). Zolang het venster dicht is telt de knop de nieuwe fouten, bijv. *Meldingen (2)*. *Wissen* maakt de lijst leeg.
 - **Ruimte op de MCU:** naast *Meldingen* staat wat het programma gebruikt van wat er op de MCU past: `boxes 12/1024   programma 340/4096 B   cellen 60/2048`. Een draad kost geen box maar 2 bytes programma. Vanaf 90% van een limiet wordt de regel oranje.
-- **IO-balk bovenin** (naast *Verbind*): peilmeters voor alle 10 audio-ingangen en -uitgangen, lampjes voor MIDI in/uit, samplerate, blokgrootte en cpu-belasting, en het laatst ontvangen MIDI-bericht (leesbaar en ruw, bijv. `CC 74 = 127, kanaal 1  [B0 4A 7F]`; groen als het net binnenkwam).
-- **Kleuren van in- en uitgangen:** audio-IO (`adc`, `dac`, `mc.adc`, `mc.dac`) is groen, MIDI-boxes zijn lila en een via MIDI-learn gekoppelde box is oranje met een dikkere rand. Naast elke midi-box staat waar hij aan gekoppeld is, bijv. `<- CC 74, kanaal 3` (kanalen 1..16 zoals op apparaten; het argument is 0..15) of `-> noten, kanaal 1` bij uitgaande MIDI.
+- **IO-balk bovenin** (naast *Verbind*): peilmeters voor alle 10 audio-ingangen en -uitgangen, lampjes voor MIDI in/uit, samplerate, blokgrootte en cpu-belasting, en het laatst ontvangen en het laatst verzonden MIDI-bericht (leesbaar en ruw, bijv. `CC 74 = 127, kanaal 1  [B0 4A 7F]`; groen als het net binnenkwam of wegging).
+- **Kleuren van in- en uitgangen:** audio-IO (`adc`, `dac`, `mc.adc`, `mc.dac`) is groen, MIDI-boxes zijn lila en een via MIDI-learn gekoppelde box is oranje met een dikkere rand. Waar een midi-box aan gekoppeld is staat al in zijn tekst (`midi.cc 2 74`; het kanaalargument is 0..15). Een via MIDI-learn
+  gekoppelde bedieningsbox toont kanaal en nummer in de box zelf, in een strook onderin (bij een numbox rechts in de regel), bijv.
+  `CC74 k3`, `N60 k1` (noot), `PB k2` (pitch bend), `AT k1` (aftertouch), `PC k1` (program change), `NRPN1000 k5`; k = kanaal 1..16
+  zoals op apparaten. De box wordt daarvoor iets hoger (of breder) en schuift opzij als hij dan een andere box raakt. De uitleg bij
+  de box (muis stilhouden) noemt de koppeling voluit.
 - **MIDI-learn (L):** de geselecteerde midi-box knippert met `MIDI-learn: wacht op een regelaar (CC)...` erboven en de werkbalk toont dat learn loopt. Speel een noot of beweeg een regelaar: de box krijgt kanaal (en cc-nummer) en wordt oranje. Een noot voor een cc-box wordt genegeerd en learn blijft wachten. Nog eens **L** of **Esc** stopt. Ctrl+Z maakt een learn ongedaan; verander je de argumenten zelf, dan is de box niet meer 'geleerd'.
 - **MIDI-learn op bedieningsboxen (L):** selecteer een box en druk op **L**. Bij een **toggle** of **trigger** wacht hij op een noot: elke aanslag zet de toggle om of geeft een puls.
   Een **slider**, **knob** of **numbox** neemt een regelaar (CC), een NRPN (14 bit als er CC 38 komt), pitch bend, kanaal- of polyfone aftertouch, program change of de
@@ -146,7 +166,7 @@ Een draad kan ook een **blokvertraging** krijgen: selecteer hem en druk B, of re
 sample (een lus van 20 boxen: cpu 9,0 -> 5,5 %). Zo'n draad telt als een box voor het maximum aantal nodes; hij gaat tussen twee gewone boxen
 (geen subpatch-in/uitgang, mc-box of box met meer uitgangen) en wordt met de patch bewaard (`block_delays`).
 
-## Protocol (versie 21)
+## Protocol (versie 22)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`; celadressen, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n, blokdeel)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`, `PROFILE(aan)`, `OVERLOAD(modus)`.
@@ -155,10 +175,14 @@ MCU -> PC: `PONG` (versie, limieten, bitmap van ondersteunde nodetypes, lengte v
 `LEARN(2)` wacht alleen op een NRPN (CC 99/98 en dan CC 6/38); dat komt terug als `LEARNED(3, kanaal, MSB, LSB)` (4 bytes, nummer = MSB * 128 + LSB).
 `LEARN(3)` wacht op alles: CC (0), noot (1, pas bij het loslaten), bend (2), NRPN (3), kanaal-aftertouch (4), polyfone aftertouch (5, nummer = noot) en
 program change (6, nummer = programma); de CC's van een NRPN tellen dan niet los.
-`ACTIVITY` (20 keer per seconde): piek van alle audio-in- en uitgangen, aantal MIDI-berichten in/uit, en het laatst ontvangen MIDI-bericht (status, d1, d2) met een volgnummer.
+`ACTIVITY` (20 keer per seconde): piek van alle audio-in- en uitgangen, aantal MIDI-berichten in/uit, het laatst ontvangen en het laatst verzonden MIDI-bericht (status, d1, d2), elk met een volgnummer.
 De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 is. Een instructie mag meer dan een uitgangscel hebben (`midi.in`: `dst` t/m `dst+3`, tabel `NG_NOUT`).
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
+
+Versie 22: **laatst verzonden MIDI-bericht.** `ACTIVITY` is 4 bytes langer (30): na het laatst ontvangen bericht en zijn volgnummer
+volgen het laatst verzonden bericht (status, d1, d2, zoals het in de wachtrij van `midiOut()` ging) en zijn eigen volgnummer. De editor
+toont het onder het ontvangen bericht. Een opgeslagen beeld van versie 21 wordt bij het opstarten geweigerd (de Daisy begint leeg).
 
 Versie 21: **blokvertraging op een draad.** Twee nieuwe interne nodetypes: `zb.rd` (nummer 90, `[op][dst][ob][adres u24]`) en `zb.wr`
 (nummer 91, `[op][dst][ob][in][adres u24]`); de DaisySP-nodes beginnen nu bij 92. Ze delen een ring van 2 + 48 woorden in de pool
@@ -238,7 +262,7 @@ Zie ook [SPEC.md](SPEC.md) (wat DaisyVizz moet kunnen) en [DESIGN.md](DESIGN.md)
 - `python3 test/test_daisy.py`: de bibliotheek (`test/harness7.cpp`, per sample, `test/sim7.py` met float-referenties): elke node tegen de referentie, audio in/uit, mc.adc/mc.dac, MIDI in/uit, learn,
   hot-patch, ongeldige programma's, programma > 255 bytes, u16-celadressen, opslaan/herstarten, dump -> adopt, CELLS bij een volle buffer. Vereist een `g++` voor de PC (niet de ARM-g++).
 - `python3 test/test_patchstore.py` (zonder C++): `midi.in` met vier uitgangen (cellen, draden, adopt) en de complete patch in de meta: inpakken, terughalen met subpatches/namen/formaten/learn/buffernamen, zelfde programma en toestandscellen, weigeren bij een oudere patch.
-- `python3 test/test_canvas.py`: canvas-logica, inclusief insert in draden, raakzones, de keuzelijst, de router en overlap
+- `python3 test/test_canvas.py`: canvas-logica, inclusief insert in draden, raakzones, de keuzelijst, de router, overlap, het rechtsklikmenu, uitklappen, herverbinden van meerdere draden en snappen op in-/uitgangen
 - `python3 test/test_editor_smoke.py`: editor-glue met een nep-dearpygui. Dit controleert niet of de echte Dear
   PyGui-aanroepen zich zo gedragen; dat blijft alleen door de editor echt te starten te zien.
 

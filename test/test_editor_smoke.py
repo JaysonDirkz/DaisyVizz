@@ -721,8 +721,9 @@ check("LEARNED met soort 3 wordt als 14-bit nummer gelezen", proto.decode_learne
 adcb = edd.cv.graph.add_node("adc", [0], (300, 50))
 fake.draws.clear(); edd.draw()
 check("audio-IO krijgt een eigen kleur", any(d[0] == "draw_rectangle" and d[2].get("fill") == editor.IO_FILL["audio"] for d in fake.draws if isinstance(d[2], dict)))
-check("midi-box krijgt een eigen kleur en een label", any(d[0] == "draw_rectangle" and d[2].get("fill") == editor.IO_FILL["midi"] for d in fake.draws if isinstance(d[2], dict))
-      and any(d[0] == "draw_text" and "<- noten, kanaal 8" in str(d[1][1]) for d in fake.draws))
+check("midi-box krijgt een eigen kleur, zonder label ernaast (de tekst in de box zegt het al)",
+      any(d[0] == "draw_rectangle" and d[2].get("fill") == editor.IO_FILL["midi"] for d in fake.draws if isinstance(d[2], dict))
+      and not any(d[0] == "draw_text" and "<- " in str(d[1][1]) for d in fake.draws))
 edd.link.events.put(("stats", {"version": 8, "overruns": 0, "max_load_us": 400, "prog_len": 10, "blocksize": 48}))
 edd.link.events.put(("activity", {"in": [255] + [0] * 9, "out": [128] * 10, "midi_in": 3, "midi_out": 0})); edd.poll_events()
 check("cpu%: 400 us in een blok van 1 ms = 40%", edd.cpu == 40 and edd.blocksize == 48, (edd.cpu, edd.blocksize))
@@ -737,6 +738,15 @@ edd.link.events.put(("activity", {"in": [0] * 10, "out": [0] * 10, "midi_in": 1,
 edd.link.events.put(("activity", {"in": [0] * 10, "out": [0] * 10, "midi_in": 1, "midi_out": 0, "last": (0x91, 60, 100), "last_seq": 6})); edd.poll_events()
 fake.draws.clear(); edd.draw()
 check("laatste MIDI-bericht in de IO-balk", any(d[0] == "draw_text" and "noot aan 60 aanslag 100, kanaal 2  [91 3C 64]" in str(d[1][1]) for d in fake.draws), [d[1][1] for d in fake.draws if d[0] == "draw_text" and d[2].get("parent") == "iobar"])
+check("nog geen MIDI-bericht verzonden", any(d[0] == "draw_text" and "MIDI uit: nog niets verzonden" in str(d[1][1]) for d in fake.draws))
+edd.link.events.put(("activity", {"in": [0] * 10, "out": [0] * 10, "midi_in": 0, "midi_out": 1, "last": (0x91, 60, 100), "last_seq": 6,
+                                  "last_out": (0xB2, 7, 99), "last_out_seq": 1})); edd.poll_events()
+edd.link.events.put(("activity", {"in": [0] * 10, "out": [0] * 10, "midi_in": 0, "midi_out": 1, "last": (0x91, 60, 100), "last_seq": 6,
+                                  "last_out": (0xB2, 7, 100), "last_out_seq": 2})); edd.poll_events()
+fake.draws.clear(); edd.draw()
+check("laatst verzonden MIDI-bericht in de IO-balk", any(d[0] == "draw_text" and "MIDI uit: CC 7 = 100, kanaal 3  [B2 07 64]" in str(d[1][1]) for d in fake.draws),
+      [d[1][1] for d in fake.draws if d[0] == "draw_text" and d[2].get("parent") == "iobar"])
+check("ACTIVITY met het laatst verzonden bericht wordt gelezen", proto.decode_activity(bytes(22) + bytes([0x90, 1, 2, 3, 0xB0, 4, 5, 6])).get("last_out") == (0xB0, 4, 5))
 check("MIDI-berichten leesbaar", editor.format_midi(0xB0, 74, 127) == "CC 74 = 127, kanaal 1  [B0 4A 7F]" and editor.format_midi(0xE3, 0, 64).startswith("pitch bend +0, kanaal 4")
       and editor.format_midi(0x90, 60, 0).startswith("noot uit 60"), editor.format_midi(0xE3, 0, 64))
 check("decode_activity: laatste bericht en volgnummer", proto.decode_activity(bytes(22) + bytes([0xB2, 7, 99, 3])).get("last") == (0xB2, 7, 99))
@@ -896,6 +906,12 @@ edt3.cv.graph.add_node("neg", [], (0, 0))
 editor.dropfiles._dropped.append(saved)
 edt3.frame()
 check("slepen met niet-opgeslagen wijzigingen: eerst de vraag", edt3._load_pending and fake.config.get("load_modal", {}).get("show"), "")
+edt4 = editor.Editor(); edt4.build(); edt4.link = None
+edt4.open_file()
+check("Openen...: de bestandskiezer gaat open", fake.config.get("open_dlg", {}).get("show") is True)
+edt4.on_open("open_dlg", {"file_path_name": saved + ".json"})
+check("Openen...: kiezen opent het bestand (dubbele .json eraf)", len(edt4.cv.graph.nodes) == 4 and edt4.cur_path == saved, (edt4.note, edt4.cur_path))
+check("slepen: op Windows geinstalleerd of netjes False, nooit een fout", editor.dropfiles.install("bestaat niet") is False)
 
 # ---- bedieningsboxen tekenen: knob, toggle, trigger, numbox, meter -------------------------------------------
 edw = editor.Editor(); edw.build(); edw.link = FakeLink(); edw.pong = PONG; edw.device.configure(PONG); cw = edw.cv
@@ -944,6 +960,20 @@ edl.unlearn()
 check("Shift+L koppelt los", not edl.cv.graph.nodes[kl].get("learn") and not edl.cv.graph.nodes[tl].get("learn"), edl.note)
 edl.cv.undo()
 check("loskoppelen in een stap ongedaan", edl.cv.graph.nodes[kl].get("learn") and edl.cv.graph.nodes[tl].get("learn"))
+from canvas import TAG_H, WIDGET_SIZE  # noqa: E402
+edl.cv.graph.nodes[kl]["learn"] = {"kind": "cc", "ch": 2, "num": 74}
+check("geleerde knob: kanaal en nummer in de box", edl.cv.learn_tag(kl) == "CC74 k3" and edl.cv.learn_tag(tl) == "N60 k3",
+      (edl.cv.learn_tag(kl), edl.cv.learn_tag(tl)))
+check("geleerde knob: strook onderin, box zoveel hoger", edl.cv.rect(kl)[3] == WIDGET_SIZE["knob"][0][1] + TAG_H
+      and edl.cv.tag_rect(kl)[1][3] == TAG_H, edl.cv.rect(kl))
+check("geleerde toggle: breed genoeg voor het label", edl.cv.rect(tl)[2] >= len("N60 k3") * 6, edl.cv.rect(tl))
+fake.draws.clear(); edl.draw()
+txts = [str(d[1][1]) for d in fake.draws if d[0] == "draw_text"]
+check("geleerde boxen: label in de box, niets ernaast", "CC74 k3" in txts and "N60 k3" in txts and not any("<- " in t for t in txts), txts)
+nbl = edl.cv.graph.add_node("numbox", [], (300, 300)); w0 = edl.cv.rect(nbl)[2]
+edl.cv.graph.nodes[nbl]["learn"] = {"kind": "bend", "ch": 1}
+check("geleerde numbox: label rechts in dezelfde regel", edl.cv.learn_tag(nbl) == "PB k2" and edl.cv.rect(nbl)[2] > w0 and edl.cv.tag_rect(nbl)[1][0] > edl.cv.rect(nbl)[0],
+      edl.cv.rect(nbl))
 check("velocity-label op een knob", (edl.cv.graph.nodes[kl].update(learn={"kind": "note", "ch": 0, "num": 50}) or edl.cv.midi_label(kl)) == "<- velocity noot 50, kanaal 1")
 
 # ---- cpu per box (profiler) -----------------------------------------------------------------------------------
@@ -1056,6 +1086,16 @@ key(editor.KEY_ESCAPE)
 check("Esc sluit het subpatch", ed.cv.path == [], ed.cv.path)
 key(editor.KEY_ESCAPE)
 check("Esc in het hoofdpatch doet niets", ed.cv.path == [])
+
+# rechtsklikmenu op een box: wordt opgebouwd en voert de keuze uit
+x_, y_, _, _ = ed.cv.rect(pu)
+ed.box_menu(x_ + 5, y_ + 10)
+check("rechtsklik op een subpatch: menu open", fake.config["box_menu"].get("show") is True and ed.cv.sel == {pu})
+ed.box_menu_do("enter")
+check("menu: subpatch openen werkt de kruimels bij", ed.cv.path == [pu] and fake.config["box_menu"]["show"] is False)
+key(editor.KEY_ESCAPE)
+ed.box_menu(5000, 5000)
+check("rechtsklik op een lege plek: geen menu", fake.config["box_menu"]["show"] is False)
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

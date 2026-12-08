@@ -123,6 +123,8 @@ NodeGraph::NodeGraph()
   rawLast_[0] = rawLast_[1] = rawLast_[2] = 0.0f;
   lastIn_[0] = lastIn_[1] = lastIn_[2] = 0;
   lastSeq_ = 0;
+  lastOut_[0] = lastOut_[1] = lastOut_[2] = 0;
+  lastOutSeq_ = 0;
   for (int i = 0; i < kAudioIn; i++) inPk_[i] = 0.0f;
   for (int i = 0; i < kAudioOut; i++) outPk_[i] = 0.0f;
   midiInN_ = midiOutN_ = 0;
@@ -636,13 +638,17 @@ void NodeGraph::poll(uint32_t now) {
   }
   if ((uint32_t)(now - lastStats_) >= 1000) { lastStats_ = now; sendStats(); }
   if ((uint32_t)(now - lastAct_) >= 50) {                // audio- en MIDI-activiteit voor de meters in de editor (20 keer per seconde)
-    uint8_t b[kAudioIn + kAudioOut + 6];
+    uint8_t b[kAudioIn + kAudioOut + 10];
     for (int i = 0; i < kAudioIn; i++) { float v = inPk_[i] * 255.0f; b[i] = v >= 255.0f ? 255 : (uint8_t)v; }
     for (int i = 0; i < kAudioOut; i++) { float v = outPk_[i] * 255.0f; b[kAudioIn + i] = v >= 255.0f ? 255 : (uint8_t)v; }
     b[kAudioIn + kAudioOut] = midiInN_; b[kAudioIn + kAudioOut + 1] = midiOutN_;
     // het laatst ontvangen MIDI-bericht (de editor toont het) en een volgnummer, zodat hij ziet of er iets nieuws kwam
     b[kAudioIn + kAudioOut + 2] = lastIn_[0]; b[kAudioIn + kAudioOut + 3] = lastIn_[1]; b[kAudioIn + kAudioOut + 4] = lastIn_[2];
     b[kAudioIn + kAudioOut + 5] = lastSeq_;
+    // en het laatst verzonden bericht met zijn volgnummer (versie 22); volgnummer eerst lezen: komt er tussendoor een nieuw
+    // bericht, dan ziet de editor bij het volgende ACTIVITY-bericht een ander volgnummer en neemt hij dat over
+    b[kAudioIn + kAudioOut + 9] = lastOutSeq_;
+    b[kAudioIn + kAudioOut + 6] = lastOut_[0]; b[kAudioIn + kAudioOut + 7] = lastOut_[1]; b[kAudioIn + kAudioOut + 8] = lastOut_[2];
     if (send(NG_EVT_ACTIVITY, b, sizeof b)) {
       lastAct_ = now;
       for (int i = 0; i < kAudioIn; i++) inPk_[i] = 0.0f;
@@ -750,6 +756,8 @@ void NodeGraph::pushMidiOut(uint8_t a, uint8_t b, uint8_t c) {
   mo_[w][0] = a; mo_[w][1] = b; mo_[w][2] = c;
   mo_w_ = nw;
   if (midiOutN_ < 255) midiOutN_ = (uint8_t)(midiOutN_ + 1);
+  lastOut_[0] = a; lastOut_[1] = b; lastOut_[2] = c;     // voor de editor (ACTIVITY)
+  lastOutSeq_ = (uint8_t)(lastOutSeq_ + 1);
 }
 
 bool NodeGraph::midiOut(uint8_t msg[3]) {

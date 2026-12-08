@@ -1,8 +1,9 @@
-"""Bestanden uit de Verkenner op het editorvenster slepen (alleen Windows).
+"""Bestanden uit de Verkenner (of Finder, of een Linux-bestandsbeheerder) op het editorvenster slepen.
 
-Dear PyGui kent geen 'bestand losgelaten'-gebeurtenis, dus we hangen ons met ctypes tussen de berichten van het venster
-(WM_DROPFILES). De paden komen in een lijst die de hoofdlus met take() ophaalt; in de venster-callback zelf doen we niets anders.
-Op andere systemen doet install() niets en geeft het False terug.
+Dear PyGui kent geen 'bestand losgelaten'-gebeurtenis. Op Windows hangen we ons met ctypes tussen de berichten van het venster
+(WM_DROPFILES). Op Linux en macOS gebruikt Dear PyGui GLFW; als zijn bibliotheek de GLFW-functies zichtbaar heeft, zetten we met
+glfwSetDropCallback een eigen callback op het venster (niet getest op die systemen: lukt het niet, dan geeft install() False en
+open je patches met Openen...). De paden komen in een lijst die de hoofdlus met take() ophaalt; in de callback doen we niets anders.
 """
 import os
 import sys
@@ -20,12 +21,35 @@ def take():
 
 def install(title):
     """Laat het venster met deze titel (van dit proces) bestanden aannemen. True als het gelukt is."""
-    if sys.platform != "win32":
-        return False
     try:
-        return _install_win(title)
+        return _install_win(title) if sys.platform == "win32" else _install_glfw()
     except Exception:                                        # noqa: BLE001  slepen is een extraatje: de editor werkt ook zonder
         return False
+
+
+def _install_glfw():
+    """Linux/macOS: de drop-callback van GLFW op het venster van Dear PyGui. Moet in de hoofdthread draaien, na het eerste
+    frame (dan bestaat het venster en is zijn context de huidige)."""
+    import ctypes
+    import dearpygui._dearpygui as native
+
+    lib = ctypes.CDLL(native.__file__)                       # al geladen: dlopen geeft dezelfde bibliotheek terug
+    get_ctx, set_drop = lib.glfwGetCurrentContext, lib.glfwSetDropCallback   # AttributeError als GLFW niet zichtbaar is
+    get_ctx.restype = ctypes.c_void_p
+    win = get_ctx()
+    if not win:                                              # geen OpenGL-context (bijv. Metal op macOS): venster onbekend
+        return False
+    DROPFUN = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p))
+    set_drop.argtypes = [ctypes.c_void_p, DROPFUN]
+    set_drop.restype = ctypes.c_void_p
+
+    def on_drop(_w, n, paths):
+        for i in range(n):
+            _dropped.append(paths[i].decode("utf-8", "replace"))
+    cb = DROPFUN(on_drop)
+    set_drop(win, cb)
+    _keep.append(cb)
+    return True
 
 
 def _install_win(title):

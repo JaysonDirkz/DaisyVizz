@@ -60,7 +60,8 @@ Jij biedt MIDI aan en krijgt MIDI terug; de bibliotheek raakt geen hardware aan.
 **Learn:** selecteer een midi-box in de editor, druk op **L** en beweeg een regelaar of speel een noot: de editor vult kanaal (en bij `midi.cc`/`midi.ccout` het cc-nummer) in en past de graph meteen aan.
 De box knippert zolang learn loopt (nog eens L of Esc stopt) en wordt daarna oranje met een label `<- CC 74, kanaal 3` ernaast.
 De bibliotheek vangt het eerstvolgende controller-/noot-/bend-bericht op uit wat jij met `midiIn` aanbiedt en meldt het als `LEARNED`. Voor `midi.nrpn`/`midi.nrpnout` wacht hij in plaats daarvan op een complete NRPN (CC 99/98, dan CC 6 of 38).
-`midiIn` neemt alleen kanaalberichten (0x80..0xEF) aan; het laatste bericht gaat met `ACTIVITY` mee naar de editor, die het bovenin toont.
+`midiIn` neemt alleen kanaalberichten (0x80..0xEF) aan; het laatste bericht gaat met `ACTIVITY` mee naar de editor, die het bovenin toont,
+net als het laatste bericht dat de patch naar `midiOut()` stuurde.
 
 ## DaisySP-nodes
 De objecten uit [DaisySP](https://github.com/electro-smith/DaisySP) (Electrosmith) zijn nodes: oscillatoren (`osc`, `fm2`, `varshape`, `zosc`, ...),
@@ -127,7 +128,7 @@ Hoe het werkt:
   zet het in de SDRAM met `C_DEFS += -DNG_POOL_SDRAM` in je Makefile (let op: libDaisy's Makefile leest `C_DEFS`, niet `CPP_DEFS`), of geef eigen geheugen met
   `graph.setPool(...)`. Laad je de graph uit de Daisy terug in de editor, dan komen buffers met hun naam terug als de editor de patch in de Daisy bewaard had;
   anders als `b0`, `b1`, ... en `mc.read` als losse `read`-boxes.
-- **Meters in de editor:** de bibliotheek meldt 20 keer per seconde de piek van alle 10 ingangen en uitgangen, het aantal MIDI-berichten in/uit en het laatst ontvangen MIDI-bericht; de editor toont dat bovenin, samen met samplerate, blokgrootte en cpu%.
+- **Meters in de editor:** de bibliotheek meldt 20 keer per seconde de piek van alle 10 ingangen en uitgangen, het aantal MIDI-berichten in/uit en het laatst ontvangen en verzonden MIDI-bericht; de editor toont dat bovenin, samen met samplerate, blokgrootte en cpu%.
   Voor het cpu-percentage meet jij de duur van `process()` en zet je `graph.stats.max_load_us` (zie het voorbeeld); zonder meting toont de editor `cpu ?`.
 
 ## Limieten (shared/nodes.json, sectie `daisy`)

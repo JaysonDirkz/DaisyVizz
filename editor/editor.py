@@ -36,7 +36,7 @@ import dearpygui.dearpygui as dpg
 
 import canvas as canvas_mod
 import dropfiles
-from canvas import (CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions)
+from canvas import (CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions)
 from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WIDGETS, arg_names, build_mc_table, flatten, pack_patch,
                       patch_offset, to_raw, unpack_patch, walk_fids)
 from link import SerialLink, list_port_names, list_port_labels
@@ -66,7 +66,8 @@ HELP_KEYS = [
     ("knob / numbox", "verticaal slepen verandert de waarde (Shift = fijn); de kop van de knob en het driehoekje van de numbox slepen de box"),
     ("toggle / trigger", "klikken zet de toggle om of geeft een puls van een sample; slepen verplaatst de box"),
     ("rand van een box slepen", "box breder maken (schuif en getalbox ook hoger); de ingangen verdelen zich over de breedte"),
-    ("draadeinde slepen", "klik een draad en sleep zijn uiteinde naar een andere ingang/uitgang (Alt + sleep vanaf een aangesloten ingang kan ook)"),
+    ("draadeinde slepen", "geselecteerde draden hebben handvatten: sleep er een naar een andere ingang/uitgang; met meerdere draden geselecteerd gaat die kant van allemaal mee (Alt + sleep vanaf een aangesloten ingang kan ook)"),
+    ("rechtsklik op een box", "menu: subpatch maken, naam wijzigen, verwijderen; bij een subpatch ook uitklappen en openen"),
     ("Ctrl+Z / Ctrl+Y", "ongedaan maken / opnieuw (ook Ctrl+Shift+Z)"),
     ("Ctrl+A", "alles selecteren"),
     ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
@@ -116,7 +117,7 @@ LEARN_A, LEARN_B = (255, 214, 120, 255), (255, 250, 230, 255)   # knipperen tijd
 TOOL_GRAY = (175, 205, 230, 255)
 OK_GREEN, WARN_AMBER, ERR_RED = (90, 230, 130, 255), (255, 200, 80, 255), (255, 110, 110, 255)
 VIEWPORT_TITLE = "Node-graph livecoding"
-IOBAR_W, IOBAR_H = 640, 30            # IO-balk bovenin: peilmeters, MIDI-lampjes, samplerate/cpu en het laatste MIDI-bericht
+IOBAR_W, IOBAR_H = 640, 44            # IO-balk bovenin: peilmeters, MIDI-lampjes, samplerate/cpu en het laatste MIDI-bericht
 BAR_DARK, BAR_OFF = (60, 64, 72, 255), (90, 96, 106, 255)
 MIDI_KINDS = {0x80: "noot uit", 0x90: "noot aan", 0xA0: "aftertouch", 0xB0: "CC", 0xC0: "program", 0xD0: "kanaaldruk", 0xE0: "pitch bend"}
 
@@ -204,6 +205,7 @@ class Editor:
         self.act = None                 # laatste ACTIVITY: {'in','out','t'}; MIDI-flitsen en cpu staan hieronder
         self.midi_t = {"in": 0.0, "out": 0.0}
         self.last_midi, self._last_seq = None, None   # laatst ontvangen MIDI-bericht: ((status, d1, d2), tijd)
+        self.last_midi_out, self._last_out_seq = None, None   # laatst verzonden MIDI-bericht (protocol 22)
         self.learn = None               # MIDI-learn loopt: {'path': subpatch-pad, 'uid': box, 't': begintijd}
         self._pk_key, self._pk = None, b""            # cache van de ingepakte patch (meta-ruimte)
         self._patch_warned = False
@@ -267,6 +269,12 @@ class Editor:
         with dpg.window(tag="wire_menu", popup=True, show=False, no_title_bar=True, autosize=True):   # rechtsklik op een draad
             dpg.add_button(tag="wire_menu_blk", label="blokvertraging aan (B)", callback=lambda *_: self.wire_menu_do("blk"))
             dpg.add_button(label="draad verwijderen (Delete)", callback=lambda *_: self.wire_menu_do("del"))
+        with dpg.window(tag="box_menu", popup=True, show=False, no_title_bar=True, autosize=True):   # rechtsklik op een box
+            pass
+        # Openen: bestandskiezer (werkt op elk systeem; slepen werkt niet overal)
+        with dpg.file_dialog(directory_selector=False, show=False, modal=True, tag="open_dlg", width=640, height=420,
+                             callback=self.on_open, cancel_callback=lambda *_: None):
+            dpg.add_file_extension(".json", color=(150, 255, 150, 255))
         # Opslaan als: bestandskiezer (verborgen tot de knop)
         with dpg.file_dialog(directory_selector=False, show=False, modal=True, tag="saveas_dlg", width=640, height=420,
                              default_filename="patch", callback=self.on_save_as, cancel_callback=lambda *_: None):
@@ -282,7 +290,7 @@ class Editor:
                     dpg.add_drawlist(IOBAR_W, IOBAR_H, tag="iobar")
                 with dpg.tooltip("iobar_grp"):
                     dpg.add_text("audio in 0..9 en uit 0..9 (piek, rood = vol), MIDI in/uit,\n"
-                                 "samplerate, blokgrootte, cpu en het laatst ontvangen MIDI-bericht (kanaal 1..16)")
+                                 "samplerate, blokgrootte, cpu en het laatst ontvangen en verzonden MIDI-bericht (kanaal 1..16)")
                 self.learn_text = dpg.add_text("", color=WARN_AMBER)
                 self.status = dpg.add_text("o niet verbonden", color=ERR_RED)
             with dpg.group(horizontal=True):
@@ -291,6 +299,7 @@ class Editor:
                 dpg.add_button(label="Opslaan", callback=self.save)
                 dpg.add_button(label="Opslaan als...", callback=self.save_as)
                 dpg.add_button(label="Laden", callback=self.request_load)
+                dpg.add_button(label="Openen...", callback=self.open_file)
                 dpg.add_button(label="Opnieuw sturen", callback=lambda *_: self.mark_dirty(0.0))
                 self.update_input = dpg.add_input_int(label="waarden/s", default_value=self.update_hz, width=70, step=0,
                                                       min_value=1, max_value=100, min_clamped=True, max_clamped=True,
@@ -579,15 +588,35 @@ class Editor:
                 self.mark_dirty(0.0)                            # alleen een argument: meteen sturen
 
     def wire_menu(self, mx, my):
-        """Rechtsklik op een draad: menuutje met blokvertraging aan/uit en verwijderen."""
+        """Rechtsklik op een draad: menuutje met blokvertraging aan/uit en verwijderen. Op een box: het boxmenu."""
         h = self.cv.hit(mx, my)
-        if h is None or h[0] != "link":
+        if h is not None and h[0] != "link":
+            return self.box_menu(mx, my)
+        if h is None:
             return
         link = h[1]
         self.cv.sel, self.cv.sel_links = set(), {link}
         self._menu_link = link
         dpg.configure_item("wire_menu_blk", label="blokvertraging " + ("uit" if link in self.cv.graph.block_delays else "aan") + " (B)")
         dpg.configure_item("wire_menu", pos=dpg.get_mouse_pos(local=False), show=True)
+
+    def box_menu(self, mx, my):
+        """Rechtsklik op een box of selectie: subpatch maken, naam wijzigen, verwijderen; bij een subpatch ook uitklappen
+        en openen. Het menu wordt elke keer opnieuw opgebouwd, want de keuzes hangen af van wat er geselecteerd is."""
+        items = self.cv.menu_items(mx, my)
+        if not items:
+            return
+        dpg.delete_item("box_menu", children_only=True)
+        for what, label in items:
+            dpg.add_button(label=label, parent="box_menu", callback=lambda s, a, u: self.box_menu_do(u), user_data=what)
+        dpg.configure_item("box_menu", pos=dpg.get_mouse_pos(local=False), show=True)
+
+    def box_menu_do(self, what):
+        dpg.configure_item("box_menu", show=False)
+        depth = len(self.cv.path)
+        self.cv.menu_do(what)
+        if len(self.cv.path) != depth:
+            self.after_view_change()                            # subpatch geopend
 
     def wire_menu_do(self, what):
         dpg.configure_item("wire_menu", show=False)
@@ -669,17 +698,21 @@ class Editor:
             if load is not None:                               # profiler: deel van een blok dat deze box kost, boven de box
                 dpg.draw_text(P((x, y - 14)), f"{load:.1f}%" if load < 9.95 else f"{load:.0f}%",
                               color=RED if load >= PROF_WARN else GRAY, size=11 * z, parent="canvas")
-            label = cv.midi_label(uid) if io in ("midi", "learned") else ""
-            if label:                                         # waar de midi-box aan gekoppeld is, rechts naast de box
-                dpg.draw_text(P((x + w + 5, y + (h - 11) / 2)), label + ("  (geleerd)" if io == "learned" else ""),
-                              color=IO_LINE[io], size=11 * z, parent="canvas")
             if learning:
                 dpg.draw_text(P((x, y - 15)), "MIDI-learn: " + self.learn_wait_text(uid), color=IO_LINE["learned"],
                               size=11 * z, parent="canvas")
             editing = bool(cv.edit and cv.edit.uid == uid)
             widget = cv.widget(uid)
             if widget in ("slider", "knob", "toggle", "trigger", "numbox", "meter"):
-                getattr(self, "draw_" + widget)(uid, (x, y, w, h), col, z, editing)
+                inner, strip = cv.tag_rect(uid)                # geleerd: kanaal en nummer in de box zelf
+                getattr(self, "draw_" + widget)(uid, inner, col, z, editing)
+                if strip:                                      # strook onder een lijn, tekst zoals de naam van een box
+                    sx_, sy_, sw_, sh_ = strip
+                    if widget != "numbox":
+                        dpg.draw_line(P((sx_, sy_)), P((sx_ + sw_, sy_)), color=IO_LINE["learned"], parent="canvas")
+                    tag = cv.learn_tag(uid)
+                    tx_ = sx_ + (sw_ - len(tag) * TAG_CHAR_W) / 2
+                    dpg.draw_text(P((tx_, sy_ + (sh_ - 13) / 2)), tag, color=col, size=fs, parent="canvas")
             elif not editing:                                 # tijdens het bewerken staat het tekstveld erover
                 txt = cv.text_of(uid)
                 if cv.kind_of(uid).get("viewer"):
@@ -696,6 +729,10 @@ class Editor:
                 ox = cv.outlet_x(uid, j)
                 dpg.draw_rectangle(P((ox, y + h - IO_H)), P((ox + IO_W, y + h)), color=iocol, fill=iocol, parent="canvas")
 
+        hs = 3.5 * max(z, 0.6)                                     # handvatten op de geselecteerde draden (pak er een om te herverbinden)
+        for p_, _, _ in cv.wire_handles():
+            c_ = P(p_)
+            dpg.draw_rectangle((c_[0] - hs, c_[1] - hs), (c_[0] + hs, c_[1] + hs), color=SEL, fill=WHITE, thickness=1.5, parent="canvas")
         for orient, v, a, b in cv.guides:                          # uitlijnlijnen tijdens het slepen
             if orient == "v":
                 dpg.draw_line(P((v, a - 10)), P((v, b + 10)), color=GUIDE, thickness=1, parent="canvas")
@@ -718,7 +755,10 @@ class Editor:
                 dpg.draw_text(P((sx + 6 / z, ry + 2 / z)), f"{name}  {args}", color=TEXT, size=fs, parent="canvas")
                 dpg.draw_text(P((sx + 150 / z, ry + 2 / z)), doc[:24], color=GRAY, size=fs, parent="canvas")
         if d and d["kind"] == "link":
-            dpg.draw_line(P(cv.inlet_anchor(d["dst"], d["slot"]) if "dst" in d else cv.outlet_anchor(d["src"], d.get("outlet", 0))), P(d["cur"]), color=SEL, thickness=1.5 * z, parent="canvas")
+            ends = d.get("ends") or [("in", d["dst"], d["slot"]) if "dst" in d else ("out", d["src"], d.get("outlet", 0))]
+            for side, u_, k_ in ends:                              # bij herverbinden: een lijn per losse draad
+                a_ = cv.inlet_anchor(u_, k_) if side == "in" else cv.outlet_anchor(u_, k_)
+                dpg.draw_line(P(a_), P(d["cur"]), color=SEL, thickness=1.5 * z, parent="canvas")
         elif d and d["kind"] == "rubber":
             dpg.draw_rectangle(P(d["start"]), P(d["cur"]), color=SEL, fill=RUBBER, thickness=1, parent="canvas")
         self.draw_iobar(now)
@@ -760,7 +800,7 @@ class Editor:
             dpg.draw_text((2, 8), "niet verbonden", color=TOOL_GRAY, size=13, parent="iobar")
             return
         x = 0
-        BW, GAP, Y0, H = 5, 1, 4, 22
+        BW, GAP, Y0, H = 5, 1, 4, 36
         act = self.act
         fade = 0.5 ** ((now - act["t"]) / 0.25) if act else 0.0
         for label, key in (("in", "in"), ("uit", "out")):
@@ -774,19 +814,21 @@ class Editor:
                     dpg.draw_rectangle((x, Y0 + H * (1 - lv)), (x + BW, Y0 + H), color=col, fill=col, parent="iobar")
                 x += BW + GAP
             x += 6
-        for k, lab, yy in (("in", "MIDI in", 9), ("out", "MIDI uit", 21)):
+        for k, lab, yy in (("in", "MIDI in", 12), ("out", "MIDI uit", 30)):
             on = now - self.midi_t[k] < 0.12
             dpg.draw_circle((x + 5, yy), 4, color=BAR_OFF, fill=GREEN if on else BAR_OFF, parent="iobar")
             dpg.draw_text((x + 12, yy - 7), lab, color=TOOL_GRAY, size=11, parent="iobar")
         x += 62
         hot = (self.cpu or 0) >= LOAD_WARN
         dpg.draw_text((x, 1), self.info_text(), color=ERR_RED if hot else WHITE, size=13, parent="iobar")
-        if self.last_midi:
-            (st, d1, d2), t = self.last_midi
-            fresh = now - t < 1.5
-            dpg.draw_text((x, 16), "MIDI in: " + format_midi(st, d1, d2), color=OK_GREEN if fresh else TOOL_GRAY, size=12, parent="iobar")
-        else:
-            dpg.draw_text((x, 16), "MIDI in: nog niets ontvangen", color=TOOL_GRAY, size=12, parent="iobar")
+        for yy, lab, last, none in ((16, "MIDI in: ", self.last_midi, "nog niets ontvangen"),
+                                    (30, "MIDI uit: ", self.last_midi_out, "nog niets verzonden")):
+            if last:
+                (st, d1, d2), t = last
+                fresh = now - t < 1.5
+                dpg.draw_text((x, yy), lab + format_midi(st, d1, d2), color=OK_GREEN if fresh else TOOL_GRAY, size=12, parent="iobar")
+            else:
+                dpg.draw_text((x, yy), lab + none, color=TOOL_GRAY, size=12, parent="iobar")
 
     def draw_slider(self, uid, rect, col, z, editing):
         """Verticale schuif: kop met de waarde, baan met een knop; de limieten staan aan de uiteinden van de baan."""
@@ -911,6 +953,18 @@ class Editor:
         if self.write_patch(path):
             dpg.set_value(self.file_name, path)
 
+    def open_file(self, *_):
+        """Openen...: de bestandskiezer in de map van het huidige bestand."""
+        cur = os.path.abspath(dpg.get_value(self.file_name) or "patch.json")
+        dpg.configure_item("open_dlg", default_path=os.path.dirname(cur), show=True)
+
+    def on_open(self, sender, app_data, *_):
+        path = (app_data or {}).get("file_path_name", "")
+        while path.lower().endswith(".json.json"):            # de kiezer plakt het filter er soms nog eens achter
+            path = path[:-5]
+        if path:
+            self.open_dropped([path])
+
     def open_dropped(self, paths):
         """Bestanden uit de Verkenner op het venster gesleept: open het eerste .json-bestand (met de vraag om eerst op te slaan)."""
         js = [p for p in paths if p.lower().endswith(".json")]
@@ -1021,6 +1075,7 @@ class Editor:
         dpg.set_value(self.prof_chk, False)
         dpg.configure_item(self.ovl_combo, show=False)
         self.last_midi, self._last_seq, self.learn, self._meta_sent = None, None, None, None
+        self.last_midi_out, self._last_out_seq = None, None
         self.pong = None
         self.sync_state, self.dump, self.save_at, self.save_inflight = None, None, None, False
         dpg.configure_item("sync_modal", show=False)
@@ -1350,6 +1405,10 @@ class Editor:
                     fresh = self._last_seq is not None              # het eerste bericht na verbinden kan al oud zijn
                     self._last_seq = a["last_seq"]
                     self.last_midi = (a["last"], now if fresh else now - 10.0)
+                if "last_out" in a and a["last_out"][0] >= 0x80 and a["last_out_seq"] != self._last_out_seq:
+                    fresh = self._last_out_seq is not None
+                    self._last_out_seq = a["last_out_seq"]
+                    self.last_midi_out = (a["last_out"], now if fresh else now - 10.0)
             elif kind == "closed":
                 self.disconnect(f"verbinding verbroken: {ev[1]}")
 

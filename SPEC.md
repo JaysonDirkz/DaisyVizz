@@ -17,6 +17,7 @@ specs
 * welke objecten (nodes)?
     * alle c++ operators
     * alle objecten uit de DaisySP library
+        - gaan altijd voor met dsy., bijvoorbeeld: dsy.looper, dsy.ladder
     * GUI bedienings objecten:
         * slider
         * potmeter
@@ -84,6 +85,7 @@ specs van de node editor:
 * objecten mogen elkaar niet overlappen
 * objecten snappen naar een uitlijning van uitgelijnde IO punten
 * weergave hoeveel object en verbindingen je nog kan plaatsen
+* ESC deselecteerd de selectie
 
 toekomst
 * sample player met mogelijkheid:

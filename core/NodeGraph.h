@@ -222,6 +222,7 @@ class NodeGraph {
   float tmp_[NG_TMP_BUFS][NG_BLOCK_MAX];    // tijdelijke buffers: een draad tussen boxes die per blok rekenen
   float junk_[NG_BLOCK_MAX];               // kernels met toestand zonder lezer in het blok schrijven hierheen (een lus, geen test)
   uint8_t lastIn_[3], lastSeq_;            // laatst ontvangen bericht en volgnummer, voor de editor (ACTIVITY)
+  volatile uint8_t lastOut_[3], lastOutSeq_;   // laatst verzonden bericht en volgnummer (gezet in de audio-interrupt)
   volatile bool learn_;
   volatile bool learnNrpn_;                // LEARN 2: wacht alleen op een NRPN (CC 99/98 + 6/38), geen losse CC/noot/bend
   volatile bool learnAny_;                 // LEARN 3: CC, noot, bend of NRPN; de CC's van een NRPN (99/98/101/100, en 6/38 erna) tellen niet los

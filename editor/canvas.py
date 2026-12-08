@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from compiler import LEARN_WIDGETS, midi_bind
-from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of
+from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of
 from protocol import SPEC
 import router
 
@@ -30,6 +30,8 @@ NUMBOX_TRI = 14                                   # numbox: breedte van het drie
 # standaard- en minimumgrootte van de bedieningsboxen (breedte, hoogte); een box die hier niet staat is een gewone tekstbox
 WIDGET_SIZE = {"slider": ((52, 110), (24, 50)), "knob": ((52, 70), (36, 50)), "toggle": ((24, 24), (16, 16)),
                "trigger": ((24, 24), (16, 16)), "meter": ((18, 100), (10, 30))}
+TAG_H = 17        # geleerde bedieningsbox: hoogte van de strook onderin met kanaal en nummer (bijv. 'CC74 k3')
+TAG_CHAR_W = CHAR_W   # die tekst heeft hetzelfde lettertype als de naam van een box (13 px)
 VALUE_DRAG_PX = 150                               # knob/numbox: zoveel pixels slepen = het hele bereik (Shift: tien keer zo fijn)
 NUMBOX_STEP = 0.01                                # numbox zonder grenzen: verandering per pixel
 IO_W = 9          # breedte van een in-/uitgang
@@ -41,6 +43,7 @@ IO_PAD_Y = 8      # extra raakzone buiten de box bij in- en uitgangen
 RESIZE_ZONE = 5   # raakzone langs de rechter (en bij schuif/getalbox onder-) rand om een box te schalen
 SLIDER_MIN_W, SLIDER_MIN_H = 24, 50
 SNAP_D = 6        # bij het slepen van een box: uitlijnen op andere boxes binnen zoveel pixels
+SNAP_PIN = 10     # bij het slepen van een box: een ingang recht onder de uitgang waar zijn draad vandaan komt (en andersom)
 GRAB = 9          # een geselecteerde draad bij zijn uiteinde pakken: raakzone in pixels
 SNAP = 18         # bij loslaten van een draad: dichtstbijzijnde ingang binnen zoveel pixels wordt gekozen
 GAP = 8           # ruimte tussen twee boxes die je neerzet (ze overlappen nooit); minstens 2 * router.MARGIN
@@ -564,6 +567,30 @@ class Canvas:
         arrow = "->" if self.kind_of(uid)["name"] in MIDI_OUT else "<-"
         return f"{arrow} {what}, {chs}"
 
+    def learn_tag(self, uid):
+        """Kort label in een geleerde bedieningsbox: kanaal en nummer, bijv. 'CC74 k3', 'N60 k1' (noot), 'PB k2'
+        (pitch bend), 'AT k1' (aftertouch), 'PC k1' (program change); k = MIDI-kanaal 1..16. Leeg zonder koppeling."""
+        n = self.graph.nodes[uid]
+        if self.widget(uid) not in LEARN_WIDGETS or midi_bind(n, self.kind_of(uid)) is None:
+            return ""
+        lr = n["learn"]
+        num = int(lr.get("num", 0))
+        what = {"cc": f"CC{num}", "nrpn": f"NRPN{num}", "note": f"N{num}", "bend": "PB", "at": "AT", "pat": f"AT N{num}",
+                "prog": "PC"}[lr["kind"]]
+        return f"{what} k{int(lr.get('ch', 0)) + 1}"
+
+    def tag_rect(self, uid):
+        """(inhoud, strook) van een geleerde bedieningsbox: de rechthoek waarin de bediening getekend wordt en de strook met het
+        label (None zonder label). Een numbox heeft het label rechts in dezelfde regel."""
+        x, y, w, h = self.rect(uid)
+        tag = self.learn_tag(uid)
+        if not tag:
+            return (x, y, w, h), None
+        if self.widget(uid) == "numbox":
+            tw = len(tag) * TAG_CHAR_W + 6
+            return (x, y, w - tw, h), (x + w - tw, y, tw, h)
+        return (x, y, w, h - TAG_H), (x, y + h - TAG_H, w, TAG_H)
+
     def widget_midi_label(self, uid):
         """Label van een bedieningsbox met MIDI-learn, bijv. '<- CC 74, kanaal 1'; leeg zonder koppeling."""
         n = self.graph.nodes[uid]
@@ -594,11 +621,14 @@ class Canvas:
         return self.widget(uid) in WIDGET_SIZE or bool(self.kind_of(uid).get("viewer"))
 
     def min_size(self, uid):
+        tag = self.learn_tag(uid)
+        tw = len(tag) * TAG_CHAR_W + 6 if tag else 0
         if self.widget(uid) in WIDGET_SIZE:
-            return WIDGET_SIZE[self.widget(uid)][1]
+            mw, mh = WIDGET_SIZE[self.widget(uid)][1]
+            return (max(mw, tw), mh + (TAG_H if tag else 0))
         w = box_width(self.text_of(uid), max(self.n_inputs(uid), self.n_outlets(uid)))
         if self.widget(uid) == "numbox":
-            return (max(NUM_W, w), BOX_H)
+            return (max(NUM_W, w) + tw, BOX_H)
         return (max(NUM_W, w) if self.kind_of(uid).get("viewer") else w, BOX_H)
 
     def rect(self, uid):
@@ -607,7 +637,7 @@ class Canvas:
         if n.get("sub") is not None:                       # een patcher: zijn in- en uitgangen hangen van het subpatch af
             return self._rect(uid)
         try:
-            key = (n["type"], tuple(n["args"]), n["pos"], n.get("w"), n.get("h"))
+            key = (n["type"], tuple(n["args"]), n["pos"], n.get("w"), n.get("h"), self.learn_tag(uid))
             hash(key)
         except TypeError:
             return self._rect(uid)
@@ -624,6 +654,8 @@ class Canvas:
         mw, mh = self.min_size(uid)
         if self.widget(uid) in WIDGET_SIZE:
             dw, dh = WIDGET_SIZE[self.widget(uid)][0]
+            if self.learn_tag(uid):
+                dh += TAG_H                                   # strook met kanaal en nummer onderin
             return (x, y, max(mw, n.get("w") or dw), max(mh, n.get("h") or dh))
         return (x, y, max(mw, n.get("w") or 0), max(mh, n.get("h") or 0) if self.resizable_h(uid) else BOX_H)
 
@@ -635,7 +667,7 @@ class Canvas:
 
     def slider_track(self, uid):
         """(x, boven, onder) van de schuifbaan van een slider."""
-        x, y, w, h = self.rect(uid)
+        x, y, w, h = self.tag_rect(uid)[0]
         return (x + w / 2, y + SLIDER_HEAD + 10, y + h - 10)
 
     def slider_value(self, uid):
@@ -822,7 +854,7 @@ class Canvas:
             self.sel = {a}
             cur = [l for l in self.graph.links if l[1] == a and l[2] == slot]
             if alt and cur:             # Alt: de bestaande draad van deze ingang pakken en elders aansluiten
-                self.drag = self._start_rewire(cur[0], "inlet", (px, py))
+                self.drag = self._start_rewire([cur[0]], "inlet", (px, py))
             else:
                 self.drag = {"kind": "link", "dst": a, "slot": slot, "cur": (px, py)}
         elif kind == "resize":          # rand van een box: breder (of bij schuif/getalbox ook hoger) maken
@@ -855,29 +887,45 @@ class Canvas:
             self.drag = {"kind": "move", "start": (px, py), "toggle": toggle, "click": a if not shift and not alt else None,
                          "orig": {u: tuple(self.graph.nodes[u]["pos"]) for u in self.sel}, "alt": alt}
 
-    def _start_rewire(self, link, end, cur):
-        """Haalt de draad los aan het ene uiteinde ('inlet' = de ingangskant komt los) en laat hem aan de muis hangen.
-        Loslaten op een ingang/uitgang sluit hem daar aan, loslaten op niets zet hem terug."""
-        src, dst, slot = link
-        orig = (src, dst, slot, self.graph.outlet_of(link), link in self.graph.fixed_delays, link in self.graph.block_delays)
-        self.graph.disconnect(*link)
+    def _start_rewire(self, links, end, cur):
+        """Haalt de draden los aan het ene uiteinde ('inlet' = de ingangskant komt los) en laat ze aan de muis hangen;
+        de eerste draad is die je pakte. Loslaten op een ingang/uitgang sluit ze daar aan, loslaten op niets zet ze terug."""
+        origs = []
+        for link in links:
+            src, dst, slot = link
+            origs.append((src, dst, slot, self.graph.outlet_of(link), link in self.graph.fixed_delays,
+                          link in self.graph.block_delays))
+            self.graph.disconnect(*link)
+        o = origs[0]
         if end == "inlet":
-            return {"kind": "link", "src": src, "outlet": orig[3], "cur": cur, "rewire": orig}
-        return {"kind": "link", "dst": dst, "slot": slot, "cur": cur, "rewire": orig}
+            return {"kind": "link", "src": o[0], "outlet": o[3], "cur": cur, "rewire": origs,
+                    "ends": [("out", r[0], r[3]) for r in origs]}
+        return {"kind": "link", "dst": o[1], "slot": o[2], "cur": cur, "rewire": origs,
+                "ends": [("in", r[1], r[2]) for r in origs]}
+
+    def wire_handles(self):
+        """De handvatten van de geselecteerde draden: [(punt, draad, 'inlet'|'outlet')]. Pak er een met de muis om die
+        kant van alle geselecteerde draden ergens anders aan te sluiten."""
+        out = []
+        for link in sorted(self.sel_links):
+            if link in self.graph.links and link[0] != link[1]:
+                out.append((self.outlet_anchor(link[0], self.graph.outlet_of(link)), link, "outlet"))
+                out.append((self.inlet_anchor(link[1], link[2]), link, "inlet"))
+        return out
 
     def _grab_end(self, links, px, py):
-        if len(links) != 1:
+        """Klik op een handvat van een geselecteerde draad: die kant van alle geselecteerde draden komt los."""
+        self.sel_links = set(links)
+        hs = [(math.hypot(px - p[0], py - p[1]), link, end) for p, link, end in self.wire_handles()]
+        self.sel_links = set()
+        if not hs:
             return None
-        link = next(iter(links))
-        if link not in self.graph.links or link[0] == link[1]:
+        dist, link, end = min(hs)
+        if dist > GRAB:
             return None
-        a = self.outlet_anchor(link[0], self.graph.outlet_of(link))
-        b = self.inlet_anchor(link[1], link[2])
-        da, db = math.hypot(px - a[0], py - a[1]), math.hypot(px - b[0], py - b[1])
-        if min(da, db) > GRAB:
-            return None
+        group = [link] + sorted(l for l in links if l != link and l in self.graph.links and l[0] != l[1])
         self.sel = set()
-        return self._start_rewire(link, "inlet" if db <= da else "outlet", (px, py))
+        return self._start_rewire(group, "inlet" if end == "inlet" else "outlet", (px, py))
 
     def _copy_while_dragging(self, d):
         """Alt+slepen (Alt voor of tijdens het slepen ingedrukt): de originelen gaan terug naar hun plek en een kopie hangt
@@ -956,13 +1004,39 @@ class Canvas:
             box = (lx, ly, hx - lx, hy - ly)           # ook draden die door de rechthoek lopen worden geselecteerd
             self.sel_links = d["base_links"] | {l for l, pts in self.routes().items() if self._crosses(l, box, pts)}
 
+    def _pins(self, u, at=None):
+        """In- en uitgangen van box u als [(x, y, 'in'|'out', nummer)], met de box op `at` (x, y) als dat gegeven is."""
+        x, y, w, h = self.rect(u)
+        ax, ay = at if at is not None else (x, y)
+        out = [(ax + self.inlet_x(u, k) - x + IO_W / 2, ay, "in", k) for k in range(self.n_inputs(u))]
+        out += [(ax + self.outlet_x(u, j) - x + IO_W / 2, ay + h, "out", j) for j in range(self.n_outlets(u))]
+        return out
+
     def _snap_move(self, orig, dx, dy):
-        """Slepen van een groep: schuift (dx, dy) zo dat randen en middens uitlijnen met omringende boxes (binnen SNAP_D).
-        Geeft (dx, dy, geleiders); een geleider is ('v', x, van, tot) of ('h', y, van, tot)."""
+        """Slepen van een groep: schuift (dx, dy) zo dat in- en uitgangen uitlijnen. Eerst een draad tussen de groep en
+        een andere box (binnen SNAP_PIN): dan loopt hij recht omlaag; anders randen, middens en in-/uitgangen van
+        omringende boxes (binnen SNAP_D). Geeft (dx, dy, geleiders); een geleider is ('v', x, van, tot) of ('h', y, van, tot)."""
         mine = [(ox, oy) + self.rect(u)[2:] for u, (ox, oy) in orig.items() if u in self.graph.nodes]
         others = [self.rect(u) for u in self.graph.nodes if u not in orig]
         if not mine or not others:
             return dx, dy, []
+        my_pins = {u: self._pins(u, (ox + dx, oy + dy)) for u, (ox, oy) in orig.items() if u in self.graph.nodes}
+        other_pins = [p for u in self.graph.nodes if u not in orig for p in self._pins(u)]
+        pairs = []                                            # (x van mij, x van de andere kant, y mij, y ander)
+        for link in self.graph.links:
+            s_, d_, slot = link
+            if s_ in my_pins and d_ not in orig and d_ in self.graph.nodes:
+                mp = next(p for p in my_pins[s_] if p[2] == "out" and p[3] == self.graph.outlet_of(link))
+                op = self.inlet_anchor(d_, slot)
+            elif d_ in my_pins and s_ not in orig and s_ in self.graph.nodes:
+                mp = next((p for p in my_pins[d_] if p[2] == "in" and p[3] == slot), None)
+                op = self.outlet_anchor(s_, self.graph.outlet_of(link))
+                if mp is None:
+                    continue
+            else:
+                continue
+            pairs.append((mp[0], op[0], mp[1], op[1]))
+        pin_sx = min((o - m for m, o, _, _ in pairs if abs(o - m) <= SNAP_PIN), key=abs, default=None)
         gx0, gy0 = min(m[0] for m in mine) + dx, min(m[1] for m in mine) + dy
         gx1, gy1 = max(m[0] + m[2] for m in mine) + dx, max(m[1] + m[3] for m in mine) + dy
 
@@ -973,7 +1047,12 @@ class Canvas:
                     if abs(c - v) <= SNAP_D and (b is None or abs(c - v) < abs(b)):
                         b = c - v
             return b or 0.0 if b is not None else None
-        sx = best((gx0, (gx0 + gx1) / 2, gx1), [c for r in others for c in (r[0], r[0] + r[2] / 2, r[0] + r[2])])
+        if pin_sx is not None:
+            sx = pin_sx
+        else:
+            ex = best((gx0, (gx0 + gx1) / 2, gx1), [c for r in others for c in (r[0], r[0] + r[2] / 2, r[0] + r[2])])
+            px_ = best([p[0] for ps in my_pins.values() for p in ps], [p[0] for p in other_pins])   # pin op pin
+            sx = min((v for v in (ex, px_) if v is not None), key=abs, default=None)
         sy = best((gy0, (gy0 + gy1) / 2, gy1), [c for r in others for c in (r[1], r[1] + r[3] / 2, r[1] + r[3])])
         if sx is not None: dx += sx; gx0 += sx; gx1 += sx
         if sy is not None: dy += sy; gy0 += sy; gy1 += sy
@@ -988,6 +1067,12 @@ class Canvas:
                     a = min([get(r)[1] for r in hits] + [gy0 if orient == "v" else gx0])
                     b = max([get(r)[2] for r in hits] + [gy1 if orient == "v" else gx1])
                     guides.append((orient, v, a, b))
+        if sx is not None:                                    # in- en uitgangen die nu precies boven elkaar liggen
+            for ps in my_pins.values():
+                for mx_, my_, _, _ in ps:
+                    for ox_, oy_, _, _ in other_pins:
+                        if abs(ox_ - (mx_ + sx)) < 0.5:
+                            guides.append(("v", ox_, min(oy_, my_ + (sy or 0)), max(oy_, my_ + (sy or 0))))
         return dx, dy, guides
 
     @property
@@ -1025,20 +1110,71 @@ class Canvas:
 
     def _mouse_up(self, px, py, shift=False):
         d, self.drag = self.drag, None
-        before = list(self.graph.links) if d and d.get("rewire") else None
         try:
-            self._finish_drag(d, px, py, shift)
+            if d and d.get("rewire"):
+                self._finish_rewire(d, px, py)
+            else:
+                self._finish_drag(d, px, py, shift)
         finally:
             rw = d.get("rewire") if d else None
-            if rw and set(self.graph.links) == set(before):          # niet opnieuw aangesloten: de draad terugzetten
-                s0, d0, slot0, out0, delayed, blk = rw
-                self.graph.connect(s0, d0, slot0, out0)
-                if delayed:
-                    self.graph.fixed_delays.add((s0, d0, slot0))
-                if blk:
-                    self.graph.block_delays.add((s0, d0, slot0))
-            elif rw:
-                self.events.append(("structure",))
+            if rw:
+                placed = d.get("placed", set())
+                for k, (s0, d0, slot0, out0, delayed, blk) in enumerate(rw):
+                    if k in placed or any(l[1] == d0 and l[2] == slot0 for l in self.graph.links):
+                        continue                                # aangesloten, of zijn oude ingang is al bezet
+                    self.graph.connect(s0, d0, slot0, out0)     # niet opnieuw aangesloten: de draad terugzetten
+                    if delayed:
+                        self.graph.fixed_delays.add((s0, d0, slot0))
+                    if blk:
+                        self.graph.block_delays.add((s0, d0, slot0))
+                if placed:
+                    self.events.append(("structure",))
+                    new = d.get("new", set())
+                    self.sel_links = {l for l in new if l in self.graph.links}
+
+    def _finish_rewire(self, d, px, py):
+        """Loslaten tijdens herverbinden: de losse kant van elke draad gaat naar de plek onder de muis. Een uitgang krijgt
+        alle draden; bij ingangen krijgt elke draad zijn eigen ingang, van links naar rechts vanaf de aangewezen ingang
+        (op volgorde van hun bron). Wat niet past gaat terug."""
+        rw, placed, new = d["rewire"], set(), set()
+        if "dst" in d:                                            # de uitgangskant is los: een nieuwe bron
+            snap = self.snap_outlet(px, py)
+            if snap is None:
+                h = self.hit(px, py)
+                if h and h[0] in ("outlet", "box") and self.has_outlet(h[1]):
+                    snap = (h[1], h[2] if h[0] == "outlet" else min(
+                        range(self.n_outlets(h[1])), key=lambda j: abs(px - (self.outlet_x(h[1], j) + IO_W / 2))))
+            if snap:
+                src, out = snap
+                for k, r in enumerate(rw):
+                    self.graph.connect(src, r[1], r[2], out)
+                    placed.add(k)
+                    new.add((src, r[1], r[2]))
+        else:                                                     # de ingangskant is los: een nieuw doel
+            snap = self.snap_inlet(px, py)
+            if snap:
+                dst, slot0 = snap
+            else:
+                h = self.hit(px, py)
+                if not (h and h[0] in ("inlet", "box")):
+                    return
+                dst = h[1]
+                n_in = self.n_inputs(dst)
+                if n_in == 0:
+                    self.msg = f"'{self.text_of(dst)}' heeft geen ingang"
+                    return
+                slot0 = h[2] if h[0] == "inlet" else min(range(n_in), key=lambda s: abs(px - (self.inlet_x(dst, s) + IO_W / 2)))
+            n_in = self.n_inputs(dst)
+            order = sorted(range(len(rw)), key=lambda k: (self.outlet_anchor(rw[k][0], rw[k][3])[0], k))
+            for i, k in enumerate(order):
+                if slot0 + i >= n_in:
+                    self.msg = f"'{self.text_of(dst)}' heeft maar {n_in} ingang(en): {len(rw) - i} draad/draden terug"
+                    break
+                r = rw[k]
+                self.graph.connect(r[0], dst, slot0 + i, r[3])
+                placed.add(k)
+                new.add((r[0], dst, slot0 + i))
+        d["placed"], d["new"] = placed, new
 
     def _finish_drag(self, d, px, py, shift=False):
         if d and d["kind"] == "link" and "dst" in d:
@@ -1359,6 +1495,109 @@ class Canvas:
                     f"dubbelklik geeft het een andere naam)")
         return True
 
+    @_action
+    def explode(self, P=None):
+        """Subpatch uitklappen: de boxes in patcher P komen terug als losse boxes op zijn plek (het omgekeerde van
+        samennemen). Draden die via een inlet of outlet liepen worden rechtstreekse draden; een blokvertraging blijft
+        alleen op draden binnen het subpatch (net als bij het compileren)."""
+        g = self.graph
+        if P is None:
+            P = next(iter(self.sel)) if len(self.sel) == 1 else None
+        n = g.nodes.get(P)
+        if n is None or TYPES[n["type"]]["kind"] != "sub":
+            self.msg = "selecteer een subpatch om uit te klappen"
+            return False
+        sub = n["sub"]
+        port = lambda u: TYPES[sub.nodes[u]["type"]]["kind"] == "port"          # noqa: E731
+        real = sorted(u for u in sub.nodes if not port(u))
+        if len(g.nodes) - 1 + len(real) > MAX_NODES:
+            self.msg = f"niet uitgeklapt: maximaal {MAX_NODES} nodes"
+            return False
+        ins, outs = ports_of(sub, "inlet"), ports_of(sub, "outlet")
+        outer_in = {l[2]: (l[0], g.outlet_of(l)) for l in g.links if l[1] == P}          # ingang k -> (bron, uitgang)
+        outer_out = [(g.outlet_of(l), l[1], l[2]) for l in g.links if l[0] == P]         # (uitgang k, doel, ingang)
+        px, py = n["pos"]
+        mx = min((sub.nodes[u]["pos"][0] for u in real), default=0)
+        my = min((sub.nodes[u]["pos"][1] for u in real), default=0)
+        new = {}
+        for u in real:
+            m = sub.nodes[u]
+            x, y = m["pos"]
+            nu = g.add_node(TYPES[m["type"]]["name"], list(m["args"]), (px + x - mx, py + y - my))
+            for k in ("val", "w", "h", "learn"):
+                if m.get(k) is not None:
+                    g.nodes[nu][k] = m[k]
+            if m.get("sub") is not None:
+                g.nodes[nu]["sub"] = Graph.from_dict(m["sub"].to_dict())
+            new[u] = nu
+
+        def source(s, out):
+            """De bron buiten het subpatch voor een draad die in het subpatch bij box s (uitgang out) begint; None = geen."""
+            if s in new:
+                return new[s], out
+            if s in ins:
+                return outer_in.get(ins.index(s))
+            return None
+        todo = []                                            # (bron, uitgang, doel, ingang, vertraging uit het subpatch)
+        for l in sub.links:
+            s_, d_, slot = l
+            if d_ in new:
+                src = source(s_, sub.outlet_of(l))
+                if src:
+                    todo.append((src[0], src[1], new[d_], slot, l if s_ in new else None))
+        for k, d_, slot in outer_out:
+            if k < len(outs):
+                l = next((l for l in sub.links if l[1] == outs[k] and l[2] == 0), None)
+                src = source(l[0], sub.outlet_of(l)) if l else None
+                if src:
+                    todo.append((src[0], src[1], d_, slot, None))
+        fixed, block = set(sub.fixed_delays), set(sub.block_delays)
+        g.remove_node(P)
+        for s_, out, d_, slot, inner in todo:
+            g.connect(s_, d_, slot, out)
+            if inner in fixed:
+                g.fixed_delays.add((s_, d_, slot))
+            if inner in block:
+                g.block_delays.add((s_, d_, slot))
+        self.sel, self.sel_links = set(new.values()), set()
+        if self.sel:
+            self.settle(self.sel)
+        self.events.append(("structure",))
+        self.msg = f"subpatch '{' '.join(a for a in n['args'] if isinstance(a, str))}' uitgeklapt: {len(new)} box(en)"
+        return True
+
+    def menu_items(self, px, py):
+        """Rechtsklik op (px, py): selecteert wat eronder ligt (een box die nog niet geselecteerd is wordt de enige
+        selectie) en geeft de keuzes van het menu als [(actie, tekst)]; [] = geen menu (lege plek of een draad)."""
+        h = self.hit(px, py)
+        if h is None or h[0] == "link":
+            return []
+        uid = h[1]
+        if uid not in self.sel:
+            self.sel, self.sel_links = {uid}, set()
+        enc, dele = ("encapsulate", "Subpatch maken (Ctrl+E)"), ("delete", "Verwijderen (Delete)")
+        if len(self.sel) > 1:
+            return [enc, dele]
+        if TYPES[self.graph.nodes[uid]["type"]]["kind"] == "sub":
+            return [("explode", "Subpatch uitklappen"), ("enter", "Subpatch openen (Ctrl+klik)"),
+                    ("rename", "Naam wijzigen (Enter, F2)"), dele]
+        return [enc, ("rename", "Naam wijzigen (Enter, F2)"), dele]
+
+    def menu_do(self, what):
+        """Voert een keuze uit menu_items uit op de selectie."""
+        if what == "encapsulate":
+            return self.encapsulate()
+        if what == "delete":
+            self.delete_selection()
+            return True
+        if what == "explode":
+            return self.explode()
+        if what == "enter":
+            return len(self.sel) == 1 and self.enter(next(iter(self.sel)))
+        if what == "rename":
+            return self.edit_selected()
+        return False
+
     def patcher_names(self):
         """Alle namen van subpatches in de hele patch (ook geneste)."""
         out = set()
@@ -1623,6 +1862,7 @@ class Canvas:
         else:
             node["learn"] = dict(learn)
         self.events.append(("structure",))
+        self.settle({uid})                                     # de box wordt groter (kanaal en nummer erin): raakt niets
 
     @_action
     def clear_learn(self, uids):
