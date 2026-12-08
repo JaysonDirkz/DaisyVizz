@@ -29,6 +29,8 @@ void process(uint8_t op, void* obj, const float* in, float* out);     // een sam
 void processBlock(uint8_t op, void* obj, const float* const* in, const uint32_t* step, float* out, float* ob, uint32_t n);
 // delay in een lus (delay.rd + delay.wr op hetzelfde object): delay.wr schrijft in + fb * y (zoals delay zelf)
 void delayWrite(void* obj, float in, float fb, float y);
+// delay.wr over een blok: ingangen als pointer + stap (0 = vast)
+void delayWriteBlock(void* obj, const float* in, uint32_t si, const float* fb, uint32_t sf, const float* y, uint32_t sy, uint32_t n);
 // het gehele deel van de vertraging die delay.rd bij deze time-ingang gebruikt (1..95999): zoveel samples mag een stuk hooguit zijn
 uint32_t delaySamples(float time);
 

@@ -604,8 +604,40 @@ struct WDelay : Cache<2> {
   }
   void write(float x) {
     line[wp] = x;
-    wp = (wp - 1 + kDelayMax) % kDelayMax;
+    wp = wp ? wp - 1 : kDelayMax - 1;
     if (rp) rp--;
+  }
+  // een blok (processBlock): zelfde rekenregels als run() per sample. Een vaste time wordt een keer bekeken; lezen loopt met een
+  // index die per sample een terugtelt (geen deling per sample)
+  void runBlock(const float* const* in, const uint32_t* step, float* out, float* ob, uint32_t n) {
+    const float *x = in[0], *t = in[1], *fb = in[2];
+    const uint32_t sx = step[0], st = step[1], sf = step[2];
+    if (!st) { const float tt[2] = {0.0f, *t}; if (chg(tt, 1)) setTime(*t); }   // c[1] = time, zoals chg(in, 1) in run()
+    float y = 0.0f;
+    for (uint32_t s = 0; s < n; s++) {
+      if (st) { const float tt[2] = {0.0f, *t}; if (chg(tt, 1)) setTime(*t); t += st; }
+      y = read();
+      write(*x + *fb * y);
+      x += sx; fb += sf;
+      if (ob) ob[s] = y;
+    }
+    out[0] = y;
+  }
+  // delay.rd over een blok: n samples vooruit lezen (time is hier altijd een cel, dus vast over het blok)
+  void readBlock(float t, float* out, float* ob, uint32_t n) {
+    const float tt[2] = {0.0f, t};
+    if (chg(tt, 1)) setTime(t);
+    uint32_t i = (wp + kDelayMax - rp + d) % kDelayMax;              // de index van read() voor de eerste sample; daarna een minder
+    float y = 0.0f;
+    for (uint32_t s = 0; s < n; s++) {
+      const uint32_t j = i + 1 == kDelayMax ? 0 : i + 1;
+      const float a = line[i], b = line[j];
+      y = a + (b - a) * frac;
+      if (ob) ob[s] = y;
+      i = i ? i - 1 : kDelayMax - 1;
+    }
+    rp += n;
+    out[0] = y;
   }
   void run(const float* in, float* out) {
     if (chg(in, 1)) setTime(in[1]);
@@ -719,6 +751,11 @@ uint32_t size(uint8_t op) { return kTable[op - NG_DSP_FIRST].size; }
 
 void delayWrite(void* obj, float in, float fb, float y) { static_cast<WDelay*>(obj)->write(in + fb * y); }
 
+void delayWriteBlock(void* obj, const float* in, uint32_t si, const float* fb, uint32_t sf, const float* y, uint32_t sy, uint32_t n) {
+  WDelay* const d = static_cast<WDelay*>(obj);
+  for (uint32_t s = 0; s < n; s++) { d->write(*in + *fb * *y); in += si; fb += sf; y += sy; }
+}
+
 uint32_t delaySamples(float time) { return (uint32_t)(int32_t)delayClamp(time); }
 
 void init(uint8_t op, void* obj, float sampleRate, Buf buf) { kTable[op - NG_DSP_FIRST].init(obj, sampleRate, buf); }
@@ -728,6 +765,8 @@ void process(uint8_t op, void* obj, const float* in, float* out) { kTable[op - N
 // een blok: de ingangen als pointer + stap (geen masker per sample), de wrapper via de tabel (een sprong die de M7 binnen een blok
 // goed voorspelt). Een bloklus per type zou de wrappers nog eens inline kopieren: +9 kB code voor een paar cycli.
 void processBlock(uint8_t op, void* obj, const float* const* in, const uint32_t* step, float* out, float* ob, uint32_t n) {
+  if (op == NG_DSP_DELAY) { static_cast<WDelay*>(obj)->runBlock(in, step, out, ob, n); return; }
+  if (op == NG_DSP_DELAY_RD) { static_cast<WDelay*>(obj)->readBlock(*in[0], out, ob, n); return; }
   void (*const run)(void*, const float*, float*) = kTable[op - NG_DSP_FIRST].run;
   const uint8_t nin = NG_NIN[op], nout = NG_NOUT[op];
   const float* q[NG_DSP_MAXIN];

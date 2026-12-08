@@ -131,7 +131,10 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   sample voor korte D, time per sample en twee lussen) en `test_delay_random` (40 willekeurige patches; eenmalig 200 gedraaid).
   Gemeten (bench, cycli per blok van 48, `_isl` = alles per sample zoals voor C): echo met 20 boxen in de lus 52338 -> 30771 (cpu
   10,9 -> 6,4 %; zonder de vaste ~12400 van `process()` 2,2 keer zo snel); Karplus-achtig (delay 109, z-middeling) 36041 -> 26905
-  (1,6 keer). `delay.rd` en `delay.wr` gaan nog via de algemene lussen (een aanroep per sample); eigen blokkernels kunnen nog wat geven.
+  (1,6 keer). Daarna eigen blokkernels: `delay` (`WDelay::runBlock`: een vaste time een keer bekijken), `delay.rd` (`readBlock`: de
+  leesindex telt per sample een terug, geen deling) en `delay.wr` (`runFast`, `dsp::delayWriteBlock`); de schrijfpositie telt terug
+  zonder deling. Zelfde uitkomst (`test_delay_random` met 200 patches). Gemeten: echo 30934 -> 26994, Karplus 26931 -> 23126,
+  patch.json (een gewone delay) 99135 -> 95933 cycli per blok; SRAM 94,1 %.
 - **Blokvertraging op een draad (B, protocol 21).** Een lus zonder delay moet per sample (een eiland). Een draad met blokvertraging
   (de gebruiker zet hem: B of rechtsklik) breekt de lus met een vertraging van een blok: `zb.rd` (vooraan, met de andere lezers van de
   vorige sample) leest, `zb.wr` (na de bron) schrijft. D = `blk_` (de grootte van de `process()`-aanroep, hooguit 48), dus de stukken van

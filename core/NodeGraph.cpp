@@ -1441,6 +1441,15 @@ bool NodeGraph::runFast(uint8_t op, const DWord* w, uint32_t n, const float* con
       *w[1].p = a.last(n);
       return true;
     }
+#ifdef NG_DAISYSP
+    case NG_DELAY_WR: {                                  // delay in een lus: n samples de lijn in (delay.rd las ze al vooruit)
+      const Src x(w[3].u), fb(w[4].u), y(w[5].u);
+      dsp::delayWriteBlock(w[-2].v, x.p, x.v ? 1u : 0u, fb.p, fb.v ? 1u : 0u, y.p, y.v ? 1u : 0u, n);
+      if (float* const o = w[2].p) { if (y.v) for (uint32_t s = 0; s < n; s++) o[s] = y.p[s]; else for (uint32_t s = 0; s < n; s++) o[s] = *y.p; }
+      *w[1].p = y.last(n);
+      return true;
+    }
+#endif
     default:
 #ifdef NG_DAISYSP
       if (isDsp(op)) {                                   // DaisySP: een aanroep per blok (zie dsp::processBlock)
