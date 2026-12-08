@@ -135,6 +135,17 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   leesindex telt per sample een terug, geen deling) en `delay.wr` (`runFast`, `dsp::delayWriteBlock`); de schrijfpositie telt terug
   zonder deling. Zelfde uitkomst (`test_delay_random` met 200 patches). Gemeten: echo 30934 -> 26994, Karplus 26931 -> 23126,
   patch.json (een gewone delay) 99135 -> 95933 cycli per blok; SRAM 94,1 %.
+- **Plek van de code (onderzocht na B).** Metingen schommelden tussen builds zonder dat de betrokken code veranderde. Met oude
+  DaisyVizz-versies in dezelfde bench (bs48): `phasor100` per blok 34,5 (stap 4, C) -> 44,7 na B, en `add100_isl` 19,7 (stap 4) ->
+  23,7 na C. Programma, data-indeling en de phasor-lus zelf waren instructie voor instructie gelijk; alle code 8..24 bytes
+  verschuiven (bench `--pad`) gaf maar ~3 %, en `-falign-loops`/`-falign-jumps` (bench `--align`) hielp niet. Phasor: B maakte de code
+  ervoor 2 bytes langer, de lus met drie sprongen per sample (omslag, phasor/lfo, vorm) werd 30 % trager. Opgelost door de lus
+  zonder sprong te schrijven (een lus per vorm, `t -= floorf(t)` altijd; in [0, 1) verandert dat niets, alleen -0 wordt +0, ook
+  per sample zo): phasor100 per blok 44,7 -> 22,9, als eiland 56,1 -> 36,5. Eiland: sinds C (een nieuw geval in `step` met een
+  functieaanroep) laat GCC alle gevallen van `runIsland` naar een gedeelde staart springen in plaats van elk een eigen kopie (een
+  sprong per instructie meer). Geprobeerd en teruggedraaid: de staart per geval uitschrijven (25,6, GCC voegde toch samen) en
+  `optimize("no-crossjumping", "no-tree-tail-merge")` (30,6). Gelaten zo: eilanden zijn sinds B en C zeldzamer (alleen lussen van
+  een sample). Les: korte hete lussen zonder sprong schrijven, dan hangt de snelheid niet van de plek af.
 - **Blokvertraging op een draad (B, protocol 21).** Een lus zonder delay moet per sample (een eiland). Een draad met blokvertraging
   (de gebruiker zet hem: B of rechtsklik) breekt de lus met een vertraging van een blok: `zb.rd` (vooraan, met de andere lezers van de
   vorige sample) leest, `zb.wr` (na de bron) schrijft. D = `blk_` (de grootte van de `process()`-aanroep, hooguit 48), dus de stukken van

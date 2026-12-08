@@ -1189,7 +1189,7 @@ inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float*
         float y = IN(0) * invSr_ - ST(1);
         float ph = ST(0), t = ph + y;
         ST(1) = (t - ph) - y;
-        if (t >= 1.0f || t < 0.0f) t -= floorf(t);
+        t -= floorf(t);                                    // in [0, 1) verandert dit niets (alleen -0 wordt +0): zonder sprong, zie runFast
         ST(0) = t;
         v = (op == NG_PHASOR) ? t : (t < 0.5f ? t * 2.0f : (1.0f - t) * 2.0f);
         break;
@@ -1383,14 +1383,20 @@ bool NodeGraph::runFast(uint8_t op, const DWord* w, uint32_t n, const float* con
       float ph = st[0], c = st[1];
       const uint32_t df = f.v;
       const float isr = invSr_;
-      for (uint32_t s = 0; s < n; s++) {
-        float y = f.p[s * df] * isr - c;
-        float t = ph + y;
-        c = (t - ph) - y;
-        if (t >= 1.0f || t < 0.0f) t -= floorf(t);
-        ph = t;
-        o[s] = (op == NG_PHASOR) ? t : (t < 0.5f ? t * 2.0f : (1.0f - t) * 2.0f);
-      }
+      // een lus per vorm en de omslag zonder sprong: de phasor-lus heeft dan geen sprong per sample meer, zodat hij niet meer
+      // afhangt van waar de code in het geheugen valt (met de sprongen was hij 30 % trager na een kleine wijziging elders in runFast)
+      auto run = [&](auto shape) {
+        for (uint32_t s = 0; s < n; s++) {
+          float y = f.p[s * df] * isr - c;
+          float t = ph + y;
+          c = (t - ph) - y;
+          t -= floorf(t);
+          ph = t;
+          o[s] = shape(t);
+        }
+      };
+      if (op == NG_PHASOR) run([](float t) { return t; });
+      else run([](float t) { return t < 0.5f ? t * 2.0f : (1.0f - t) * 2.0f; });
       st[0] = ph; st[1] = c;
       *w[1].p = o[n - 1];
       return true;
