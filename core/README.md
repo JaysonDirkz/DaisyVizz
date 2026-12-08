@@ -64,10 +64,12 @@ De bibliotheek vangt het eerstvolgende controller-/noot-/bend-bericht op uit wat
 net als het laatste bericht dat de patch naar `midiOut()` stuurde.
 
 ## DaisySP-nodes
-De objecten uit [DaisySP](https://github.com/electro-smith/DaisySP) (Electrosmith) zijn nodes: oscillatoren (`osc`, `fm2`, `varshape`, `zosc`, ...),
-envelopes (`adsr`, `adenv`), drums (`bassdrum`, `snare`, `hihat`, ...), effecten (`chorus`, `flanger`, `phaser`, `pitchshift`, `overdrive`, ...),
-filters (`svf` met vijf uitgangen, `ladder`, `onepole`, `soap`), ruis, physical modeling (`string`, `modal`, `stringvoice`, `resonator`),
-`delay`, `looper` en `granular` (die laatste twee op een `buffer`). De volledige lijst met ingangen staat in [NODES.md](../NODES.md#daisysp).
+De objecten uit [DaisySP](https://github.com/electro-smith/DaisySP) (Electrosmith) zijn nodes; hun namen beginnen met `dsy.`:
+oscillatoren (`dsy.osc`, `dsy.fm2`, `dsy.varshape`, `dsy.zosc`, ...), envelopes (`dsy.adsr`, `dsy.adenv`), drums (`dsy.bassdrum`,
+`dsy.snare`, `dsy.hihat`, ...), effecten (`dsy.chorus`, `dsy.flanger`, `dsy.phaser`, `dsy.pitchshift`, `dsy.overdrive`, ...),
+filters (`dsy.svf` met vijf uitgangen, `dsy.ladder`, `dsy.onepole`, `dsy.soap`), ruis, physical modeling (`dsy.string`, `dsy.modal`,
+`dsy.stringvoice`, `dsy.resonator`), `dsy.delay`, `dsy.looper` en `dsy.granular` (die laatste twee op een `buffer`). De oude namen
+zonder `dsy.` werken nog bij het laden, zodat oude patches blijven werken. De volledige lijst met ingangen staat in [NODES.md](../NODES.md#daisysp).
 
 Aanzetten in je firmware (zonder deze stappen meldt de firmware de nodes niet en weigert de editor ze):
 ```make
@@ -112,7 +114,7 @@ Hoe het werkt:
 - Setters (`SetFreq`, `SetRes`, ...) worden alleen aangeroepen als hun ingang verandert; trigger-ingangen reageren op de stijgende flank.
 - Geen heap en geen statische constructors: objecten worden met placement-new in de pool gebouwd (de SDRAM is pas na `hw.Init()` bruikbaar).
 - Aanname: `process()` draait in de audio-interrupt op dezelfde kern als de hoofdlus (zoals op de Daisy), zodat het geheugen van een oud object na de wissel vrij is.
-- `looper naam` en `granular naam` werken op een buffer uit `buffer naam grootte`; een looper wist zijn buffer als hij (opnieuw) start.
+- `dsy.looper naam` en `dsy.granular naam` werken op een buffer uit `buffer naam grootte`; een looper wist zijn buffer als hij (opnieuw) start.
 - Rekentijd: elk object kost wat het in DaisySP kost (per sample). Zware objecten zijn `pitchshift`, `phaser` (tot 8 polen), `resonator`/`modal`/`stringvoice` (24 modi)
   en `harmosc`; objecten in de SDRAM zijn iets trager dan in het interne RAM. Meet `process()` en houd de cpu-meter in de editor in de gaten.
 

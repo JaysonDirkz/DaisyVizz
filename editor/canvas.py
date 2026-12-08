@@ -153,8 +153,9 @@ def suggestions(text, limit=8):
     t = text.strip().lower()
     if not t or " " in text.lstrip() or _number(t.replace(",", ".")) is not None:
         return []
-    keys = [k for k in NAMES if k.startswith(t)] or [k for k in NAMES if t in k] \
-        or difflib.get_close_matches(t, list(NAMES), n=limit, cutoff=0.6)
+    shown = [k for k in NAMES if k not in {o.lower() for o in NAMES[k]["legacy"]}]   # oude namen (ladder) niet tonen
+    keys = [k for k in shown if k.startswith(t)] or [k for k in shown if t in k] \
+        or difflib.get_close_matches(t, shown, n=limit, cutoff=0.6)
     best = {}
     for k in keys:
         spec = NAMES[k]

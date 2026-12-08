@@ -36,6 +36,9 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   klik je ernaast, dan vervalt ongeldige tekst.
 - **Keuzelijst**: zodra je de naam typt klapt een lijst met passende nodes uit (met argumentnamen en uitleg). Pijltjes omhoog/omlaag
   of klik kiezen, Enter of Tab neemt de naam over (en laat je de argumenten typen); Enter zonder keuze bevestigt de box.
+- **DaisySP-objecten** heten `dsy.` + naam, bijv. `dsy.ladder`, `dsy.looper buf`, `dsy.osc 220` (zie [NODES.md](NODES.md#daisysp)).
+  In de keuzelijst vind je ze ook zonder `dsy.` te typen (`lad` geeft `dsy.ladder`). Oude patches met namen zonder `dsy.` laden
+  gewoon; de boxes krijgen dan de nieuwe naam (en worden iets breder, dus het laden zet ze waar nodig uit elkaar).
 - **Argumenten** zijn de standaardwaarde van ingangen zonder draad, van links naar rechts (`clip` = ingangen `lo` en `hi`).
   Een ingang met een draad negeert zijn argument. Bij `adc` en `dac` is het argument het kanaalnummer.
 - **Dubbelklik** op een box bewerkt de tekst; **Enter** of **F2** doet hetzelfde met de geselecteerde box (precies een). Verandert alleen een argument, dan gaat alleen die waarde naar de MCU en
@@ -58,6 +61,8 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Raakzone**: ingangen en uitgangen hebben een ruimere raakzone, en een losgelaten draad kiest de dichtstbijzijnde ingang binnen 18 px.
 - **Shift ingedrukt slepen** haalt een box (of groep) uit zijn keten: de draad loopt door van de bron naar de bestemmingen (ingangsnummer blijft, bij een box met
   meerdere ingangen telt de laagste aangesloten ingang; draden binnen een groep blijven). Laat je de box boven een andere draad los, dan komt hij daar in.
+- **Esc** heft de selectie op (boxes en draden). Is er niets geselecteerd, dan sluit Esc het subpatch waar je in zit; tijdens het
+  bewerken van een box annuleert Esc de bewerking en tijdens MIDI-learn stopt Esc het learnen.
 - **Delete** verwijdert de selectie en verbindt de draden door zoals hierboven (een geselecteerde draad wordt gewoon verwijderd). Slepen op leeg vlak maakt een selectiekader, Shift voegt toe.
 - **Alt+slepen** sleept een kopie weg (bij een groepsselectie de hele groep). De kopie ontstaat pas als je echt sleept (Alt+klik zonder slepen kopieert niets); Alt mag ook pas tijdens het slepen: de originelen springen dan terug en de kopie hangt aan de muis. **Ctrl+C / Ctrl+V** kopieert en plakt op
   de muispositie. Bij een groep gaan de draden tussen de gekopieerde boxes mee.
@@ -91,7 +96,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   de ingang waar zijn draad heen gaat), binnen 10 px, zodat de draad recht omlaag loopt. Anders klikken randen, middens en in- en
   uitgangen vast op die van omringende boxes (binnen 6 px). Een doorzichtige roze lijn laat zien waarop.
 - **Klembord:** Ctrl+C zet de selectie als JSON-tekst op het systeemklembord; Ctrl+V plakt die weer, ook in een andere geopende editor. Je kunt ook de complete inhoud van een patchbestand (bijv. `patch.json`) kopieren en met Ctrl+V plakken: de boxes komen dan bij wat er al staat, in de weergave waar je bent (Ctrl+Z maakt het ongedaan). MIDI-learn-koppelingen gaan mee.
-- **Subpatch (Ctrl+E):** de selectie wordt een `patcher`-box met een naam (`sub1`, `sub2`, ...; dubbelklik op de box of `patcher naam` typen geeft hem een eigen naam). Elke draad die de selectie in- of uitgaat wordt een `inlet` of `outlet` (de volgorde van links naar rechts bepaalt het nummer). **Ctrl+klik** opent het subpatch (dubbelklik bewerkt de naam), **Esc**, Backspace of *Terug* gaat omhoog; de naam staat in de broodkruimel. Je kunt zelf `inlet`/`outlet`-boxes toevoegen en subpatches nesten.
+- **Subpatch (Ctrl+E):** de selectie wordt een `patcher`-box met een naam (`sub1`, `sub2`, ...; dubbelklik op de box of `patcher naam` typen geeft hem een eigen naam). Elke draad die de selectie in- of uitgaat wordt een `inlet` of `outlet` (de volgorde van links naar rechts bepaalt het nummer). **Ctrl+klik** opent het subpatch (dubbelklik bewerkt de naam), **Esc** (als er niets geselecteerd is), Backspace of *Terug* gaat omhoog; de naam staat in de broodkruimel. Je kunt zelf `inlet`/`outlet`-boxes toevoegen en subpatches nesten.
   De compiler klapt alles open: de MCU ziet gewoon alle boxes. Een fout in een subpatch kleurt de patcher-box rood.
 - **Rechtsklikmenu:** rechtsklik op een box (die nog niet geselecteerd is, wordt dan de selectie). Meerdere boxes: *Subpatch maken*
   en *Verwijderen*. Een box: ook *Naam wijzigen*. Een subpatch: *Subpatch uitklappen*, *Subpatch openen*, *Naam wijzigen* en

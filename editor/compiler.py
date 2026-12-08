@@ -23,15 +23,15 @@ LOOKUP = {}
 for _n in SPEC["nodes"]:
     if _n.get("internal"):                         # alleen voor de compiler (midi.bind), niet te typen
         continue
-    for _name in [_n["name"]] + _n["aliases"]:
+    for _name in [_n["name"]] + _n["aliases"] + _n["legacy"]:      # legacy: oude namen (bijv. ladder voor dsy.ladder)
         LOOKUP[_name.lower()] = _n
 BIND = next(n for n in SPEC["nodes"] if n["name"] == "midi.bind")
 TMP_GET = next(n for n in SPEC["nodes"] if n["name"] == "tmp.get")     # blokuitvoering: buffer -> cel in een eiland
 TMP_PUT = next(n for n in SPEC["nodes"] if n["name"] == "tmp.put")     # cel -> buffer in een eiland
 ZS = next(n for n in SPEC["nodes"] if n["name"] == "z.blk")            # z buiten een lus (met toestand)
-DELAY_RD = next(n for n in SPEC["nodes"] if n["name"] == "delay.rd")   # delay in een lus: lezen (vooraan) ...
+DELAY_RD = next(n for n in SPEC["nodes"] if n["name"] == "dsy.delay.rd")   # delay in een lus: lezen (vooraan) ...
 DELAY_WR = next(n for n in SPEC["nodes"] if n["name"] == "delay.wr")   # ... en schrijven (na de bron van in/feedback)
-DELAY_ID = LOOKUP["delay"]["id"]
+DELAY_ID = LOOKUP["dsy.delay"]["id"]
 ZB_RD = next(n for n in SPEC["nodes"] if n["name"] == "zb.rd")         # draad met blokvertraging: lezen (vooraan) ...
 ZB_WR = next(n for n in SPEC["nodes"] if n["name"] == "zb.wr")         # ... en de bron schrijven (na de bron)
 ZB_WORDS = 2 + SPEC["limits"]["block_max"]          # pool-woorden per blokdraad (schrijfplek, vooruit gelezen, ring)
@@ -1589,7 +1589,7 @@ class Device:
                 rd_at[bytes(prog[pc + ia:pc + ia + 3])] = instrs[-1]
             pc += il
         if any(c is None for i in instrs for c in i["ins"]):
-            raise GraphError("delay.rd zonder delay.wr in het programma op de MCU")
+            raise GraphError("dsy.delay.rd zonder delay.wr in het programma op de MCU")
         if set(zb_rd) != set(zb_wr):
             raise GraphError("zb.rd zonder zb.wr (of omgekeerd) in het programma op de MCU")
         zb_src = {zb_rd[b]: (zb_wr[b], b) for b in zb_rd}   # cel van zb.rd -> (bronscel, adres van de ring)

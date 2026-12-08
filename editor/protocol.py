@@ -21,6 +21,7 @@ def load_spec(path=SPEC_PATH):
     spec = json.loads(Path(path).read_text(encoding="utf-8"))
     for n in spec["nodes"]:
         n.setdefault("aliases", [])
+        n.setdefault("legacy", [])          # oude namen: een patch met die naam laadt nog, maar ze staan niet in de keuzelijst
         n.setdefault("targets", ["mcu"])    # ["pc"] = bestaat alleen in de editor (patcher, inlet, outlet)
         n.setdefault("kind", "op")          # "op", "const" (geen instructie, waarde in een cel), "delay" (instructie aan het eind van de sample)
         n.setdefault("args", [n["arg"]] if "arg" in n else [])   # argumenten van een const-achtige box

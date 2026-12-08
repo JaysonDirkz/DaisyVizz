@@ -1209,5 +1209,18 @@ x_, y_, _, _ = cv.rect(mv)
 cv.mouse_down(x_ + 5, y_ + 12); cv.mouse_move(x_ + 5 + (in1 - cv.outlet_anchor(mv)[0]) + 4, y_ + 12)
 check("snappen: pin op pin bij een box zonder draad", abs(cv.outlet_anchor(mv)[0] - in1) < 1e-9, (cv.outlet_anchor(mv), in1))
 
+# ---- DaisySP-nodes heten dsy.*; de oude namen laden nog -----------------------------------------------
+from canvas import suggestions as _sugg  # noqa: E402
+check("keuzelijst: dsy.ladder, niet de oude naam", [s[0] for s in _sugg("lad")] == ["dsy.ladder"], _sugg("lad"))
+check("keuzelijst: oude naam getypt geeft de dsy.-naam", [s[0] for s in _sugg("looper")] == ["dsy.looper"], _sugg("looper"))
+cv = Canvas()
+old_ = make(cv, "ladder 800", 100, 100)
+check("oude naam typen: de box heet dsy.ladder", cv.text_of(old_) == "dsy.ladder 800", cv.text_of(old_))
+g_ = Graph.from_dict({"version": 2, "nodes": [{"uid": 1, "type": "ladder", "args": [], "pos": [0, 0]},
+                                              {"uid": 2, "type": "osc", "args": [], "pos": [0, 60]}], "links": [[2, 1, 0]]})
+check("patch met oude namen laadt; opslaan schrijft de dsy.-namen",
+      sorted(n["type"] for n in g_.to_dict()["nodes"]) == ["dsy.ladder", "dsy.osc"], g_.to_dict()["nodes"])
+check("gewone nodes houden hun naam", _sugg("phasor")[0][0] == "phasor", _sugg("phasor"))
+
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

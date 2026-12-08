@@ -1870,8 +1870,12 @@
   {
    "id": 92,
    "cname": "DSP_OSC",
-   "name": "osc",
+   "name": "dsy.osc",
    "aliases": [
+    "dsy.oscillator"
+   ],
+   "legacy": [
+    "osc",
     "oscillator"
    ],
    "inputs": [
@@ -1917,7 +1921,10 @@
   {
    "id": 93,
    "cname": "DSP_FM2",
-   "name": "fm2",
+   "name": "dsy.fm2",
+   "legacy": [
+    "fm2"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -1950,7 +1957,10 @@
   {
    "id": 94,
    "cname": "DSP_FORMANT",
-   "name": "formantosc",
+   "name": "dsy.formantosc",
+   "legacy": [
+    "formantosc"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -1983,7 +1993,10 @@
   {
    "id": 95,
    "cname": "DSP_HARM",
-   "name": "harmosc",
+   "name": "dsy.harmosc",
+   "legacy": [
+    "harmosc"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -2058,7 +2071,10 @@
   {
    "id": 96,
    "cname": "DSP_OSCBANK",
-   "name": "oscbank",
+   "name": "dsy.oscbank",
+   "legacy": [
+    "oscbank"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -2127,7 +2143,10 @@
   {
    "id": 97,
    "cname": "DSP_VARSAW",
-   "name": "varsaw",
+   "name": "dsy.varsaw",
+   "legacy": [
+    "varsaw"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -2160,7 +2179,10 @@
   {
    "id": 98,
    "cname": "DSP_VARSHAPE",
-   "name": "varshape",
+   "name": "dsy.varshape",
+   "legacy": [
+    "varshape"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -2205,7 +2227,10 @@
   {
    "id": 99,
    "cname": "DSP_VOSIM",
-   "name": "vosim",
+   "name": "dsy.vosim",
+   "legacy": [
+    "vosim"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -2244,7 +2269,10 @@
   {
    "id": 100,
    "cname": "DSP_ZOSC",
-   "name": "zosc",
+   "name": "dsy.zosc",
+   "legacy": [
+    "zosc"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -2283,7 +2311,10 @@
   {
    "id": 101,
    "cname": "DSP_GRAINLET",
-   "name": "grainlet",
+   "name": "dsy.grainlet",
+   "legacy": [
+    "grainlet"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -2322,7 +2353,10 @@
   {
    "id": 102,
    "cname": "DSP_ADSR",
-   "name": "adsr",
+   "name": "dsy.adsr",
+   "legacy": [
+    "adsr"
+   ],
    "inputs": [
     {
      "name": "gate",
@@ -2366,7 +2400,10 @@
   {
    "id": 103,
    "cname": "DSP_ADENV",
-   "name": "adenv",
+   "name": "dsy.adenv",
+   "legacy": [
+    "adenv"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -2416,7 +2453,10 @@
   {
    "id": 104,
    "cname": "DSP_METRO",
-   "name": "metro",
+   "name": "dsy.metro",
+   "legacy": [
+    "metro"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -2437,7 +2477,10 @@
   {
    "id": 105,
    "cname": "DSP_MAYTRIG",
-   "name": "maytrig",
+   "name": "dsy.maytrig",
+   "legacy": [
+    "maytrig"
+   ],
    "inputs": [
     {
      "name": "gate",
@@ -2463,7 +2506,10 @@
   {
    "id": 106,
    "cname": "DSP_SAMPLEHOLD",
-   "name": "samplehold",
+   "name": "dsy.samplehold",
+   "legacy": [
+    "samplehold"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -2494,7 +2540,10 @@
   {
    "id": 107,
    "cname": "DSP_SMOOTHRAND",
-   "name": "smoothrand",
+   "name": "dsy.smoothrand",
+   "legacy": [
+    "smoothrand"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -2515,7 +2564,10 @@
   {
    "id": 108,
    "cname": "DSP_BASSDRUM",
-   "name": "bassdrum",
+   "name": "dsy.bassdrum",
+   "legacy": [
+    "bassdrum"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -2576,7 +2628,10 @@
   {
    "id": 109,
    "cname": "DSP_SNARE",
-   "name": "snare",
+   "name": "dsy.snare",
+   "legacy": [
+    "snare"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -2631,7 +2686,10 @@
   {
    "id": 110,
    "cname": "DSP_SYNTHBD",
-   "name": "synthbd",
+   "name": "dsy.synthbd",
+   "legacy": [
+    "synthbd"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -2698,7 +2756,10 @@
   {
    "id": 111,
    "cname": "DSP_SYNTHSD",
-   "name": "synthsd",
+   "name": "dsy.synthsd",
+   "legacy": [
+    "synthsd"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -2753,7 +2814,10 @@
   {
    "id": 112,
    "cname": "DSP_HIHAT",
-   "name": "hihat",
+   "name": "dsy.hihat",
+   "legacy": [
+    "hihat"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -2808,7 +2872,10 @@
   {
    "id": 113,
    "cname": "DSP_HIHAT_RING",
-   "name": "hihat.ring",
+   "name": "dsy.hihat.ring",
+   "legacy": [
+    "hihat.ring"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -2863,7 +2930,10 @@
   {
    "id": 114,
    "cname": "DSP_AUTOWAH",
-   "name": "autowah",
+   "name": "dsy.autowah",
+   "legacy": [
+    "autowah"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -2901,7 +2971,10 @@
   {
    "id": 115,
    "cname": "DSP_CHORUS",
-   "name": "chorus",
+   "name": "dsy.chorus",
+   "legacy": [
+    "chorus"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -2961,7 +3034,10 @@
   {
    "id": 116,
    "cname": "DSP_DECIMATOR",
-   "name": "decimator",
+   "name": "dsy.decimator",
+   "legacy": [
+    "decimator"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -2999,7 +3075,10 @@
   {
    "id": 117,
    "cname": "DSP_FLANGER",
-   "name": "flanger",
+   "name": "dsy.flanger",
+   "legacy": [
+    "flanger"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3043,7 +3122,10 @@
   {
    "id": 118,
    "cname": "DSP_OVERDRIVE",
-   "name": "overdrive",
+   "name": "dsy.overdrive",
+   "legacy": [
+    "overdrive"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3069,7 +3151,10 @@
   {
    "id": 119,
    "cname": "DSP_PHASER",
-   "name": "phaser",
+   "name": "dsy.phaser",
+   "legacy": [
+    "phaser"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3119,7 +3204,10 @@
   {
    "id": 120,
    "cname": "DSP_PITCHSHIFT",
-   "name": "pitchshift",
+   "name": "dsy.pitchshift",
+   "legacy": [
+    "pitchshift"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3157,8 +3245,12 @@
   {
    "id": 121,
    "cname": "DSP_SRR",
-   "name": "srr",
+   "name": "dsy.srr",
    "aliases": [
+    "dsy.sampleratereducer"
+   ],
+   "legacy": [
+    "srr",
     "sampleratereducer"
    ],
    "inputs": [
@@ -3186,7 +3278,10 @@
   {
    "id": 122,
    "cname": "DSP_TREMOLO",
-   "name": "tremolo",
+   "name": "dsy.tremolo",
+   "legacy": [
+    "tremolo"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3224,7 +3319,10 @@
   {
    "id": 123,
    "cname": "DSP_WAVEFOLDER",
-   "name": "wavefolder",
+   "name": "dsy.wavefolder",
+   "legacy": [
+    "wavefolder"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3256,7 +3354,10 @@
   {
    "id": 124,
    "cname": "DSP_SVF",
-   "name": "svf",
+   "name": "dsy.svf",
+   "legacy": [
+    "svf"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3316,7 +3417,10 @@
   {
    "id": 125,
    "cname": "DSP_LADDER",
-   "name": "ladder",
+   "name": "dsy.ladder",
+   "legacy": [
+    "ladder"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3366,7 +3470,10 @@
   {
    "id": 126,
    "cname": "DSP_ONEPOLE",
-   "name": "onepole",
+   "name": "dsy.onepole",
+   "legacy": [
+    "onepole"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3398,7 +3505,10 @@
   {
    "id": 127,
    "cname": "DSP_SOAP",
-   "name": "soap",
+   "name": "dsy.soap",
+   "legacy": [
+    "soap"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3440,7 +3550,10 @@
   {
    "id": 128,
    "cname": "DSP_DCBLOCK",
-   "name": "dcblock",
+   "name": "dsy.dcblock",
+   "legacy": [
+    "dcblock"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3460,7 +3573,10 @@
   {
    "id": 129,
    "cname": "DSP_CLOCKEDNOISE",
-   "name": "clockednoise",
+   "name": "dsy.clockednoise",
+   "legacy": [
+    "clockednoise"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -3486,7 +3602,10 @@
   {
    "id": 130,
    "cname": "DSP_DUST",
-   "name": "dust",
+   "name": "dsy.dust",
+   "legacy": [
+    "dust"
+   ],
    "inputs": [
     {
      "name": "density",
@@ -3507,7 +3626,10 @@
   {
    "id": 131,
    "cname": "DSP_FRACTAL",
-   "name": "fractal",
+   "name": "dsy.fractal",
+   "legacy": [
+    "fractal"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -3534,7 +3656,10 @@
   {
    "id": 132,
    "cname": "DSP_PARTICLE",
-   "name": "particle",
+   "name": "dsy.particle",
+   "legacy": [
+    "particle"
+   ],
    "inputs": [
     {
      "name": "freq",
@@ -3600,7 +3725,10 @@
   {
    "id": 133,
    "cname": "DSP_STRING",
-   "name": "string",
+   "name": "dsy.string",
+   "legacy": [
+    "string"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3644,7 +3772,10 @@
   {
    "id": 134,
    "cname": "DSP_DRIP",
-   "name": "drip",
+   "name": "dsy.drip",
+   "legacy": [
+    "drip"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -3670,7 +3801,10 @@
   {
    "id": 135,
    "cname": "DSP_MODAL",
-   "name": "modal",
+   "name": "dsy.modal",
+   "legacy": [
+    "modal"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -3735,7 +3869,10 @@
   {
    "id": 136,
    "cname": "DSP_RESONATOR",
-   "name": "resonator",
+   "name": "dsy.resonator",
+   "legacy": [
+    "resonator"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3785,7 +3922,10 @@
   {
    "id": 137,
    "cname": "DSP_STRINGVOICE",
-   "name": "stringvoice",
+   "name": "dsy.stringvoice",
+   "legacy": [
+    "stringvoice"
+   ],
    "inputs": [
     {
      "name": "trig",
@@ -3850,8 +3990,12 @@
   {
    "id": 138,
    "cname": "DSP_DELAY",
-   "name": "delay",
+   "name": "dsy.delay",
    "aliases": [
+    "dsy.delayline"
+   ],
+   "legacy": [
+    "delay",
     "delayline"
    ],
    "inputs": [
@@ -3885,7 +4029,10 @@
   {
    "id": 139,
    "cname": "DSP_LOOPER",
-   "name": "looper",
+   "name": "dsy.looper",
+   "legacy": [
+    "looper"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -3932,13 +4079,16 @@
      "name": "naam"
     }
    ],
-   "doc": "looper op een buffer: looper naam (maak de buffer met buffer naam grootte) (DaisySP Looper)",
+   "doc": "looper op een buffer: dsy.looper naam (maak de buffer met buffer naam grootte) (DaisySP Looper)",
    "out": "het signaal (lus + ingang)"
   },
   {
    "id": 140,
    "cname": "DSP_GRANULAR",
-   "name": "granular",
+   "name": "dsy.granular",
+   "legacy": [
+    "granular"
+   ],
    "inputs": [
     {
      "name": "speed",
@@ -3970,14 +4120,18 @@
      "name": "naam"
     }
    ],
-   "doc": "granulaire speler van een buffer: granular naam (vul de buffer met write of looper) (DaisySP GranularPlayer)",
+   "doc": "granulaire speler van een buffer: dsy.granular naam (vul de buffer met write of dsy.looper) (DaisySP GranularPlayer)",
    "out": "het signaal"
   },
   {
    "id": 141,
    "cname": "DSP_XFADE",
-   "name": "xfade",
+   "name": "dsy.xfade",
    "aliases": [
+    "dsy.crossfade"
+   ],
+   "legacy": [
+    "xfade",
     "crossfade"
    ],
    "inputs": [
@@ -4016,7 +4170,10 @@
   {
    "id": 142,
    "cname": "DSP_LIMITER",
-   "name": "limiter",
+   "name": "dsy.limiter",
+   "legacy": [
+    "limiter"
+   ],
    "inputs": [
     {
      "name": "in",
@@ -4042,7 +4199,10 @@
   {
    "id": 143,
    "cname": "DSP_DELAY_RD",
-   "name": "delay.rd",
+   "name": "dsy.delay.rd",
+   "legacy": [
+    "delay.rd"
+   ],
    "internal": true,
    "inputs": [
     {

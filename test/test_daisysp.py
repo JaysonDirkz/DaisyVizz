@@ -48,7 +48,7 @@ def test_without_daisysp():
         dev.compile(g)
         ok("zonder NG_DAISYSP: editor weigert osc", False)
     except GraphError as e:
-        ok("zonder NG_DAISYSP: editor weigert osc", "kent 'osc' niet" in str(e), str(e))
+        ok("zonder NG_DAISYSP: editor weigert osc", "kent 'dsy.osc' niet" in str(e), str(e))
     # een programma met een DaisySP-instructie (zoals een oude of verkeerde editor het zou sturen) wordt geweigerd
     dev.supported = None
     c = dev.compile(g)
@@ -60,7 +60,7 @@ def test_without_daisysp():
 
 # ---- elke node draait ----------------------------------------------------------------------------------------------
 EXCITE = {"in": "sig", "a": "sig", "b": "sig", "trig": "pulse", "gate": "gate", "rec": "none", "clear": "none", "sync": "none"}
-FAST = {"metro": [50], "smoothrand": [50], "delay": [100], "pitchshift": [7, 256]}   # zodat er binnen 0,064 s iets gebeurt
+FAST = {"dsy.metro": [50], "dsy.smoothrand": [50], "dsy.delay": [100], "dsy.pitchshift": [7, 256]}   # zodat er binnen 0,064 s iets gebeurt
 
 
 def test_every_node(h):
@@ -69,7 +69,7 @@ def test_every_node(h):
     sig = [f32(0.5 * math.sin(2 * math.pi * 220 * i / SR) + (0.3 if i == 0 else 0.0)) for i in range(64)]
     pulse = [1.0] + [0.0] * 63
     gate = [1.0] * 32 + [0.0] * 32
-    silent = {"looper", "granular"}                     # zonder gevulde buffer: stil
+    silent = {"dsy.looper", "dsy.granular"}                     # zonder gevulde buffer: stil
     for spec in DSP:
         g = Graph()
         if spec["strs"]:
@@ -377,7 +377,7 @@ def test_save_adopt(h):
     by = {}
     for n in g2.nodes.values():
         by.setdefault(TYPES[n["type"]]["name"], []).append(n["args"])
-    ok("adopt: osc/svf/looper komen terug met argumenten", by.get("osc") == [[220.0, 0.5, 2.0]] and by.get("svf") == [[800.0, f32(0.3)]] and by.get("looper") == [["b0", 0.0, 1.0]], str(by))
+    ok("adopt: osc/svf/looper komen terug met argumenten", by.get("dsy.osc") == [[220.0, 0.5, 2.0]] and by.get("dsy.svf") == [[800.0, f32(0.3)]] and by.get("dsy.looper") == [["b0", 0.0, 1.0]], str(by))
     ok("adopt: slots en buffer overgenomen", sorted(map(repr, dev2._s.dsp.values())) == sorted(map(repr, dev._s.dsp.values())), str((dev2._s.dsp, dev._s.dsp)))
     c2 = dev2.compile(g2)
     ok("adopt + hercompileren: hetzelfde programma", c2.program == c.program, (c.program.hex(), c2.program.hex()))
@@ -429,7 +429,7 @@ def test_delay_loop(h):
         ins = _instrs(c.program)
         names = [n for _p, n, _o in ins]
         ok(f"delay {D} in een lus: geen vertraagde draad", not c.delays, str(c.delays))
-        ok(f"delay {D} in een lus: delay.rd en delay.wr", "delay.rd" in names and "delay.wr" in names and "delay" not in names, str(names))
+        ok(f"delay {D} in een lus: delay.rd en delay.wr", "dsy.delay.rd" in names and "delay.wr" in names and "dsy.delay" not in names, str(names))
         ok(f"delay {D} in een lus: per blok (geen eiland)", all(not (o & 0x80) for _p, n, o in ins), str(ins))
         h.adc(0, [1.0]); y = h.run(1)[0]
         h.adc(0, [0.0])
@@ -451,7 +451,7 @@ def test_delay_loop(h):
     dev2, _ = connect(h)
     g2 = dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
     names = sorted(TYPES[n["type"]]["name"] for n in g2.nodes.values())
-    ok("adopt delay-lus: delay komt terug (geen delay.rd/wr)", "delay" in names and not any(n.startswith("delay.") for n in names), str(names))
+    ok("adopt delay-lus: delay komt terug (geen delay.rd/wr)", "dsy.delay" in names and not any(n in ("dsy.delay.rd", "delay.wr") for n in names), str(names))
     ok("adopt delay-lus: geen vaste vertraging op de draad naar de delay", not g2.fixed_delays, str(g2.fixed_delays))
     c2 = dev2.compile(g2)
     ok("adopt delay-lus + hercompileren: hetzelfde programma", c2.program == c.program, (c.program.hex(), c2.program.hex()))
@@ -510,7 +510,7 @@ def test_delay_random(h, n_graphs=40):
         allb = src + boxes
         for u in boxes:
             for slot in range(n_inputs_of(g.nodes[u], TYPES[g.nodes[u]["type"]])):
-                if TYPES[g.nodes[u]["type"]]["name"] == "delay" and slot == 1 and rng.random() < 0.7:
+                if TYPES[g.nodes[u]["type"]]["name"] == "dsy.delay" and slot == 1 and rng.random() < 0.7:
                     continue                             # time meestal vast (blokdeel); soms per sample
                 if rng.random() < 0.8:
                     k = boxes.index(u)

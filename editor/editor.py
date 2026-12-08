@@ -62,7 +62,8 @@ HELP_KEYS = [
     ("Shift + box slepen", "de box laat de draad meteen los (draad loopt door); loslaten boven een draad plaatst hem erin"),
     ("Alt + slepen", "kopieren (Alt mag ook pas tijdens het slepen)"),
     ("Ctrl+C / Ctrl+V", "kopieren en plakken; de selectie staat als JSON op het klembord en is te plakken in een andere editor"),
-    ("Ctrl+E", "de selectie samennemen in een subpatch (patcher) met in- en uitgangen; Ctrl+klik opent hem, dubbelklik bewerkt zijn naam, Esc, Backspace of de knop gaat terug"),
+    ("Ctrl+E", "de selectie samennemen in een subpatch (patcher) met in- en uitgangen; Ctrl+klik opent hem, dubbelklik bewerkt zijn naam, Esc (zonder selectie), Backspace of de knop gaat terug"),
+    ("Esc", "selectie opheffen; zonder selectie: het subpatch sluiten (tijdens bewerken: de bewerking annuleren; tijdens MIDI-learn: stoppen)"),
     ("knob / numbox", "verticaal slepen verandert de waarde (Shift = fijn); de kop van de knob en het driehoekje van de numbox slepen de box"),
     ("toggle / trigger", "klikken zet de toggle om of geeft een puls van een sample; slepen verplaatst de box"),
     ("rand van een box slepen", "box breder maken (schuif en getalbox ook hoger); de ingangen verdelen zich over de breedte"),
@@ -352,7 +353,10 @@ class Editor:
         if cv.edit is None and self.learn and esc:
             self.stop_learn("MIDI-learn gestopt")
         elif cv.edit is None and esc and not was_editing and not cv.drag:
-            self.do_leave()                                  # Esc sluit het subpatch (terug naar het niveau erboven)
+            if cv.sel or cv.sel_links:
+                cv.sel, cv.sel_links = set(), set()          # Esc deselecteert eerst de selectie ...
+            else:
+                self.do_leave()                              # ... en sluit dan het subpatch (terug naar het niveau erboven)
         if cv.edit is not None:
             if KEY_ESCAPE is not None and dpg.is_key_pressed(KEY_ESCAPE):
                 cv.cancel_edit()

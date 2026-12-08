@@ -44,6 +44,7 @@ specs van de c++ core
     - midi IO
 
 specs van de node editor:
+* darkmode schakelaar
 * node editor bruikbaar op windows, mac, linux
 * node editor bevat:
     - globale signaalweergave van:

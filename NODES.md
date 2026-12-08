@@ -103,97 +103,97 @@ De objecten uit [DaisySP](https://github.com/electro-smith/DaisySP) van Electros
 `-DNG_DAISYSP` en `core/NodeGraphDaisySP.cpp` gebouwd is (zie `core/README.md`); anders weigert de editor ze.
 Er is geen vast aantal per type: elk object krijgt een plek in de geheugenpool van de MCU, die de editor indeelt (op de Daisy Seed standaard 60 MB SDRAM plus 48 kB intern RAM, gedeeld met cellen en buffers). Een trigger-ingang (`trig`, `sync`, `rec`, `clear`)
 reageert op de stijgende flank (van 0 of minder naar meer dan 0); een `gate` telt zolang hij meer dan 0 is. Frequenties zijn in Hz, tijden van envelopes in seconden.
-DaisySP's `Phasor` en `WhiteNoise` zijn er al als `phasor` en `noise`; `FIR` (een tabel coefficienten) ontbreekt. De LGPL-objecten (`ReverbSc`, `MoogLadder`, ...) staan in een aparte repository (DaisySP-LGPL) en zitten er niet in.
+Hun namen beginnen altijd met `dsy.` (bijv. `dsy.ladder`, `dsy.looper`). De oude namen zonder `dsy.` (bijv. `ladder`) werken nog bij het laden en typen, zodat oude patches blijven werken, maar staan niet in de keuzelijst; de box krijgt dan de `dsy.`-naam. DaisySP's `Phasor` en `WhiteNoise` zijn er al als `phasor` en `noise`; `FIR` (een tabel coefficienten) ontbreekt. De LGPL-objecten (`ReverbSc`, `MoogLadder`, ...) staan in een aparte repository (DaisySP-LGPL) en zitten er niet in.
 
 ### Oscillatoren
 
 | naam | ook | ingangen (argument = standaard) | beschrijving |
 |---|---|---|---|
-| `osc` | `oscillator` | freq = 440, amp = 1, wave = 0, pw = 0.5, sync | oscillator met acht golfvormen (de polyblep-vormen zijn bandbegrensd) (DaisySP Oscillator) |
-| `fm2` |  | freq = 440, ratio = 2, index = 1 | FM met twee operators (een sinus moduleert een sinus) (DaisySP Fm2) |
-| `formantosc` |  | freq = 220, formant = 880, phase = 0 | formant-oscillator (plaits) (DaisySP FormantOscillator) |
-| `harmosc` |  | freq = 220, first = 1, a1, a2, a3, a4, a5, a6, a7, a8 | additieve oscillator: acht sinussen op veelvouden van freq (DaisySP HarmonicOscillator<8>) |
-| `oscbank` |  | freq = 110, gain = 1, a0, a1, a2, a3, a4, a5, a6 | string-machine-achtige bank van zeven zaag- en blokgolven in octaven (DaisySP OscillatorBank) |
-| `varsaw` |  | freq = 220, pw = 0, shape = 0 | zaagtand met variabele vorm (plaits) (DaisySP VariableSawOscillator) |
-| `varshape` |  | freq = 220, pw = 0.5, shape = 0, syncfreq = 440, sync = 0 | oscillator die continu van zaag via driehoek naar blok gaat, met hard sync (plaits) (DaisySP VariableShapeOscillator) |
-| `vosim` |  | freq = 110, form1 = 1000, form2 = 2000, shape = 0 | VOSIM-formantoscillator (plaits) (DaisySP VosimOscillator) |
-| `zosc` |  | freq = 110, formant = 440, shape = 0.5, mode = 0 | Z-oscillator: formant met een sync-achtige klank (plaits) (DaisySP ZOscillator) |
-| `grainlet` |  | freq = 220, formant = 1000, shape = 0.5, bleed = 0.5 | grainlet-oscillator (plaits) (DaisySP GrainletOscillator) |
+| `dsy.osc` | `dsy.oscillator` | freq = 440, amp = 1, wave = 0, pw = 0.5, sync | oscillator met acht golfvormen (de polyblep-vormen zijn bandbegrensd) (DaisySP Oscillator) |
+| `dsy.fm2` |  | freq = 440, ratio = 2, index = 1 | FM met twee operators (een sinus moduleert een sinus) (DaisySP Fm2) |
+| `dsy.formantosc` |  | freq = 220, formant = 880, phase = 0 | formant-oscillator (plaits) (DaisySP FormantOscillator) |
+| `dsy.harmosc` |  | freq = 220, first = 1, a1, a2, a3, a4, a5, a6, a7, a8 | additieve oscillator: acht sinussen op veelvouden van freq (DaisySP HarmonicOscillator<8>) |
+| `dsy.oscbank` |  | freq = 110, gain = 1, a0, a1, a2, a3, a4, a5, a6 | string-machine-achtige bank van zeven zaag- en blokgolven in octaven (DaisySP OscillatorBank) |
+| `dsy.varsaw` |  | freq = 220, pw = 0, shape = 0 | zaagtand met variabele vorm (plaits) (DaisySP VariableSawOscillator) |
+| `dsy.varshape` |  | freq = 220, pw = 0.5, shape = 0, syncfreq = 440, sync = 0 | oscillator die continu van zaag via driehoek naar blok gaat, met hard sync (plaits) (DaisySP VariableShapeOscillator) |
+| `dsy.vosim` |  | freq = 110, form1 = 1000, form2 = 2000, shape = 0 | VOSIM-formantoscillator (plaits) (DaisySP VosimOscillator) |
+| `dsy.zosc` |  | freq = 110, formant = 440, shape = 0.5, mode = 0 | Z-oscillator: formant met een sync-achtige klank (plaits) (DaisySP ZOscillator) |
+| `dsy.grainlet` |  | freq = 220, formant = 1000, shape = 0.5, bleed = 0.5 | grainlet-oscillator (plaits) (DaisySP GrainletOscillator) |
 
 ### Envelopes en besturing
 
 | naam | ook | ingangen (argument = standaard) | beschrijving |
 |---|---|---|---|
-| `adsr` |  | gate, attack = 0.1, decay = 0.1, sustain = 0.7, release = 0.3 | ADSR-envelope (DaisySP Adsr) |
-| `adenv` |  | trig, attack = 0.01, decay = 0.5, curve = 0, min = 0, max = 1 | attack/decay-envelope (DaisySP AdEnv) |
-| `metro` |  | freq = 2 | metronoom: geeft regelmatig een tik (DaisySP Metro) |
-| `maytrig` |  | gate, prob = 0.5 | kanstrigger: bij elke stijgende flank wordt (met kans prob) besloten of deze gate/trigger doorkomt (DaisySP Maytrig) |
-| `samplehold` |  | trig, in, mode = 0 | sample and hold / track and hold (DaisySP SampleHold) |
-| `smoothrand` |  | freq = 1 | vloeiend willekeurig signaal (DaisySP SmoothRandomGenerator) |
+| `dsy.adsr` |  | gate, attack = 0.1, decay = 0.1, sustain = 0.7, release = 0.3 | ADSR-envelope (DaisySP Adsr) |
+| `dsy.adenv` |  | trig, attack = 0.01, decay = 0.5, curve = 0, min = 0, max = 1 | attack/decay-envelope (DaisySP AdEnv) |
+| `dsy.metro` |  | freq = 2 | metronoom: geeft regelmatig een tik (DaisySP Metro) |
+| `dsy.maytrig` |  | gate, prob = 0.5 | kanstrigger: bij elke stijgende flank wordt (met kans prob) besloten of deze gate/trigger doorkomt (DaisySP Maytrig) |
+| `dsy.samplehold` |  | trig, in, mode = 0 | sample and hold / track and hold (DaisySP SampleHold) |
+| `dsy.smoothrand` |  | freq = 1 | vloeiend willekeurig signaal (DaisySP SmoothRandomGenerator) |
 
 ### Drums
 
 | naam | ook | ingangen (argument = standaard) | beschrijving |
 |---|---|---|---|
-| `bassdrum` |  | trig, freq = 60, tone = 0.5, decay = 0.5, accent = 0.8, attackfm = 0.5, selffm = 0.5, sustain | analoge (808-achtige) basdrum (DaisySP AnalogBassDrum) |
-| `snare` |  | trig, freq = 200, tone = 0.5, decay = 0.5, accent = 0.8, snappy = 0.5, sustain | analoge (808-achtige) snaredrum (DaisySP AnalogSnareDrum) |
-| `synthbd` |  | trig, freq = 60, tone = 0.5, decay = 0.5, accent = 0.8, dirt = 0, fmamount = 0.5, fmdecay = 0.5, sustain | synthetische basdrum (DaisySP SyntheticBassDrum) |
-| `synthsd` |  | trig, freq = 200, fmamount = 0.5, decay = 0.5, accent = 0.8, snappy = 0.5, sustain | synthetische snaredrum (DaisySP SyntheticSnareDrum) |
-| `hihat` |  | trig, freq = 3000, tone = 0.5, decay = 0.2, accent = 0.8, noise = 0.8, sustain | hihat (blokgolf-ruis, 808-achtig) (DaisySP HiHat<SquareNoise, LinearVCA>) |
-| `hihat.ring` |  | trig, freq = 3000, tone = 0.5, decay = 0.2, accent = 0.8, noise = 0.8, sustain | hihat met ringmodulatie-ruis (metaliger) (DaisySP HiHat<RingModNoise, SwingVCA>) |
+| `dsy.bassdrum` |  | trig, freq = 60, tone = 0.5, decay = 0.5, accent = 0.8, attackfm = 0.5, selffm = 0.5, sustain | analoge (808-achtige) basdrum (DaisySP AnalogBassDrum) |
+| `dsy.snare` |  | trig, freq = 200, tone = 0.5, decay = 0.5, accent = 0.8, snappy = 0.5, sustain | analoge (808-achtige) snaredrum (DaisySP AnalogSnareDrum) |
+| `dsy.synthbd` |  | trig, freq = 60, tone = 0.5, decay = 0.5, accent = 0.8, dirt = 0, fmamount = 0.5, fmdecay = 0.5, sustain | synthetische basdrum (DaisySP SyntheticBassDrum) |
+| `dsy.synthsd` |  | trig, freq = 200, fmamount = 0.5, decay = 0.5, accent = 0.8, snappy = 0.5, sustain | synthetische snaredrum (DaisySP SyntheticSnareDrum) |
+| `dsy.hihat` |  | trig, freq = 3000, tone = 0.5, decay = 0.2, accent = 0.8, noise = 0.8, sustain | hihat (blokgolf-ruis, 808-achtig) (DaisySP HiHat<SquareNoise, LinearVCA>) |
+| `dsy.hihat.ring` |  | trig, freq = 3000, tone = 0.5, decay = 0.2, accent = 0.8, noise = 0.8, sustain | hihat met ringmodulatie-ruis (metaliger) (DaisySP HiHat<RingModNoise, SwingVCA>) |
 
 ### Effecten
 
 | naam | ook | ingangen (argument = standaard) | beschrijving |
 |---|---|---|---|
-| `autowah` |  | in, wah = 0.5, level = 0.5, drywet = 100 | auto-wah (envelope-gestuurd filter) (DaisySP Autowah) |
-| `chorus` |  | in, rate = 0.3, depth = 0.9, delay = 0.75, feedback = 0.2, spread = 0.5 | stereo-chorus (DaisySP Chorus). Uitgangen: 1 `l`: linkerkanaal; 2 `r`: rechterkanaal |
-| `decimator` |  | in, down = 0.5, crush = 0.5, smooth = 0 | lo-fi: lagere samplerate en minder bits (DaisySP Decimator) |
-| `flanger` |  | in, rate = 0.3, depth = 0.5, delay = 0.75, feedback = 0.2 | flanger (DaisySP Flanger) |
-| `overdrive` |  | in, drive = 0.5 | overdrive / zachte vervorming (DaisySP Overdrive) |
-| `phaser` |  | in, rate = 0.3, depth = 0.9, freq = 300, feedback = 0.2, poles = 4 | phaser (DaisySP Phaser) |
-| `pitchshift` |  | in, semitones = 7, size = 16384, fun = 0 | toonhoogte verschuiven (delay-based) (DaisySP PitchShifter) |
-| `srr` | `sampleratereducer` | in, freq = 0.5 | samplerate verlagen (zonder interpolatie) (DaisySP SampleRateReducer) |
-| `tremolo` |  | in, freq = 5, depth = 1, wave = 0 | tremolo (DaisySP Tremolo) |
-| `wavefolder` |  | in, gain = 1, offset = 0 | wavefolder (DaisySP Wavefolder) |
-| `xfade` | `crossfade` | a, b, pos = 0.5, curve = 0 | crossfade tussen twee signalen (DaisySP CrossFade) |
-| `limiter` |  | in, pregain = 1 | limiter (piekvolger, houdt het signaal binnen -1..1) (DaisySP Limiter) |
+| `dsy.autowah` |  | in, wah = 0.5, level = 0.5, drywet = 100 | auto-wah (envelope-gestuurd filter) (DaisySP Autowah) |
+| `dsy.chorus` |  | in, rate = 0.3, depth = 0.9, delay = 0.75, feedback = 0.2, spread = 0.5 | stereo-chorus (DaisySP Chorus). Uitgangen: 1 `l`: linkerkanaal; 2 `r`: rechterkanaal |
+| `dsy.decimator` |  | in, down = 0.5, crush = 0.5, smooth = 0 | lo-fi: lagere samplerate en minder bits (DaisySP Decimator) |
+| `dsy.flanger` |  | in, rate = 0.3, depth = 0.5, delay = 0.75, feedback = 0.2 | flanger (DaisySP Flanger) |
+| `dsy.overdrive` |  | in, drive = 0.5 | overdrive / zachte vervorming (DaisySP Overdrive) |
+| `dsy.phaser` |  | in, rate = 0.3, depth = 0.9, freq = 300, feedback = 0.2, poles = 4 | phaser (DaisySP Phaser) |
+| `dsy.pitchshift` |  | in, semitones = 7, size = 16384, fun = 0 | toonhoogte verschuiven (delay-based) (DaisySP PitchShifter) |
+| `dsy.srr` | `dsy.sampleratereducer` | in, freq = 0.5 | samplerate verlagen (zonder interpolatie) (DaisySP SampleRateReducer) |
+| `dsy.tremolo` |  | in, freq = 5, depth = 1, wave = 0 | tremolo (DaisySP Tremolo) |
+| `dsy.wavefolder` |  | in, gain = 1, offset = 0 | wavefolder (DaisySP Wavefolder) |
+| `dsy.xfade` | `dsy.crossfade` | a, b, pos = 0.5, curve = 0 | crossfade tussen twee signalen (DaisySP CrossFade) |
+| `dsy.limiter` |  | in, pregain = 1 | limiter (piekvolger, houdt het signaal binnen -1..1) (DaisySP Limiter) |
 
 ### Filters
 
 | naam | ook | ingangen (argument = standaard) | beschrijving |
 |---|---|---|---|
-| `svf` |  | in, freq = 1000, res = 0.5, drive = 0.5 | state-variable filter met vijf uitgangen (DaisySP Svf). Uitgangen: 1 `low`: laagdoorlaat; 2 `high`: hoogdoorlaat; 3 `band`: banddoorlaat; 4 `notch`: bandstop; 5 `peak`: piek |
-| `ladder` |  | in, freq = 1000, res = 0.4, mode = 0, drive = 0.5, pbg = 0.5 | ladderfilter (moog-achtig, 4 polen) (DaisySP LadderFilter) |
-| `onepole` |  | in, freq = 1000, mode = 0 | eenpolig filter (6 dB/oct) (DaisySP OnePole) |
-| `soap` |  | in, freq = 1000, bw = 100 | tweede-orde allpass-gebaseerd band-/stopfilter (DaisySP Soap). Uitgangen: 1 `bp`: banddoorlaat; 2 `br`: bandstop |
-| `dcblock` |  | in | haalt gelijkspanning (dc) uit een signaal (DaisySP DcBlock) |
+| `dsy.svf` |  | in, freq = 1000, res = 0.5, drive = 0.5 | state-variable filter met vijf uitgangen (DaisySP Svf). Uitgangen: 1 `low`: laagdoorlaat; 2 `high`: hoogdoorlaat; 3 `band`: banddoorlaat; 4 `notch`: bandstop; 5 `peak`: piek |
+| `dsy.ladder` |  | in, freq = 1000, res = 0.4, mode = 0, drive = 0.5, pbg = 0.5 | ladderfilter (moog-achtig, 4 polen) (DaisySP LadderFilter) |
+| `dsy.onepole` |  | in, freq = 1000, mode = 0 | eenpolig filter (6 dB/oct) (DaisySP OnePole) |
+| `dsy.soap` |  | in, freq = 1000, bw = 100 | tweede-orde allpass-gebaseerd band-/stopfilter (DaisySP Soap). Uitgangen: 1 `bp`: banddoorlaat; 2 `br`: bandstop |
+| `dsy.dcblock` |  | in | haalt gelijkspanning (dc) uit een signaal (DaisySP DcBlock) |
 
 ### Ruis
 
 | naam | ook | ingangen (argument = standaard) | beschrijving |
 |---|---|---|---|
-| `clockednoise` |  | freq = 1000, sync | ruis die met een klok van waarde wisselt (sample and hold op ruis) (DaisySP ClockedNoise) |
-| `dust` |  | density = 0.5 | willekeurige impulsen (DaisySP Dust) |
-| `fractal` |  | freq = 10, color = 0.5 | fractale ruis (vijf octaven klokruis) (DaisySP FractalRandomGenerator<ClockedNoise, 5>) |
-| `particle` |  | freq = 440, res = 0.9, randfreq = 1000, density = 0.5, gain = 1, spread = 1, sync | gefilterde stof-deeltjes (plaits) (DaisySP Particle). Uitgangen: 1 `out`: het gefilterde signaal; 2 `noise`: de ruwe ruis |
+| `dsy.clockednoise` |  | freq = 1000, sync | ruis die met een klok van waarde wisselt (sample and hold op ruis) (DaisySP ClockedNoise) |
+| `dsy.dust` |  | density = 0.5 | willekeurige impulsen (DaisySP Dust) |
+| `dsy.fractal` |  | freq = 10, color = 0.5 | fractale ruis (vijf octaven klokruis) (DaisySP FractalRandomGenerator<ClockedNoise, 5>) |
+| `dsy.particle` |  | freq = 440, res = 0.9, randfreq = 1000, density = 0.5, gain = 1, spread = 1, sync | gefilterde stof-deeltjes (plaits) (DaisySP Particle). Uitgangen: 1 `out`: het gefilterde signaal; 2 `noise`: de ruwe ruis |
 
 ### Physical modeling
 
 | naam | ook | ingangen (argument = standaard) | beschrijving |
 |---|---|---|---|
-| `string` |  | in, freq = 110, nonlin = 0, brightness = 0.5, damping = 0.5 | Karplus-Strong-snaar (heeft een excitatie aan de ingang nodig) (DaisySP String) |
-| `drip` |  | trig, dettack = 0.01 | druppelgeluid (DaisySP Drip) |
-| `modal` |  | trig, freq = 220, accent = 0.5, structure = 0.5, brightness = 0.5, damping = 0.5, sustain | modale stem (plaits): metaal, hout, glas (DaisySP ModalVoice). Uitgangen: 1 `out`: het signaal; 2 `aux`: de excitatie |
-| `resonator` |  | in, freq = 220, structure = 0.5, brightness = 0.5, damping = 0.5, position = 0.5 | resonator met 24 modi (rings) (DaisySP Resonator) |
-| `stringvoice` |  | trig, freq = 220, accent = 0.5, structure = 0.5, brightness = 0.5, damping = 0.5, sustain | snaarstem met eigen excitatie (plaits) (DaisySP StringVoice). Uitgangen: 1 `out`: het signaal; 2 `aux`: de excitatie |
+| `dsy.string` |  | in, freq = 110, nonlin = 0, brightness = 0.5, damping = 0.5 | Karplus-Strong-snaar (heeft een excitatie aan de ingang nodig) (DaisySP String) |
+| `dsy.drip` |  | trig, dettack = 0.01 | druppelgeluid (DaisySP Drip) |
+| `dsy.modal` |  | trig, freq = 220, accent = 0.5, structure = 0.5, brightness = 0.5, damping = 0.5, sustain | modale stem (plaits): metaal, hout, glas (DaisySP ModalVoice). Uitgangen: 1 `out`: het signaal; 2 `aux`: de excitatie |
+| `dsy.resonator` |  | in, freq = 220, structure = 0.5, brightness = 0.5, damping = 0.5, position = 0.5 | resonator met 24 modi (rings) (DaisySP Resonator) |
+| `dsy.stringvoice` |  | trig, freq = 220, accent = 0.5, structure = 0.5, brightness = 0.5, damping = 0.5, sustain | snaarstem met eigen excitatie (plaits) (DaisySP StringVoice). Uitgangen: 1 `out`: het signaal; 2 `aux`: de excitatie |
 
 ### Delay, looper en samples
 
 | naam | ook | ingangen (argument = standaard) | beschrijving |
 |---|---|---|---|
-| `delay` | `delayline` | in, time = 4800, feedback = 0 | delay tot 2 s bij 48 kHz (lineaire interpolatie; zelfde rekenregels als DaisySP DelayLine<float, 96000>). In een lus breekt hij die zelf: de echo komt precies time samples later, zonder extra sample, en de lus kan per blok rekenen |
-| `looper` |  | naam (buffer), in, rec, mode = 0, reverse = 0, half = 0, clear | looper op een buffer: looper naam (maak de buffer met buffer naam grootte) (DaisySP Looper) |
-| `granular` |  | naam (buffer), speed = 1, cents = 0, grain = 100 | granulaire speler van een buffer: granular naam (vul de buffer met write of looper) (DaisySP GranularPlayer) |
-| `delay.rd` |  | time | intern (delay in een lus): het leesdeel van delay, zelfde object; delay.wr schrijft later in de sample (of het blok). Zo breekt de delay zelf de lus, zonder extra sample |
+| `dsy.delay` | `dsy.delayline` | in, time = 4800, feedback = 0 | delay tot 2 s bij 48 kHz (lineaire interpolatie; zelfde rekenregels als DaisySP DelayLine<float, 96000>). In een lus breekt hij die zelf: de echo komt precies time samples later, zonder extra sample, en de lus kan per blok rekenen |
+| `dsy.looper` |  | naam (buffer), in, rec, mode = 0, reverse = 0, half = 0, clear | looper op een buffer: dsy.looper naam (maak de buffer met buffer naam grootte) (DaisySP Looper) |
+| `dsy.granular` |  | naam (buffer), speed = 1, cents = 0, grain = 100 | granulaire speler van een buffer: dsy.granular naam (vul de buffer met write of dsy.looper) (DaisySP GranularPlayer) |
+| `dsy.delay.rd` |  | time | intern (delay in een lus): het leesdeel van delay, zelfde object; delay.wr schrijft later in de sample (of het blok). Zo breekt de delay zelf de lus, zonder extra sample |
 
