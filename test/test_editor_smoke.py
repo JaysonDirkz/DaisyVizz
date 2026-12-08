@@ -778,6 +778,27 @@ check("laden uit de Daisy: subpatch met naam komt terug", "patcher" in names7 an
 check("... met wat erin zat (adc in het subpatch)", any(editor.TYPES[n["type"]]["name"] == "adc" for n in names7["patcher"]["sub"].nodes.values()))
 check("... en de MIDI-learn-markering", any(n.get("learn") for n in edd.cv.root.nodes.values()))
 check("... zonder iets opnieuw te sturen", not edd.dirty and edd.compiled.program == prog7)
+# mc-boxen naast een subpatch: de mc-tabel volgt de platte graph, anders verwerpt recall de patch (gaf "plat: ...")
+for txt_, pos_ in (("mc.== 0 1 2 3", (300, 300)), ("mc.split", (300, 400))):
+    edd.cv.new_box(*pos_); edd.cv.commit_edit(txt_)
+mcs = {editor.TYPES[n["type"]]["name"]: u for u, n in edd.cv.root.nodes.items()}
+edd.cv.graph.connect(mcs["mc.=="], mcs["mc.split"], 0)
+edd.push_program()
+meta8 = edd.meta_bytes()
+prog8, cells8 = edd.compiled.program, [0.0] * _D["cells"]
+for a_, r_ in edd.compiled.writes:
+    cells7[a_] = r_
+edd.cv.set_graph(editor.Graph()); edd.device.reset(); edd.request_dump()
+q8 = edd.link.events
+q8.put(("dump", proto.DUMP_HEAD, (len(prog8), edd.compiled.watch_n)))
+q8.put(("dump", proto.DUMP_PROG, (0, prog8)))
+q8.put(("dump", proto.DUMP_CELLS, (0, cells7)))
+for o_ in range(0, len(meta8.rstrip(b"\x00")), 64):
+    q8.put(("dump", proto.DUMP_META, (o_, meta8[o_:o_ + 64])))
+q8.put(("dump", proto.DUMP_END, None)); edd.poll_events()
+names8 = sorted(editor.TYPES[n["type"]]["name"] for n in edd.cv.root.nodes.values())
+check("laden uit de Daisy: subpatch en mc-boxen samen komen compleet terug", "complete patch" in edd.note and "plat" not in edd.note
+      and "patcher" in names8 and "mc.==" in names8 and "mc.split" in names8, (edd.note, names8))
 edd.disconnect("test")
 check("na verbreken: niet meer verbonden", edd.pong is None and edd.link is None)
 

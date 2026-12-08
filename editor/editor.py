@@ -1250,9 +1250,9 @@ class Editor:
                 if uid in root.nodes and 2 * cell + 1 < 2 * o:
                     x, y = root.nodes[uid]["pos"]
                     meta[2 * cell], meta[2 * cell + 1] = max(1, min(255, round(x / 16))), max(1, min(255, round(y / 16)))   # nooit 0: (0, 0) betekent 'geen box'
-            flat_root = flatten(root)[0] is root                # met subpatches klopt de mc-tabel niet met de platte graph
-            if flat_root and all(u in self.compiled.chan or TYPES[n["type"]]["kind"] == "virtual" for u, n in root.nodes.items()):
-                table = build_mc_table(root, self.compiled, (poff or len(meta)) - 2 * o)
+            flat = flatten(root)[0]                             # de mc-tabel volgt de platte graph (die bouwt adopt() terug), ook met subpatches
+            if all(u in self.compiled.chan or TYPES[n["type"]]["kind"] == "virtual" for u, n in flat.nodes.items()):
+                table = build_mc_table(flat, self.compiled, (poff or len(meta)) - 2 * o)
                 if table is None:
                     if not self._mc_warned:
                         self._mc_warned = True
