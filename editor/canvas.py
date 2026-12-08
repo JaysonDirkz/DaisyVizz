@@ -1,7 +1,7 @@
 """Pure Data-achtige canvas-logica, zonder GUI-afhankelijkheden (dus testbaar).
 
 Een "box" is een node met alleen zijn tekst, bijvoorbeeld "const 0.5". Ingangen zitten bovenaan,
-de uitgang onderaan, draden zijn rechte lijnen. Alle coordinaten zijn canvas-pixels (y omlaag).
+de uitgang onderaan; draden lopen met rechte hoeken om de boxes heen (router.py) en boxes overlappen nooit. Alle coordinaten zijn canvas-pixels (y omlaag).
 De GUI roept mouse_down/move/up en de bewerk-functies aan en tekent de toestand.
 """
 import difflib
@@ -16,6 +16,7 @@ from typing import Optional
 from compiler import LEARN_WIDGETS, midi_bind
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of
 from protocol import SPEC
+import router
 
 MAX_NODES = SPEC["limits"]["out_cells"]
 CHAR_W = 7        # breedte van een teken in het standaardlettertype van Dear PyGui (13 px)
@@ -42,6 +43,8 @@ SLIDER_MIN_W, SLIDER_MIN_H = 24, 50
 SNAP_D = 6        # bij het slepen van een box: uitlijnen op andere boxes binnen zoveel pixels
 GRAB = 9          # een geselecteerde draad bij zijn uiteinde pakken: raakzone in pixels
 SNAP = 18         # bij loslaten van een draad: dichtstbijzijnde ingang binnen zoveel pixels wordt gekozen
+GAP = 8           # ruimte tussen twee boxes die je neerzet (ze overlappen nooit); minstens 2 * router.MARGIN
+FREE_RADII = (200, 800, 3200, 12800)   # zoeken naar de dichtstbijzijnde vrije plek: steeds grotere straal (pixels)
 
 # klikteller van de triggers: elke klik een nieuwe stand (de MCU geeft een puls als de stand verandert). Een willekeurig
 # begin, zodat een klik na het herstarten van de editor niet toevallig dezelfde stand geeft als wat de MCU nog kent.
@@ -168,6 +171,80 @@ def _seg_dist(px, py, x1, y1, x2, y2):
     return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
 
 
+def _seg_in_rect(p, q, rect):
+    """Raakt het lijnstuk p-q de rechthoek (x, y, w, h)? (Liang-Barsky)"""
+    x, y, w, h = rect
+    (x1, y1), (x2, y2) = p, q
+    t0, t1 = 0.0, 1.0
+    dx, dy = x2 - x1, y2 - y1
+    for pp, qq in ((-dx, x1 - x), (dx, x + w - x1), (-dy, y1 - y), (dy, y + h - y1)):
+        if pp == 0:
+            if qq < 0:
+                return False
+            continue
+        t = qq / pp
+        if pp < 0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+        if t0 > t1:
+            return False
+    return True
+
+
+def _overlap(a, b, gap=GAP):
+    """Liggen de rechthoeken (x, y, w, h) dichter dan `gap` bij elkaar (of over elkaar)?"""
+    return a[0] < b[0] + b[2] + gap and b[0] < a[0] + a[2] + gap and a[1] < b[1] + b[3] + gap and b[1] < a[1] + a[3] + gap
+
+
+def free_offset(rects, others):
+    """Kleinste verschuiving (dx, dy) waarmee de groep `rects` geen van `others` raakt (minstens GAP ertussen) en niet
+    links of boven 0 komt; (0, 0) als hij al vrij ligt. De dichtstbijzijnde vrije plek ligt altijd tegen randen van andere
+    boxes aan, dus alleen die plekken worden geprobeerd: eerst in de buurt, dan steeds verder weg."""
+    if not rects:
+        return (0, 0)
+    gx, gy = min(r[0] for r in rects), min(r[1] for r in rects)
+    gr, gb = max(r[0] + r[2] for r in rects), max(r[1] + r[3] for r in rects)
+    gw, gh = gr - gx, gb - gy
+
+    C = 64                                              # vakjes van C pixels: per plek alleen de boxes in die vakjes
+
+    def cells(x0, y0, x1, y1):
+        return ((i, j) for i in range(int(x0 // C), int(x1 // C) + 1) for j in range(int(y0 // C), int(y1 // C) + 1))
+
+    def free(dx, dy, grid):
+        bx, by, br, bb = gx + dx - GAP, gy + dy - GAP, gr + dx + GAP, gb + dy + GAP
+        cand = {o for c in cells(bx, by, br, bb) for o in grid.get(c, ())}
+        return not cand or not any(_overlap((r[0] + dx, r[1] + dy, r[2], r[3]), o) for r in rects for o in cand)
+
+    for R in FREE_RADII:
+        near = [o for o in others if o[0] < gr + R + GAP and o[0] + o[2] > gx - R - GAP
+                and o[1] < gb + R + GAP and o[1] + o[3] > gy - R - GAP]
+        grid = {}
+        for o in near:
+            for c in cells(o[0], o[1], o[0] + o[2], o[1] + o[3]):
+                grid.setdefault(c, []).append(o)
+        xs = {0.0, -gx} | {v for o in near for v in (o[0] + o[2] + GAP - gx, o[0] - GAP - gw - gx)}
+        ys = {0.0, -gy} | {v for o in near for v in (o[1] + o[3] + GAP - gy, o[1] - GAP - gh - gy)}
+        xs = sorted(v for v in xs if -R <= v <= R and gx + v >= 0)
+        ys = sorted(v for v in ys if -R <= v <= R and gy + v >= 0)
+        for dx, dy in sorted(((dx, dy) for dx in xs for dy in ys), key=lambda o: (o[0] * o[0] + o[1] * o[1], o[1], o[0])):
+            if free(dx, dy, grid):
+                return (dx, dy)
+    return None
+
+
+def _midpoint(pts):
+    """Het punt halverwege de lengte van een draad."""
+    segs = [(p, q, math.hypot(q[0] - p[0], q[1] - p[1])) for p, q in zip(pts, pts[1:])]
+    rest = sum(s[2] for s in segs) / 2
+    for p, q, n in segs:
+        if rest <= n and n:
+            return (p[0] + (q[0] - p[0]) * rest / n, p[1] + (q[1] - p[1]) * rest / n)
+        rest -= n
+    return pts[0]
+
+
 def _action(fn):
     """Een bewerking die als een geheel ongedaan gemaakt kan worden (Ctrl+Z)."""
     def wrapper(self, *a, **kw):
@@ -277,6 +354,9 @@ class Canvas:
         self.clipboard_json = ""
         self.clipboard = None     # blijft bewaard bij laden van een andere patch
         self._paste_n = 0
+        self._routes = (None, {})  # (sleutel van de indeling, {draad: punten}): alle routes van de zichtbare graph
+        self._route_cache = {}    # (graph, draad) -> (p, q, boxes in het zoekgebied, gebied, punten)
+        self._rect_memo = {}      # (graph, uid) -> (sleutel, rechthoek)
 
     @property
     def sel_link(self):
@@ -522,6 +602,23 @@ class Canvas:
         return (max(NUM_W, w) if self.kind_of(uid).get("viewer") else w, BOX_H)
 
     def rect(self, uid):
+        """(x, y, breedte, hoogte) van een box. Onthouden zolang type, argumenten, plek en maat gelijk blijven."""
+        n = self.graph.nodes[uid]
+        if n.get("sub") is not None:                       # een patcher: zijn in- en uitgangen hangen van het subpatch af
+            return self._rect(uid)
+        try:
+            key = (n["type"], tuple(n["args"]), n["pos"], n.get("w"), n.get("h"))
+            hash(key)
+        except TypeError:
+            return self._rect(uid)
+        hit = self._rect_memo.get((id(self.graph), uid))
+        if hit and hit[0] == key:
+            return hit[1]
+        r = self._rect(uid)
+        self._rect_memo[(id(self.graph), uid)] = (key, r)
+        return r
+
+    def _rect(self, uid):
         n = self.graph.nodes[uid]
         x, y = n["pos"]
         mw, mh = self.min_size(uid)
@@ -622,13 +719,46 @@ class Canvas:
         return (self.outlet_x(uid, j) + IO_W / 2, y + h)
 
     def link_points(self, link):
-        """Hoekpunten van een draad. Een draad van een box naar zichzelf loopt als een lus langs de rechterkant."""
-        s, d, slot = link
-        a, b = self.outlet_anchor(s, self.graph.outlet_of(link)), self.inlet_anchor(d, slot)
-        if s != d:
-            return [a, b]
-        x, y, w, h = self.rect(s)
-        return [a, (a[0], a[1] + 12), (x + w + 14, a[1] + 12), (x + w + 14, y - 12), (b[0], y - 12), b]
+        """Hoekpunten van een draad: met rechte hoeken om de boxes heen (zie routes())."""
+        pts = self.routes().get(link)
+        if pts is None:
+            s, d, slot = link
+            pts = [self.outlet_anchor(s, self.graph.outlet_of(link)), self.inlet_anchor(d, slot)]
+        return pts
+
+    def routes(self, moving=None):
+        """{draad: punten} voor alle draden van de zichtbare graph. Boxes die je nu versleept (of `moving`) tellen niet als
+        obstakel: zo kun je een box met Shift in een draad zetten. Een draad wordt alleen opnieuw berekend als zijn
+        uiteinden of de boxes in zijn zoekgebied veranderen; daarna worden draden die over hetzelfde stuk lopen naast
+        elkaar gelegd (router.nudge)."""
+        g = self.graph
+        rects = {u: self.rect(u) for u in g.nodes}
+        d = self.drag
+        if moving is None:
+            moving = frozenset(d["orig"]) if d and d.get("kind") == "move" else frozenset()
+        moving = frozenset(moving)
+        links = tuple((l, g.outlet_of(l)) for l in g.links)
+        key = (id(g), tuple(sorted(rects.items())), moving, links)
+        if self._routes[0] == key:
+            return self._routes[1]
+        obs = [r for u, r in sorted(rects.items()) if u not in moving]
+        out, cache = {}, {}
+        for link, outlet in links:
+            s_, d_, slot = link
+            p, q = self.outlet_anchor(s_, outlet), self.inlet_anchor(d_, slot)
+            ck = (id(g), link)
+            hit = self._route_cache.get(ck)
+            if hit and hit[0] == p and hit[1] == q and hit[2] == router.in_region(hit[3], obs):
+                pts = hit[4]
+                cache[ck] = hit
+            else:
+                pts, box = router.route_region(p, q, obs)
+                cache[ck] = (p, q, router.in_region(box, obs), box, pts)
+            out[link] = pts
+        out = router.nudge(out, {l: (l[0], o) for l, o in links}, list(rects.values()))   # draden niet over elkaar
+        self._route_cache = {**{k: v for k, v in self._route_cache.items() if k[0] != id(g)}, **cache}
+        self._routes = (key, out)
+        return out
 
     # ---- hit-testing ----------------------------------------------------------
     def hit(self, px, py):
@@ -657,8 +787,7 @@ class Canvas:
                 if self.widget(uid) == "numbox" and px > x + NUMBOX_TRI:
                     return ("value", uid, 0)
                 return ("box", uid, 0)
-        for link in self.graph.links:
-            pts = self.link_points(link)
+        for link, pts in self.routes().items():
             if any(_seg_dist(px, py, *p, *q) <= HIT for p, q in zip(pts, pts[1:])):
                 return ("link", link, 0)
         return None
@@ -776,10 +905,19 @@ class Canvas:
             return
         if d["kind"] == "resize":
             n, (mw, mh) = self.graph.nodes[d["uid"]], self.min_size(d["uid"])
+            if "touching" not in d:
+                d["touching"] = self.overlapping({d["uid"]})        # raakte hij al iets (oude patch)? dan niet tegenhouden
+            prev = (n.get("w"), n.get("h"))
             if "w" in d["mode"]:
                 n["w"] = max(mw, d["w0"] + px - d["start"][0])
             if "h" in d["mode"]:
                 n["h"] = max(mh, d["h0"] + py - d["start"][1])
+            if not d["touching"] and self.overlapping({d["uid"]}):
+                n["w"], n["h"] = prev                               # schalen stopt tegen een andere box
+                if n["w"] is None:
+                    n.pop("w")
+                if n["h"] is None:
+                    n.pop("h")
             return
         if shift:
             d["shift_seen"] = True      # Shift tijdens het slepen telt ook als je hem bij het loslaten net niet meer vasthoudt
@@ -816,7 +954,7 @@ class Canvas:
                     hit.add(uid)
             self.sel = d["base"] | hit
             box = (lx, ly, hx - lx, hy - ly)           # ook draden die door de rechthoek lopen worden geselecteerd
-            self.sel_links = d["base_links"] | {l for l in self.graph.links if self._crosses(l, box)}
+            self.sel_links = d["base_links"] | {l for l, pts in self.routes().items() if self._crosses(l, box, pts)}
 
     def _snap_move(self, orig, dx, dy):
         """Slepen van een groep: schuift (dx, dy) zo dat randen en middens uitlijnen met omringende boxes (binnen SNAP_D).
@@ -941,6 +1079,8 @@ class Canvas:
             placed = self.insert_into_links(uids)           # en zo nodig in een andere draad plaatsen
             if n and not placed:
                 self.msg = f"{n} draad/draden doorverbonden"
+        if d and d["kind"] == "move" and d.get("moved"):
+            self.settle(set(d["orig"]))                     # niet op een andere box: naar de dichtstbijzijnde vrije plek
 
     def _connect(self, src, dst, hit, px, outlet=0):
         n_in = self.n_inputs(dst)
@@ -954,16 +1094,10 @@ class Canvas:
             self.events.append(("structure",))
 
     # ---- een box in een bestaande draad plaatsen ------------------------------------------
-    def _crosses(self, link, rect):
-        x, y, w, h = rect
-        pts = self.link_points(link)
-        for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
-            n = max(1, int(math.hypot(x2 - x1, y2 - y1) / 3))
-            for i in range(n + 1):
-                px, py = x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n
-                if x <= px <= x + w and y <= py <= y + h:
-                    return True
-        return False
+    def _crosses(self, link, rect, pts=None):
+        """Loopt de draad door de rechthoek (x, y, w, h)?"""
+        pts = self.link_points(link) if pts is None else pts
+        return any(_seg_in_rect(p, q, rect) for p, q in zip(pts, pts[1:]))
 
     def insert_preview(self, uids):
         """{uid: draad} voor boxes die nu over een draad liggen en erin geplaatst zouden worden (draden van of naar de
@@ -973,11 +1107,10 @@ class Canvas:
             if self.n_inputs(u) == 0:
                 continue
             x, y, w, h = self.rect(u)
-            for l in self.graph.links:
-                if l[0] in uids or l[1] in uids or not self._crosses(l, (x, y, w, h)):
+            for l, pts in self.routes(moving=uids).items():          # de route zoals tijdens het slepen (zonder de groep)
+                if l[0] in uids or l[1] in uids or not self._crosses(l, (x, y, w, h), pts):
                     continue
-                pts = self.link_points(l)
-                mx, my = (pts[0][0] + pts[-1][0]) / 2, (pts[0][1] + pts[-1][1]) / 2
+                mx, my = _midpoint(pts)
                 pairs.append((math.hypot(mx - (x + w / 2), my - (y + h / 2)), u, l))
         out, used = {}, set()
         for _, u, l in sorted(pairs, key=lambda t: (t[0], t[1])):   # de box die het dichtst bij het midden van de draad ligt wint
@@ -1147,6 +1280,7 @@ class Canvas:
             dx = pos[0] - min(p[0] for _, _, p in cb["nodes"])
             dy = pos[1] - min(p[1] for _, _, p in cb["nodes"])
         self.sel, self.sel_links, self.msg = set(self._instantiate(cb, dx, dy)), set(), ""
+        self.settle(self.sel)
         self.events.append(("structure",))
         return True
 
@@ -1214,6 +1348,12 @@ class Canvas:
             for d_, slot in outs[key]:
                 g.connect(P, d_, slot, rank)
         self.sel, self.sel_links = {P}, set()
+        self.settle({P})
+        self.path.append(P)                                 # in- en uitgangen in het subpatch niet over elkaar
+        try:
+            self._untangle(set(sub.nodes), set())
+        finally:
+            self.path.pop()
         self.events.append(("structure",))
         self.msg = (f"{len(S)} box(en) samengenomen in '{g.nodes[P]['args'][0]}' (Ctrl+klik opent het subpatch, "
                     f"dubbelklik geeft het een andere naam)")
@@ -1249,12 +1389,94 @@ class Canvas:
             return None
         return (min(r[0] for r in rs), min(r[1] for r in rs), max(r[0] + r[2] for r in rs), max(r[1] + r[3] for r in rs))
 
+    # ---- boxes overlappen nooit -------------------------------------------------------------
+    def _move_by(self, uids, dx, dy):
+        for u in uids:
+            x, y = self.graph.nodes[u]["pos"]
+            self.graph.nodes[u]["pos"] = (x + dx, y + dy)
+
+    def overlapping(self, uids):
+        """Raakt een van de boxes `uids` een box buiten de groep (binnen GAP)?"""
+        mine = [self.rect(u) for u in uids if u in self.graph.nodes]
+        others = [self.rect(u) for u in self.graph.nodes if u not in uids]
+        return any(_overlap(a, b) for a in mine for b in others)
+
+    def settle(self, uids):
+        """Zet de groep `uids` (als geheel) op de dichtstbijzijnde plek waar hij geen andere box raakt, en haalt daarna
+        boxes binnen de groep die elkaar raken uit elkaar. True als er iets verschoven is."""
+        uids = {u for u in uids if u in self.graph.nodes}
+        if not uids:
+            return False
+        off = free_offset([self.rect(u) for u in uids], [self.rect(u) for u in self.graph.nodes if u not in uids])
+        moved = bool(off and off != (0, 0))
+        if moved:
+            self._move_by(uids, *off)
+        if len(uids) == 1:
+            return moved
+        return self._untangle(uids, set(self.graph.nodes) - uids) or moved
+
+    def _untangle(self, uids, fixed, gap=GAP):
+        """Plaatst de boxes `uids` een voor een (van boven naar onder, links naar rechts) op de dichtstbijzijnde vrije
+        plek naast `fixed` en de al geplaatste boxes; alleen boxes die dichter dan `gap` bij een andere liggen gaan
+        (GAP ver) weg. True als er iets verschoven is."""
+        placed = [self.rect(u) for u in fixed if u in self.graph.nodes]
+        moved = False
+        for u in sorted(uids, key=lambda u: (self.graph.nodes[u]["pos"][1], self.graph.nodes[u]["pos"][0], u)):
+            r = self.rect(u)
+            if any(_overlap(r, o, gap) for o in placed):
+                off = free_offset([r], placed)
+                if off:
+                    self._move_by([u], *off)
+                    r, moved = self.rect(u), True
+            placed.append(r)
+        return moved
+
+    def _graph_paths(self):
+        """Paden (lijst van patcher-uids) naar het hoofdpatch en alle subpatches."""
+        out, todo = [], [[]]
+        while todo:
+            path = todo.pop()
+            out.append(path)
+            g = self.root
+            for u in path:
+                g = g.nodes[u]["sub"]
+            todo.extend(path + [u] for u, n in sorted(g.nodes.items()) if n.get("sub") is not None)
+        return out
+
+    @_action
+    def fix_overlaps(self):
+        """Haalt overlappende boxes uit elkaar, in het hoofdpatch en alle subpatches (bij het laden; Ctrl+Z draait het
+        terug). Het aantal verschoven boxes, of 0."""
+        keep, n = self.path, 0
+        try:
+            for path in self._graph_paths():
+                self.path = path
+                before = {u: nd["pos"] for u, nd in self.graph.nodes.items()}
+                self._untangle(set(self.graph.nodes), set(), gap=0)   # alleen boxes die echt overlappen
+                n += sum(1 for u, nd in self.graph.nodes.items() if nd["pos"] != before[u])
+        finally:
+            self.path = keep
+        if n:
+            self.msg = f"{n} overlappende box(en) uit elkaar gezet (Ctrl+Z zet ze terug)"
+        return n
+
     @_action
     def nudge(self, dx, dy):
-        """De selectie een stukje verschuiven (pijltjestoetsen)."""
+        """De selectie een stukje verschuiven (pijltjestoetsen); niet als hij dan een andere box zou raken."""
+        old = {u: self.graph.nodes[u]["pos"] for u in self.sel}
         for u in self.sel:
             x, y = self.graph.nodes[u]["pos"]
             self.graph.nodes[u]["pos"] = (max(0.0, x + dx), max(0.0, y + dy))
+        if any(_overlap(self.rect(u), self.rect(v)) and not self._was_overlap(old, u, v)
+               for u in self.sel for v in self.graph.nodes if v not in self.sel):
+            for u, p in old.items():                                # zou een box gaan raken: niet verschuiven
+                self.graph.nodes[u]["pos"] = p
+
+    def _was_overlap(self, old, u, v):
+        """Raakte box u (op zijn oude plek `old`) box v al voor het verschuiven? (dan mag hij weg schuiven)"""
+        x, y, w, h = self.rect(u)
+        ox, oy = old[u]
+        return _overlap((ox, oy, w, h), self.rect(v))
 
     ALIGN_MODES = ("links", "rechts", "boven", "onder", "midden horizontaal", "midden verticaal",
                    "verdeel horizontaal", "verdeel verticaal")
@@ -1297,6 +1519,7 @@ class Canvas:
                 pos += size(u) + gap
         else:
             return False
+        self._untangle(set(us), set(self.graph.nodes) - set(us))   # uitgelijnde boxes die elkaar raken uit elkaar
         return True
 
     # ---- tekst bewerken -----------------------------------------------------------
@@ -1306,9 +1529,9 @@ class Canvas:
             return False
         link = self.sel_link if self.sel_link in self.graph.links else None
         if link:                                    # draad geselecteerd: de nieuwe box komt midden op die draad
-            pts = self.link_points(link)
-            x = (pts[0][0] + pts[-1][0]) / 2 - 10
-            y = (pts[0][1] + pts[-1][1]) / 2 - BOX_H / 2
+            mx, my = _midpoint(self.link_points(link))
+            x = mx - 10
+            y = my - BOX_H / 2
         self.sel, self.sel_links, self.msg = set(), set(), ""
         self.edit = Edit(None, max(0.0, x), max(0.0, y), "", link)
         return True
@@ -1370,6 +1593,7 @@ class Canvas:
                 else:
                     self.events.append(("param", ed.uid))
         self.edit = None
+        self.settle({uid} if ed.uid is None else {ed.uid})   # een nieuwe of bredere box raakt geen andere box
         return True
 
     @_action

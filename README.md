@@ -13,7 +13,8 @@ delay/looper/granular) zijn ook nodes als je firmware met `-DNG_DAISYSP` gebouwd
 - `shared/nodes.json`: de enige definitie van nodetypes, protocol-ID's, limieten, aantal I/O en foutcodes
 - `tools/gen_header.py`: maakt `core/ng_types.h` uit nodes.json (opnieuw draaien na elke wijziging); `tools/gen_docs.py`: maakt `NODES.md`
 - `editor/editor.py`: de GUI (Pure Data-stijl, eigen canvas op een Dear PyGui-drawlist)
-- `editor/canvas.py`: alle canvas-logica zonder GUI (boxes, hit-testing, slepen, verbinden, tekst parsen)
+- `editor/canvas.py`: alle canvas-logica zonder GUI (boxes, hit-testing, slepen, verbinden, tekst parsen, geen overlap)
+- `editor/router.py`: draden met rechte hoeken om de boxes heen en naast elkaar (zonder GUI)
 - `editor/compiler.py`: graph, volgorde en feedback-analyse, celindeling (`Device`) en de berichten naar de MCU
 - `editor/protocol.py` (framing en berichten), `editor/link.py` (serieel)
 - `core/NodeGraphDaisySP.cpp/.h`: de DaisySP-objecten als nodes (alleen met `-DNG_DAISYSP`)
@@ -40,7 +41,17 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Dubbelklik** op een box bewerkt de tekst; **Enter** of **F2** doet hetzelfde met de geselecteerde box (precies een). Verandert alleen een argument, dan gaat alleen die waarde naar de MCU en
   blijft de toestand van alle nodes behouden.
 - **Draad**: sleep vanaf de uitgang (onderrand) naar een ingang (bovenrand) of op de box zelf (dichtstbijzijnde ingang).
-  Klik op een draad om hem te selecteren.
+  Klik op een draad om hem te selecteren. Draden lopen met rechte hoeken om de boxes heen: omlaag uit de uitgang, van boven
+  in de ingang, met minstens 4 px ruimte langs een box (en zo min mogelijk bochten). Tijdens het slepen van een box lopen
+  draden gewoon door die box heen (zo kun je hem met Shift in een draad zetten); bij het loslaten lopen ze er weer omheen.
+  Een draad die nergens langs kan wordt een rechte lijn. Draden die over hetzelfde stuk zouden lopen worden naast elkaar
+  gelegd (5 px uit elkaar, of minder in een smalle doorgang), in de volgorde die zo min mogelijk kruisingen geeft;
+  draden uit dezelfde uitgang lopen wel samen.
+- **Geen overlap:** boxes liggen nooit over elkaar. Laat je een box (of groep, of Alt-kopie) los op een bezette plek, dan
+  schuift hij naar de dichtstbijzijnde vrije plek (minstens 8 px van andere boxes); net zo bij een nieuwe box, plakken,
+  samennemen, uitlijnen en een box die door nieuwe tekst breder wordt. Schalen stopt tegen een andere box en een pijltje
+  schuift niet tegen een box aan. Bij het laden (bestand of Daisy) worden boxes die over elkaar liggen uit elkaar gezet,
+  ook in subpatches; de melding zegt hoeveel, en Ctrl+Z zet ze terug.
 - **Shift ingedrukt loslaten** na het slepen van een box (of groep) over een bestaande draad plaatst die box in de draad: bron -> box -> bestemming,
   met behoud van het ingangsnummer. Bij een groep krijgt de box die het dichtst bij het midden van de draad ligt de verbinding, de rest
   beweegt mee (maximaal een box per draad). Tijdens het slepen met Shift kleurt de draad groen. Werkt ook met Alt (een kopie in de draad).
@@ -227,7 +238,7 @@ Zie ook [SPEC.md](SPEC.md) (wat DaisyVizz moet kunnen) en [DESIGN.md](DESIGN.md)
 - `python3 test/test_daisy.py`: de bibliotheek (`test/harness7.cpp`, per sample, `test/sim7.py` met float-referenties): elke node tegen de referentie, audio in/uit, mc.adc/mc.dac, MIDI in/uit, learn,
   hot-patch, ongeldige programma's, programma > 255 bytes, u16-celadressen, opslaan/herstarten, dump -> adopt, CELLS bij een volle buffer. Vereist een `g++` voor de PC (niet de ARM-g++).
 - `python3 test/test_patchstore.py` (zonder C++): `midi.in` met vier uitgangen (cellen, draden, adopt) en de complete patch in de meta: inpakken, terughalen met subpatches/namen/formaten/learn/buffernamen, zelfde programma en toestandscellen, weigeren bij een oudere patch.
-- `python3 test/test_canvas.py`: canvas-logica, inclusief insert in draden, raakzones en de keuzelijst
+- `python3 test/test_canvas.py`: canvas-logica, inclusief insert in draden, raakzones, de keuzelijst, de router en overlap
 - `python3 test/test_editor_smoke.py`: editor-glue met een nep-dearpygui. Dit controleert niet of de echte Dear
   PyGui-aanroepen zich zo gedragen; dat blijft alleen door de editor echt te starten te zien.
 

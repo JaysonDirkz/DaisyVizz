@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "editor"))
 
 from canvas import (BOX_H, IO_W, MAX_NODES, MIN_W, NAMES, Canvas, BoxTextError, box_text, box_width,  # noqa: E402
-                    parse_box_text)
+                    parse_box_text, _midpoint, _seg_in_rect, _overlap, GAP)
 from compiler import Graph, TYPES, arg_slots, max_args  # noqa: E402
 TYPES_BY_NAME = lambda n: TYPES[n["type"]]["name"]  # noqa: E731
 from protocol import SPEC  # noqa: E402
@@ -147,8 +147,9 @@ cv.mouse_up(bx + 2, by + 10)      # los boven op de body, dicht bij ingang 0
 check("loslaten op de body kiest de dichtstbijzijnde ingang", (k, a, 0) in cv.graph.links)
 cv.mouse_down(*cv.outlet_anchor(a)); cv.mouse_up(bx + 1, by + 5)
 check("zelf-verbinding is feedback en mag", (a, a, 0) in cv.graph.links and cv.msg == "")
-bx2, by2, bw2, _ = cv.rect(a)
-pm = (bx2 + bw2 + 14, by2 + 5)
+pm = _midpoint(cv.link_points((a, a, 0)))
+check("zelf-draad loopt om zijn eigen box heen", len(cv.link_points((a, a, 0))) > 2
+      and not any(_seg_in_rect(p_, q_, cv.rect(a)) for p_, q_ in zip(cv.link_points((a, a, 0))[1:-2], cv.link_points((a, a, 0))[2:-1])))
 check("zelf-draad is te selecteren op zijn lus", cv.hit(*pm) == ("link", (a, a, 0), 0), str(cv.hit(*pm)))
 cv.mouse_down(*pm); cv.delete_selection(); cv.pop_events()
 check("zelf-draad te verwijderen", (a, a, 0) not in cv.graph.links)
@@ -178,7 +179,7 @@ check("shift-klik voegt toe", cv.sel == {p, q})
 a = make(cv, "add", 150, 300)
 cv.graph.connect(p, a, 0)
 cv.pop_events()
-cv.mouse_down(*[(sum(t) / 2) for t in zip(cv.outlet_anchor(p), cv.inlet_anchor(a, 0))])
+cv.mouse_down(*_midpoint(cv.link_points((p, a, 0))))
 check("klik op draad selecteert de draad", cv.sel_link == (p, a, 0) and cv.sel == set())
 cv.delete_selection()
 check("Delete verwijdert de geselecteerde draad", cv.graph.links == [] and cv.pop_events() == [("structure",)])
@@ -190,8 +191,8 @@ cv.sel = set(); cv.delete_selection()
 check("Delete zonder selectie doet niets", cv.pop_events() == [])
 
 cv = Canvas()
-for i in range(MAX_NODES):
-    make(cv, "const", 10 + i, 10 + i)
+for i in range(MAX_NODES):                      # direct in de graph (op een raster): via typen duurt 1024 boxes te lang
+    cv.graph.add_node("const", [], (10 + 60 * (i % 32), 10 + 30 * (i // 32)))
 check("maximum aantal boxes", cv.new_box(0, 0) is False and "maximaal" in cv.msg)
 
 cv = Canvas()
@@ -222,7 +223,8 @@ check("kopie is geselecteerd, origineel niet", cv.sel == {g} and cv.pop_events()
 cv.paste()
 cv.paste()
 pos = sorted(cv.graph.nodes[u]["pos"] for u in cv.graph.nodes if u not in (f, g))
-check("plakken zonder muis schuift steeds op", pos == [(120, 120), (140, 140)], pos)
+check("plakken zonder muis: de kopieen raken niets (vrije plek naast het origineel)", len(pos) == 2
+      and not any(_overlap(cv.rect(a), cv.rect(b)) for a in cv.graph.nodes for b in cv.graph.nodes if a < b), pos)
 cv.paste((-50, -50))
 check("plakken klemt op 0,0", min(n["pos"][0] for n in cv.graph.nodes.values()) >= 0
       and min(n["pos"][1] for n in cv.graph.nodes.values()) >= 0)
@@ -252,7 +254,7 @@ check("klembord blijft bestaan na laden van een andere patch", cv.clipboard is n
 
 # alles-of-niets bij het maximum
 cv = Canvas()
-ids = [make(cv, "const", 10 + 5 * i, 10) for i in range(MAX_NODES - 1)]
+ids = [cv.graph.add_node("const", [], (10 + 60 * (i % 32), 10 + 30 * (i // 32))) for i in range(MAX_NODES - 1)]
 cv.sel = {ids[0], ids[1]}
 cv.copy_selection()
 check("plakken boven het maximum: niets geplakt", cv.paste() is False and len(cv.graph.nodes) == MAX_NODES - 1 and "maximaal" in cv.msg)
@@ -290,7 +292,7 @@ cv.mouse_down(100 + 2, 200 + 10, alt=True); cv.mouse_move(102, 300); cv.mouse_up
 check("Alt-slepen van een box buiten de selectie kopieert alleen die box", len(cv.sel) == 1 and len(cv.graph.nodes) == 6)
 
 cv = Canvas()
-ids = [make(cv, "const", 10 + 40 * i, 10) for i in range(MAX_NODES)]
+ids = [cv.graph.add_node("const", [], (10 + 60 * (i % 32), 10 + 30 * (i // 32))) for i in range(MAX_NODES)]
 cv.mouse_down(15, 15, alt=True); cv.mouse_move(25, 95)
 check("Alt-kopie boven het maximum: geweigerd, niets verplaatst", cv.graph.nodes[ids[0]]["pos"] == (10, 10) and
       len(cv.graph.nodes) == MAX_NODES and cv.drag is None and "maximaal" in cv.msg)
@@ -783,8 +785,12 @@ cv = Canvas()
 p = make(cv, "abs", 20, 20); q = make(cv, "neg", 100, 70); r = make(cv, "clip", 300, 40)
 cv.sel = {p, q, r}
 cv.align("links"); check("uitlijnen links", len({cv.graph.nodes[u]["pos"][0] for u in (p, q, r)}) == 1)
-cv.align("boven"); check("uitlijnen boven", len({cv.graph.nodes[u]["pos"][1] for u in (p, q, r)}) == 1)
+cv.align("boven")
+check("links en dan boven uitlijnen stapelt niet: de boxes raken elkaar niet",
+      not any(_overlap(cv.rect(a), cv.rect(b)) for a in (p, q, r) for b in (p, q, r) if a < b))
 cv.undo(); cv.undo()
+cv.align("boven"); check("uitlijnen boven", len({cv.graph.nodes[u]["pos"][1] for u in (p, q, r)}) == 1)
+cv.undo()
 cv.align("onder"); bot = {cv.rect(u)[1] + cv.rect(u)[3] for u in (p, q, r)}
 check("uitlijnen onder", len(bot) == 1, bot)
 cv.undo()
@@ -800,8 +806,11 @@ cv.sel = {p, q}
 check("verdelen vraagt drie boxes", cv.align("verdeel verticaal") is False and "minstens 3" in cv.msg)
 cv.sel = {p}
 check("uitlijnen vraagt twee boxes", cv.align("links") is False)
-cv.sel = {p}; x0, y0 = cv.graph.nodes[p]["pos"]; cv.nudge(10, -5)
-check("pijltje verschuift de selectie", cv.graph.nodes[p]["pos"] == (x0 + 10, max(0, y0 - 5)))
+cv = Canvas(); p = make(cv, "abs", 20, 20); q = make(cv, "neg", 20 + MIN_W + GAP + 6, 20)
+cv.sel = {p}; x0, y0 = cv.graph.nodes[p]["pos"]; cv.nudge(4, -5)
+check("pijltje verschuift de selectie", cv.graph.nodes[p]["pos"] == (x0 + 4, max(0, y0 - 5)))
+x0, y0 = cv.graph.nodes[p]["pos"]; cv.nudge(10, 0)
+check("pijltje tegen een andere box aan: blijft staan", cv.graph.nodes[p]["pos"] == (x0, y0))
 
 # ---- schalen, uitlijngeleiders, herverbinden, JSON-klembord --------------------------------------------
 from canvas import snapshot_from_json, snapshot_to_json  # noqa: E402
@@ -978,6 +987,128 @@ check("Alt tijdens slepen: de kopie is geselecteerd en verplaatst", cv.sel == ne
 check("Alt tijdens slepen: draad tussen de kopieen mee", any(l[0] in new and l[1] in new for l in cv.graph.links))
 cv.undo()
 check("Alt tijdens slepen: een undo haalt de kopie weg", len(cv.graph.nodes) == 2 and cv.graph.nodes[a]["pos"] == pa)
+
+# ---- draden met rechte hoeken om boxes heen (router) -------------------------------------------
+import router  # noqa: E402
+
+
+def orthogonal(pts):
+    return all(p[0] == q[0] or p[1] == q[1] for p, q in zip(pts, pts[1:]))
+
+
+def crosses_any(pts, rects):
+    """Loopt een stuk van de draad (zonder de stukjes in en uit de box) door een van de boxes?"""
+    inner = pts[1:-1]
+    return any(_seg_in_rect(p, q, (r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2)) for p, q in zip(inner, inner[1:]) for r in rects)
+
+
+src, dst = (100, 100, 40, 20), (100, 200, 40, 20)
+p0, q0 = (104.5, 120), (104.5, 200)
+check("router: vrije draad recht naar beneden", router.route(p0, q0, [src, dst]) == [p0, q0])
+mid = (80, 150, 100, 20)
+r_ = router.route(p0, q0, [src, dst, mid])
+check("router: box ertussen -> eromheen, alleen rechte hoeken", orthogonal(r_) and not crosses_any(r_, [src, dst, mid]), r_)
+up = router.route((104.5, 220), (104.5, 100), [src, dst])
+check("router: terug omhoog (feedback) loopt om beide boxes heen", orthogonal(up) and not crosses_any(up, [src, dst]), up)
+check("router: komt van boven in de ingang en gaat omlaag uit de uitgang", up[1][1] > up[0][1] and up[-2][1] < up[-1][1])
+
+cv = Canvas()
+a = make(cv, "+ 1", 100, 50); m_ = make(cv, "neg", 100, 150); z_ = make(cv, "dac 0", 100, 250)
+cv.graph.connect(a, z_, 0)
+pts = cv.link_points((a, z_, 0))
+check("canvas: draad loopt om de box ertussen heen", orthogonal(pts) and not crosses_any(pts, [cv.rect(m_)]), pts)
+check("canvas: zonder wijziging komt de route uit de cache", cv.routes() is cv.routes())
+cv.graph.nodes[m_]["pos"] = (400, 150)
+check("canvas: box weg -> draad weer recht", cv.link_points((a, z_, 0)) == [cv.outlet_anchor(a), cv.inlet_anchor(z_, 0)])
+cv.graph.nodes[m_]["pos"] = (100, 150)
+x, y, w, h = cv.rect(m_)
+cv.mouse_down(x + 5, y + 12); cv.mouse_move(x + 6, y + 12)          # (y + 12: onder de raakzone van de ingangen)
+check("canvas: tijdens het slepen telt de gesleepte box niet als obstakel", len(cv.link_points((a, z_, 0))) == 2)
+cv.mouse_up(x + 6, y + 12)
+
+# ---- boxes overlappen nooit ---------------------------------------------------------------------
+def no_overlap(cv, gap=0):
+    us = sorted(cv.graph.nodes)
+    return not any(_overlap(cv.rect(a), cv.rect(b), gap) for i, a in enumerate(us) for b in us[i + 1:])
+
+
+cv = Canvas()
+a = make(cv, "+ 1", 100, 100); b = make(cv, "neg", 300, 100)
+x, y, w, h = cv.rect(b)
+cv.mouse_down(x + 5, y + 12); cv.mouse_move(105, 112); cv.mouse_up(105, 112)
+check("loslaten op een andere box: naar de dichtstbijzijnde vrije plek", no_overlap(cv, GAP - 1) and cv.graph.nodes[b]["pos"] != (100, 100))
+check("vrije plek ligt dichtbij", abs(cv.graph.nodes[b]["pos"][0] - 100) + abs(cv.graph.nodes[b]["pos"][1] - 100) < 80, cv.graph.nodes[b]["pos"])
+c_ = make(cv, "abs", 101, 101)
+check("nieuwe box op een bezette plek schuift opzij", no_overlap(cv, GAP - 1), [cv.rect(u) for u in cv.graph.nodes])
+cv.edit = None; cv.sel = {a}; cv.begin_edit(a); cv.commit_edit("map 0 1 -1 1 en nog wat")
+check("box breder door nieuwe tekst: raakt niets", no_overlap(cv, GAP - 1))
+cv.sel = {a}; cv.copy_selection(); cv.paste((cv.rect(a)[0], cv.rect(a)[1]))
+check("plakken op een bezette plek: raakt niets", no_overlap(cv, GAP - 1))
+# schalen stopt tegen een andere box
+cv = Canvas()
+a = make(cv, "+ 1", 100, 100); b = make(cv, "neg", 200, 100)
+x, y, w, h = cv.rect(a)
+cv.mouse_down(x + w - 1, y + 10); cv.mouse_move(x + w + 300, y + 10); cv.mouse_up(x + w + 300, y + 10)
+check("schalen stopt tegen een andere box", no_overlap(cv, GAP - 1) and cv.rect(a)[2] > w - 1, cv.rect(a))
+# laden: overlappende boxes uit elkaar, ook in een subpatch; Ctrl+Z zet terug
+g_ = Graph()
+o1 = g_.add_node("+", [1], (50, 50)); o2 = g_.add_node("neg", [], (60, 55)); o3 = g_.add_node("abs", [], (400, 400))
+pp = g_.add_node("patcher", ["s"], (400, 50)); sg = g_.nodes[pp]["sub"]
+sg.add_node("inlet", [], (10, 10)); sg.add_node("inlet", [], (14, 10))
+cv = Canvas(); cv.set_graph(g_)
+n_fix = cv.fix_overlaps()
+check("laden: overlappende boxes uit elkaar (ook in het subpatch)", n_fix == 2 and no_overlap(cv), n_fix)
+check("laden: boxes die niet overlappen blijven staan", cv.graph.nodes[o1]["pos"] == (50, 50) and cv.graph.nodes[o3]["pos"] == (400, 400))
+cv.enter(pp); check("laden: subpatch zonder overlap", no_overlap(cv)); cv.leave()
+cv.undo()
+check("laden: Ctrl+Z zet de oude plekken terug", cv.graph.nodes[o2]["pos"] == (60, 55))
+
+# draden die over hetzelfde stuk lopen worden naast elkaar gelegd (router.nudge)
+def shared(routes, nets):
+    """Aantal paren stukken van verschillende uitgangen die over elkaar lopen."""
+    segs = [(nets[l], p, q) for l, pts in routes.items() for p, q in zip(pts, pts[1:])]
+    n = 0
+    for i, (n1, p1, q1) in enumerate(segs):
+        for n2, p2, q2 in segs[i + 1:]:
+            for ax in (0, 1):
+                o = 1 - ax
+                if n1 != n2 and p1[ax] == q1[ax] and p2[ax] == q2[ax] and abs(p1[ax] - p2[ax]) < 1:
+                    if min(max(p1[o], q1[o]), max(p2[o], q2[o])) - max(min(p1[o], q1[o]), min(p2[o], q2[o])) > 1:
+                        n += 1
+    return n
+# twee draden met dezelfde omweg: links langs een brede box van uitgangen boven naar ingangen onder
+blk = (0, 100, 300, 40)
+rs_ = {"a": [(50, 50), (50, 60), (-10, 60), (-10, 160), (40, 160), (40, 170)],
+       "b": [(80, 50), (80, 60), (-10, 60), (-10, 160), (70, 160), (70, 170)]}
+nt_ = {"a": 1, "b": 2}
+nd_ = router.nudge(rs_, nt_, [blk])
+check("nudge: gedeelde omweg -> naast elkaar", shared(rs_, nt_) > 0 and shared(nd_, nt_) == 0, nd_)
+check("nudge: uitgang en ingang blijven op hun plek", all(nd_[k][0] == rs_[k][0] and nd_[k][-1] == rs_[k][-1] for k in rs_))
+check("nudge: nog steeds rechte hoeken en niet door de box", all(orthogonal(v) and not crosses_any(v, [blk]) for v in nd_.values()), nd_)
+def crossings(routes):
+    """Aantal keer dat een horizontaal stuk van de ene draad een verticaal stuk van een andere kruist."""
+    hs = [(l, p, q) for l, pts in routes.items() for p, q in zip(pts, pts[1:]) if p[1] == q[1]]
+    vs = [(l, p, q) for l, pts in routes.items() for p, q in zip(pts, pts[1:]) if p[0] == q[0]]
+    return sum(1 for l1, a1, b1 in hs for l2, a2, b2 in vs if l1 != l2
+               and min(a1[0], b1[0]) < a2[0] < max(a1[0], b1[0]) and min(a2[1], b2[1]) < a1[1] < max(a2[1], b2[1]))
+check("nudge: de draden kruisen elkaar niet", crossings(rs_) == 0 and crossings(nd_) == 0, nd_)
+check("nudge: origineel blijft onveranderd", rs_["a"][2] == (-10, 60))
+nd_ = router.nudge(rs_, {"a": 1, "b": 1}, [blk])
+check("nudge: draden uit dezelfde uitgang blijven samen lopen", nd_["a"][2] == nd_["b"][2], nd_)
+# smalle doorgang tussen twee boxes: draden blijven ertussen
+narrow = [(-100, 100, 95, 40), (5, 100, 300, 40)]
+rs_ = {"a": [(0, 50), (0, 170)], "b": [(-50, 50), (-50, 60), (0, 60), (0, 160), (40, 160), (40, 170)]}
+nd_ = router.nudge(rs_, nt_, narrow)
+check("nudge: smalle doorgang -> naast elkaar, niet door de boxes", shared(nd_, nt_) == 0 and not crosses_any(nd_["b"], narrow), nd_)
+check("nudge: draad zonder bochten (vast aan de pinnen) schuift niet", nd_["a"] == rs_["a"])
+# canvas: twee draden om dezelfde brede box heen
+cv = Canvas()
+s1 = make(cv, "+ 1", 100, 100); s2 = make(cv, "+ 2", 160, 100)
+make(cv, "+ 1111111111111111111111111111111111111111", 60, 160)
+d1 = make(cv, "neg", 100, 260); d2 = make(cv, "abs", 160, 260)
+cv.graph.connect(s1, d2, 0); cv.graph.connect(s2, d1, 0)
+rts = cv.routes()
+check("canvas: draden lopen niet over elkaar", shared(rts, {l: l[0] for l in rts}) == 0, rts)
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

@@ -637,11 +637,11 @@ class Editor:
 
         fs = 13 * z
 
-        for link in cv.graph.links:
+        for link, route in cv.routes().items():               # draden met rechte hoeken om de boxes heen
             sel = link in cv.sel_links
             blk = link in cv.graph.block_delays
             col = SEL if sel else (BLOCK_WIRE if blk else (ORANGE if link in cv.delays else WIRE))
-            pts = [P(q) for q in cv.link_points(link)]
+            pts = [P(q) for q in route]
             for p, q in zip(pts, pts[1:]):
                 if blk:                                       # blokvertraging: lange streepjes, dikker
                     self._dashed(p, q, col, on=10.0, off=4.0, z=z, thick=(3.0 if sel else 2.5) * z)
@@ -961,6 +961,7 @@ class Editor:
         dpg.set_value(self.update_input, self.update_hz)
         self.cv.set_graph(g)
         self.cur_path, self._saved_snapshot = path, self._snapshot()
+        self.cv.fix_overlaps()                  # na de momentopname: verschoven boxes tellen als niet opgeslagen (Ctrl+Z zet terug)
         self.cellvals.clear()
         self.set_msg(f"geladen: {path}")
         self.mark_dirty()
@@ -1168,6 +1169,7 @@ class Editor:
             self.cellvals.clear()
             self.adopt_settings(d["watch"])
             self._saved_snapshot = self._snapshot()
+            self.cv.fix_overlaps()                              # overlappende boxes uit elkaar (Ctrl+Z zet ze terug)
             self.compiled, self.cell_uid, self.cv.delays = c, c.uid_of_cell(), c.delays
             self.ovl = d.get("ovl", 0) if d.get("ovl", 0) < len(OVL_LABELS) else 0
             dpg.set_value(self.ovl_combo, OVL_LABELS[self.ovl])
