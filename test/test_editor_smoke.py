@@ -3,6 +3,8 @@
 Dit test de glue (toetsen/muis pollen, tekstveld tonen, events naar de MCU, tekenen) en vangt
 typefouten op. Het controleert NIET of de echte Dear PyGui-aanroepen zich zo gedragen.
 """
+import json
+import os
 import queue
 import sys
 import tempfile
@@ -95,6 +97,7 @@ pkg.dearpygui = fake
 sys.modules["dearpygui"], sys.modules["dearpygui.dearpygui"] = pkg, fake
 
 import editor  # noqa: E402
+editor.PREFS_PATH = os.path.join(tempfile.mkdtemp(), "prefs.json")   # nooit de echte voorkeuren van de gebruiker
 import protocol as proto  # noqa: E402
 from compiler import to_raw  # noqa: E402
 
@@ -1127,6 +1130,29 @@ check("menu: subpatch openen werkt de kruimels bij", ed.cv.path == [pu] and fake
 key(editor.KEY_ESCAPE)
 ed.box_menu(5000, 5000)
 check("rechtsklik op een lege plek: geen menu", fake.config["box_menu"]["show"] is False)
+
+# darkmode-schakelaar: canvaskleuren wisselen en de keuze wordt onthouden
+check("standaard licht, typcursor zwart", editor.BG == editor.PALETTES["licht"]["BG"] and editor.CURSOR == (0, 0, 0, 255))
+edk = editor.Editor(); edk.build(); edk.link = None
+edk.cv.new_box(40, 40); edk.cv.commit_edit("slider")
+edk.set_dark(True)
+fake.draws.clear(); edk.draw()
+bgs = [d[2].get("fill") for d in fake.draws if d[0] == "draw_rectangle" and d[2].get("parent") == "canvas"]
+check("donker: donkere achtergrond en boxen", editor.BG == editor.PALETTES["donker"]["BG"] and bgs[:1] == [editor.PALETTES["donker"]["BG"]]
+      and {editor.PALETTES["donker"]["BOX_FILL"], editor.PALETTES["donker"]["BOX_SEL_FILL"]} & set(bgs), bgs[:3])
+check("donker: geen witte vlakken op het canvas", not any(d[2].get("fill") == editor.WHITE for d in fake.draws if d[2].get("parent") == "canvas"))
+check("donker: typcursor licht (zichtbaar op de donkere box)", editor.CURSOR == editor.PALETTES["donker"]["CURSOR"])
+with open(editor.PREFS_PATH, encoding="utf-8") as f_:
+    check("keuze bewaard in de voorkeuren", json.load(f_) == {"dark": True})
+edk2 = editor.Editor()
+check("volgende start: weer donker", edk2.dark is True and editor.BG == editor.PALETTES["donker"]["BG"])
+edk2.set_dark(False)
+check("terug naar licht", editor.BG == editor.PALETTES["licht"]["BG"] and editor.load_prefs() == {"dark": False})
+editor.PREFS_PATH = os.path.join(tempfile.mkdtemp(), "nee", "prefs.json")   # map bestaat niet: niet bewaren, geen fout
+edk2.set_dark(False)
+check("voorkeuren niet te schrijven: geen fout", editor.load_prefs() == {})
+for pal in editor.PALETTES.values():
+    check("palet compleet: " + ("licht" if pal is editor.PALETTES["licht"] else "donker"), set(pal) == set(editor.PALETTES["licht"]))
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

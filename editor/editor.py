@@ -92,28 +92,82 @@ ROOM_WARN = 0.9                       # deel van een limiet waarbij de ruimte-aa
 SUGG_ROW_H = 18
 EDIT_H = 24                           # hoogte van het venstertje met het tekstveld (pixels)
 
-# Kleuren in de stijl van Cycling '74 Max: lichtgrijs patcher-vlak, lichte boxen met een donkere rand, donkere
-# draden en in- en uitgangen, blauw voor selectie.
+# Kleuren van het canvas: licht in de stijl van Cycling '74 Max (lichtgrijs patcher-vlak, lichte boxen met een donkere rand,
+# donkere draden, blauw voor selectie) of donker. set_palette() zet de namen hieronder om; de werkbalk is altijd donker.
 WHITE, BLACK = (255, 255, 255, 255), (0, 0, 0, 255)
-BG = (229, 229, 229, 255)             # patcher-achtergrond
-BOX_FILL = (248, 248, 248, 255)
-BOX_SEL_FILL = (222, 232, 252, 255)
-BOX_LINE = (96, 96, 96, 255)
-TEXT = (25, 25, 25, 255)
-WIRE = (58, 58, 58, 255)              # draden en in-/uitgangen
-SEL = (46, 108, 232, 255)             # selectie: Max-blauw
-RED = (214, 48, 49, 255)
-GRAY = (120, 120, 120, 255)           # bijschriften op het canvas
-ORANGE = (222, 125, 0, 255)           # draad met een sample vertraging (feedback)
-BLOCK_WIRE = (0, 150, 190, 255)       # draad met blokvertraging
-GUIDE = (255, 64, 160, 130)         # doorzichtige uitlijnlijn bij het slepen
-RUBBER = (46, 108, 232, 40)
-GREEN = (36, 168, 82, 255)
-TIP_FILL = (255, 253, 225, 255)
-# in- en uitgangen van de MCU: audio groen, MIDI lila, via MIDI-learn gekoppelde boxes oranje (rand en label in dezelfde tint)
-IO_FILL = {"audio": (214, 238, 220, 255), "midi": (234, 224, 250, 255), "learned": (255, 228, 190, 255)}
-IO_LINE = {"audio": (52, 140, 80, 255), "midi": (124, 84, 196, 255), "learned": (214, 120, 20, 255)}
-LEARN_A, LEARN_B = (255, 214, 120, 255), (255, 250, 230, 255)   # knipperen tijdens MIDI-learn
+PALETTES = {
+    "licht": {
+        "BG": (229, 229, 229, 255),              # patcher-achtergrond
+        "BOX_FILL": (248, 248, 248, 255),
+        "BOX_SEL_FILL": (222, 232, 252, 255),
+        "BOX_LINE": (96, 96, 96, 255),
+        "TEXT": (25, 25, 25, 255),
+        "CURSOR": (0, 0, 0, 255),                # typcursor in het tekstveld van een box
+        "WIRE": (58, 58, 58, 255),               # draden en in-/uitgangen
+        "SEL": (46, 108, 232, 255),              # selectie: Max-blauw
+        "RED": (214, 48, 49, 255),
+        "GRAY": (120, 120, 120, 255),            # bijschriften op het canvas
+        "ORANGE": (222, 125, 0, 255),            # draad met een sample vertraging (feedback)
+        "BLOCK_WIRE": (0, 150, 190, 255),        # draad met blokvertraging
+        "GUIDE": (255, 64, 160, 130),            # doorzichtige uitlijnlijn bij het slepen
+        "RUBBER": (46, 108, 232, 40),
+        "GREEN": (36, 168, 82, 255),
+        "TIP_FILL": (255, 253, 225, 255),
+        "WIDGET_FILL": (255, 255, 255, 255),     # binnenkant van schuif-, knop- en draadhandvatten en de suggestielijst
+        # in- en uitgangen van de MCU: audio groen, MIDI lila, via MIDI-learn gekoppelde boxes oranje (rand en label in dezelfde tint)
+        "IO_FILL": {"audio": (214, 238, 220, 255), "midi": (234, 224, 250, 255), "learned": (255, 228, 190, 255)},
+        "IO_LINE": {"audio": (52, 140, 80, 255), "midi": (124, 84, 196, 255), "learned": (214, 120, 20, 255)},
+        "LEARN_A": (255, 214, 120, 255), "LEARN_B": (255, 250, 230, 255),   # knipperen tijdens MIDI-learn
+    },
+    "donker": {
+        "BG": (36, 37, 40, 255),
+        "BOX_FILL": (58, 60, 65, 255),
+        "BOX_SEL_FILL": (40, 62, 104, 255),
+        "BOX_LINE": (150, 152, 158, 255),
+        "TEXT": (228, 228, 228, 255),
+        "CURSOR": (240, 240, 240, 255),
+        "WIRE": (190, 192, 196, 255),
+        "SEL": (96, 156, 255, 255),
+        "RED": (245, 96, 96, 255),
+        "GRAY": (150, 152, 158, 255),
+        "ORANGE": (245, 155, 45, 255),
+        "BLOCK_WIRE": (40, 190, 230, 255),
+        "GUIDE": (255, 90, 180, 150),
+        "RUBBER": (96, 156, 255, 50),
+        "GREEN": (70, 205, 115, 255),
+        "TIP_FILL": (66, 64, 50, 255),
+        "WIDGET_FILL": (34, 35, 38, 255),
+        "IO_FILL": {"audio": (36, 72, 48, 255), "midi": (64, 52, 94, 255), "learned": (92, 62, 28, 255)},
+        "IO_LINE": {"audio": (95, 195, 125, 255), "midi": (175, 135, 245, 255), "learned": (245, 155, 55, 255)},
+        "LEARN_A": (200, 140, 40, 255), "LEARN_B": (92, 76, 40, 255),
+    },
+}
+
+
+def set_palette(dark):
+    """Zet de canvaskleuren (de namen uit PALETTES) op licht of donker."""
+    globals().update(PALETTES["donker" if dark else "licht"])
+
+
+set_palette(False)
+PREFS_PATH = os.path.join(os.path.expanduser("~"), ".daisyvizz.json")   # voorkeuren van de editor (nu alleen donker/licht)
+
+
+def load_prefs():
+    try:
+        with open(PREFS_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_prefs(prefs):
+    try:
+        with open(PREFS_PATH, "w", encoding="utf-8") as f:
+            json.dump(prefs, f)
+    except OSError:
+        pass                                            # geen schrijfrechten: dan alleen voor deze sessie
 # werkbalk (donker venster van Dear PyGui)
 TOOL_GRAY = (175, 205, 230, 255)
 OK_GREEN, WARN_AMBER, ERR_RED = (90, 230, 130, 255), (255, 200, 80, 255), (255, 110, 110, 255)
@@ -244,6 +298,9 @@ class Editor:
         self._mouse, self._tip_key, self._tip_since, self._tip = (0, 0, False), None, 0.0, None
         self.help_open = False
         self._edit_theme = None
+        self.prefs = load_prefs()
+        self.dark = bool(self.prefs.get("dark", False))
+        set_palette(self.dark)
         self._was_editing = False
         self.log = collections.deque(maxlen=LOG_MAX)   # (tijd, tekst, soort): alle meldingen, voor het meldingenvenster
         self.log_open, self._log_shown, self._log_unseen = False, None, 0
@@ -308,6 +365,8 @@ class Editor:
                 dpg.add_checkbox(label="Auto-opslaan", default_value=True,
                                  callback=lambda s, v: self.set_autosave(bool(v)))
                 dpg.add_button(label="Bewaar nu", callback=lambda *_: self.save_now())
+                self.dark_chk = dpg.add_checkbox(label="Donker", default_value=self.dark,
+                                                 callback=lambda s, v: self.set_dark(bool(v)))
                 self.prof_chk = dpg.add_checkbox(label="cpu per box", default_value=False,
                                                  callback=lambda s, v: self.set_profile(bool(v)))
                 self.ovl_combo = dpg.add_combo(OVL_LABELS, default_value=OVL_LABELS[0], width=190, show=False,
@@ -563,6 +622,19 @@ class Editor:
             if self._focus_in == 0 and self.cv.edit is not None:
                 dpg.focus_item("edit_input")
 
+    def set_dark(self, on):
+        """Donker of licht canvas; onthouden in de voorkeuren (PREFS_PATH)."""
+        self.dark = on
+        set_palette(on)
+        if self._edit_theme not in (None, False):          # het tekstveld van een box: thema opnieuw opbouwen met de nieuwe kleuren
+            try:
+                dpg.delete_item(self._edit_theme)
+            except Exception:
+                pass
+            self._edit_theme = None
+        self.prefs["dark"] = on
+        save_prefs(self.prefs)
+
     def style_edit_input(self):
         """Het tekstveld krijgt de kleuren van een Max-box (licht met een blauwe rand); mislukt dat, dan blijft het standaardthema."""
         try:
@@ -578,6 +650,7 @@ class Editor:
                         dpg.add_theme_color(dpg.mvThemeCol_FrameBg, BOX_SEL_FILL)
                         dpg.add_theme_color(dpg.mvThemeCol_Text, TEXT)
                         dpg.add_theme_color(dpg.mvThemeCol_Border, SEL)
+                        dpg.add_theme_color(dpg.mvThemeCol_InputTextCursor, CURSOR)
                         dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, 1)
                 self._edit_theme = th
             dpg.bind_item_theme("edit_win", self._edit_theme)
@@ -736,7 +809,7 @@ class Editor:
         hs = 3.5 * max(z, 0.6)                                     # handvatten op de geselecteerde draden (pak er een om te herverbinden)
         for p_, _, _ in cv.wire_handles():
             c_ = P(p_)
-            dpg.draw_rectangle((c_[0] - hs, c_[1] - hs), (c_[0] + hs, c_[1] + hs), color=SEL, fill=WHITE, thickness=1.5, parent="canvas")
+            dpg.draw_rectangle((c_[0] - hs, c_[1] - hs), (c_[0] + hs, c_[1] + hs), color=SEL, fill=WIDGET_FILL, thickness=1.5, parent="canvas")
         for orient, v, a, b in cv.guides:                          # uitlijnlijnen tijdens het slepen
             if orient == "v":
                 dpg.draw_line(P((v, a - 10)), P((v, b + 10)), color=GUIDE, thickness=1, parent="canvas")
@@ -750,7 +823,7 @@ class Editor:
                     dpg.draw_line(p, q, color=GREEN, thickness=3 * z, parent="canvas")
         if self.sugg and self._sugg_rect:
             sx, sy, sw, sh = self._sugg_rect
-            dpg.draw_rectangle(P((sx, sy)), P((sx + sw, sy + sh)), color=BOX_LINE, fill=WHITE, parent="canvas")
+            dpg.draw_rectangle(P((sx, sy)), P((sx + sw, sy + sh)), color=BOX_LINE, fill=WIDGET_FILL, parent="canvas")
             rh = SUGG_ROW_H
             for i, (name, args, doc) in enumerate(self.sugg):
                 ry = sy + i * rh / z
@@ -848,7 +921,7 @@ class Editor:
         dpg.draw_line((cx * z, top * z), (cx * z, bot * z), color=WIRE, thickness=2 * z, parent="canvas")
         t = 0.0 if hi == lo else max(0.0, min(1.0, (v - lo) / (hi - lo)))
         ky = bot - (bot - top) * t
-        dpg.draw_rectangle(((cx - 9) * z, (ky - 4) * z), ((cx + 9) * z, (ky + 4) * z), color=col if col != TEXT else BOX_LINE, fill=WHITE, parent="canvas")
+        dpg.draw_rectangle(((cx - 9) * z, (ky - 4) * z), ((cx + 9) * z, (ky + 4) * z), color=col if col != TEXT else BOX_LINE, fill=WIDGET_FILL, parent="canvas")
         dpg.draw_text(((x + 3) * z, (top - 6) * z), f"{hi:.3g}", color=GRAY, size=11 * z, parent="canvas")
         dpg.draw_text(((x + 3) * z, (bot - 4) * z), f"{lo:.3g}", color=GRAY, size=11 * z, parent="canvas")
 
@@ -893,7 +966,7 @@ class Editor:
         r = max(3.0, min(w, h) / 2 - 4)
         lit = time.time() - self.cv.graph.nodes[uid].get("flash", 0) < 0.15
         dpg.draw_circle(((x + w / 2) * z, (y + h / 2) * z), r * z, color=col if col != TEXT else WIRE,
-                        fill=SEL if lit else WHITE, thickness=1.5 * z, parent="canvas")
+                        fill=SEL if lit else WIDGET_FILL, thickness=1.5 * z, parent="canvas")
 
     def draw_numbox(self, uid, rect, col, z, editing):
         """Getalbox als invoer: driehoekje links (daar sleep je de box), daarnaast de waarde."""
