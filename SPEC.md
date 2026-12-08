@@ -11,9 +11,8 @@ specs
         - aftertouch
         - program change
 * ondersteuning voor subpatches:
-    - openen door:
-        - dubbelklik rand van de box, niet op de text.
-        - ctrl+linkermuisklik op de box
+    - openen door ctrl+linkermuisklik op de box
+    - dubbelklik op de box opent hem niet, maar bewerkt de naam
     - ESC sluit de subpatch
 * welke objecten (nodes)?
     * alle c++ operators
