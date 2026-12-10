@@ -165,6 +165,8 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
 - **Een bron:** `shared/nodes.json`. `core/ng_types.h` (`python3 tools/gen_header.py`) en `NODES.md` (`python3 tools/gen_docs.py`) worden
   daaruit gegenereerd en **niet met de hand bewerkt**. Nieuwe DaisySP-nodes staan achteraan, in dezelfde volgorde als `NG_DSP_LIST`;
   de DaisySP-nodes zijn het laatste blok (de MCU herkent ze aan `op >= NG_DSP_FIRST`), dus een nieuwe gewone node komt ervoor en de nummers erna schuiven op.
+  Uitzondering: de commentaarbox (`// tekst`, type `comment`) staat niet in `nodes.json` maar in `editor/compiler.py` (id -1): hij bestaat
+  alleen in de editor, en zo veranderen de type-id's en `ng_types.h` van de MCU niet. `flatten()` laat hem weg.
 - **Interne nodes** (`"internal": true`, nu alleen `midi.bind`) maakt de compiler zelf; ze zijn niet te typen en staan niet in de hulp of `NODES.md`.
   `midi.bind` (MIDI-learn op een bedieningsbox) staat vooraan in het programma en schrijft via een ingang-pointer in de cel van de box;
   zijn eigen cel onthoudt de laatst geziene MIDI-waarde + 1, zodat alleen een nieuw bericht de box zet. De MCU houdt daarvoor per kanaal

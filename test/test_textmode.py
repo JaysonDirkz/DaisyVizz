@@ -118,7 +118,7 @@ check("mc.combine: het aantal ingangen volgt uit de aanroep",
 g = text_to_graph("dac(0) = add(adc(0))\ndac(1) = sel(adc(1), , 2)\n").graph
 check("operatoren als functie met open ingangen", sorted(names(g).values()) == ["+", "?:", "adc", "adc", "dac", "dac"])
 g = text_to_graph("// commentaar\n\n   dac(0) = dsy.svf(\n  adc(0),\n  300)   // na de regel\n").graph
-check("commentaar, lege regels en doorlopen binnen haakjes", len(g.nodes) == 3)
+check("commentaar, lege regels en doorlopen binnen haakjes", len(g.nodes) == 5 and sorted(names(g).values()).count("comment") == 2)
 g = text_to_graph("dac(0) = svf(adc(0), 300).low\n").graph
 check("oude naam svf werkt ook (wordt dsy.svf)", "dsy.svf" in names(g).values())
 
@@ -205,6 +205,8 @@ def random_graph(rng):
             g.toggle_block_delay(l)
     for u in g.nodes:
         g.nodes[u]["pos"] = (rng.randrange(800), rng.randrange(600))
+    for k in range(rng.choice((0, 0, 1, 2))):                # commentaarboxen
+        g.add_node("comment", [f"opmerking {k}"], (rng.randrange(800), rng.randrange(600)))
     return g
 
 
@@ -228,7 +230,7 @@ for i in range(300):
         bad += 1
         if bad <= 2:
             print(f"--- graph {i}:\n{t}")
-check("heen-en-terug: 300 willekeurige graphs (zelfde uid's, draden en MCU-programma)", bad == 0, f"{bad} anders")
+check("heen-en-terug: 300 willekeurige graphs, ook met commentaar (zelfde uid's, draden en MCU-programma)", bad == 0, f"{bad} anders")
 
 # tekst bewerken: boxes houden hun uid, plek en stand; een nieuwe box krijgt een plek bij zijn buren
 g = text_to_graph("vol = knob(0, 1)\nf = dsy.svf(adc(0), 300)\ndac(0) = f.low * vol\n").graph
@@ -315,6 +317,30 @@ t, keys = graph_to_text(g)
 g2 = text_to_graph(t, g, keys).graph
 check("subnaam die een functie is: metro1 in de tekst, metro in de nodes",
       "sub metro1(" in t and [n["args"] for _p, _g, n in walk_patchers(g2)] == [["metro"]] and program(g2) == program(g), t)
+
+# ---- commentaar ------------------------------------------------------------------------------------------------------------
+CTXT = "// ingang\nx = adc(0) * 0.5 // half\n\n// naar buiten\ndac(0) = x\nsub a(v) { // verdubbel\n    return v * 2\n}\ndac(1) = a(adc(1))\n// slot\n"
+cb = text_to_graph(CTXT)
+coms = {n["args"][0]: u for u, n in cb.graph.nodes.items() if names(cb.graph)[u] == "comment"}
+check("commentaar: // wordt een commentaarbox (ook achter een regel)", sorted(coms) == ["half", "ingang", "naar buiten", "slot"], coms)
+check("commentaar: gaat niet naar de MCU", program(cb.graph) == program(text_to_graph(
+    "x = adc(0) * 0.5\ndac(0) = x\nsub a(v) {\n    return v * 2\n}\ndac(1) = a(adc(1))\n").graph))
+ct, ck = graph_to_text(cb.graph)
+check("commentaar: terug boven de regel eronder", ct.index("// half") < ct.index("x = adc(0)") < ct.index("// naar buiten")
+      < ct.index("dac(0) = x") and ct.rstrip().endswith("// slot") and "    // verdubbel" in ct, ct)
+roundtrip(cb.graph, "commentaar: heen-en-terug")
+cb2 = text_to_graph(ct.replace("dac(0) = x", "dac(0) = x * 2"), cb.graph, ck)
+check("commentaar: bewerken houdt de commentaarboxen (uid en plek)",
+      all(cb2.graph.nodes[u]["pos"] == cb.graph.nodes[u]["pos"] for u in coms.values()))
+# een commentaarbox uit de node-editor: boven de box die er het dichtst onder staat
+g = text_to_graph("a = adc(0)\ndac(0) = a\nb = adc(1)\ndac(1) = b\n").graph
+pb = next(n["pos"] for u, n in g.nodes.items() if names(g)[u] == "adc" and n["args"] == [1.0])
+g.add_node("comment", ["tweede"], (pb[0] + 10, pb[1] - 25))
+g.add_node("comment", ["onderaan"], (0, 10000))
+t = graph_to_text(g)[0]
+check("commentaar uit de nodes: boven de regel van de box eronder", t.index("// tweede") < t.index("b = adc(1)")
+      and t.index("// tweede") > t.index("dac(0) = a") and t.rstrip().endswith("// onderaan"), t)
+check("commentaar: leeg mag", "//" in graph_to_text(text_to_graph("//\ndac(0) = 1\n").graph)[0])
 
 # patches van de gebruiker (als ze naast deze repository staan): heen-en-terug
 for f in sorted((ROOT.parent / "projects").glob("*/*.json")):

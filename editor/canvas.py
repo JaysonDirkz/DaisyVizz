@@ -77,6 +77,8 @@ def fmt_arg(v):
 
 
 def box_text(spec, args):
+    if spec["kind"] == "comment":                     # commentaar: // tekst
+        return ("// " + args[0]) if args and args[0] else "//"
     if spec["name"] == "const":                       # een constante is gewoon het getal
         return fmt_arg(args[0] if args else spec["args"][0]["default"])
     return " ".join([display_name(spec)] + [fmt_arg(v) for v in args])
@@ -89,6 +91,11 @@ def box_width(text, n_inputs=0):
 
 def parse_box_text(text):
     """'clip 0 0.5' -> (node-spec, [0.0, 0.5]). Gooit BoxTextError met een leesbare melding."""
+    st = text.strip()
+    if st.startswith("//") or st.lower().split(" ")[0] == "comment":      # commentaar: de rest is de tekst (met spaties)
+        rest = st[2:] if st.startswith("//") else st[len("comment"):]
+        rest = " ".join(rest.split())
+        return LOOKUP["comment"], ([rest] if rest else [])
     tokens = text.replace(",", ".").split()          # decimale komma mag ook
     if not tokens:
         raise BoxTextError("lege tekst")

@@ -18,7 +18,7 @@ import heapq
 import math
 import re
 
-from compiler import (FLAT_BASE, LOOKUP, TYPES, Device, Graph, GraphError, arg_slots, copy_def, delay_late, flatten,
+from compiler import (COMMENT, FLAT_BASE, LOOKUP, TYPES, Device, Graph, GraphError, arg_slots, copy_def, delay_late, flatten,
                       mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, sub_name, walk_patchers)
 
 # ---- namen ---------------------------------------------------------------------------------------------------------------
@@ -128,6 +128,12 @@ class Bare(Node):
         self.call, self.line = call, line
 
 
+class Comment(Node):
+    """// tekst: een commentaarbox in de nodes."""
+    def __init__(self, text, line=0):
+        self.text, self.line = text, line
+
+
 class Return(Node):
     """return a, , c: de uitgangen van een sub (een lege plek laat die uitgang open)."""
     def __init__(self, exprs, line=0):
@@ -161,6 +167,12 @@ def assign_keys(stmts, prefix=()):
         if isinstance(st, SubDef):
             st.key = ("sub", st.name)
             assign_keys(st.body, ("sub", st.name))
+            continue
+        if isinstance(st, Comment):
+            base = prefix + ("//", st.text)
+            n = seen.get(base, 0)
+            seen[base] = n + 1
+            st.key = base + (n,)
             continue
         if isinstance(st, Return):
             base = prefix + ("ret",)
@@ -200,17 +212,27 @@ TOKEN = re.compile(r"""
 def tokenize(text):
     """[(soort, tekst, regel)]; regeleindes binnen haakjes tellen niet."""
     out, line, depth, pos = [], 1, 0, 0
+    start = 0                                          # waar de lopende opdracht begint in out
     while pos < len(text):
         m = TOKEN.match(text, pos)
         if not m:
             raise TextError(f"onbekend teken '{text[pos]}'", line)
         pos = m.end()
         kind, val = m.lastgroup, m.group()
-        if kind in ("ws", "comment"):
+        if kind == "ws":
+            continue
+        if kind == "comment":                          # commentaar achter een opdracht komt er als eigen regel boven
+            c = ("comment", val[2:].strip(), line)
+            if len(out) > start:
+                out[start:start] = [c, ("nl", "\n", line)]
+            else:
+                out.append(c)
             continue
         if kind == "nl":
             if depth == 0 and out and out[-1][0] != "nl":
                 out.append(("nl", "\n", line))
+            if depth == 0:
+                start = len(out)
             line += 1
             continue
         if kind == "op" and val in "([":
@@ -218,6 +240,8 @@ def tokenize(text):
         elif kind == "op" and val in ")]":
             depth = max(0, depth - 1)
         out.append((kind, val, line))
+        if kind == "op" and val in "{}" and depth == 0:   # sub a(x) { en } zijn een regel op zich voor commentaar
+            start = len(out)
     if out and out[-1][0] != "nl":
         out.append(("nl", "\n", line))
     out.append(("end", "", line))
@@ -307,6 +331,10 @@ class Parser:
 
     def statement(self):
         line = self.peek()[2]
+        if self.peek()[0] == "comment":
+            t = self.next()
+            self.end_of_line()
+            return Comment(t[1], line)
         if self.peek()[0] == "name" and self.peek()[1] == "return":
             self.next()
             exprs = []
@@ -527,6 +555,8 @@ def print_stmt(st, indent=""):
     if isinstance(st, SubDef):
         body = "".join(print_stmt(b, "    ") + "\n" for b in st.body)
         return f"{indent}sub {st.name}({', '.join(st.params)}) {{\n{body}}}"
+    if isinstance(st, Comment):
+        return indent + ("// " + st.text if st.text else "//")
     if isinstance(st, Return):
         return indent + ("return " + ", ".join("" if e is None else print_expr(e) for e in st.exprs).strip()).rstrip()
     return indent + _print_stmt(st)
@@ -595,7 +625,8 @@ class _Shared:
             b.statement(st)
         g = b.finish()
         place_ports(g, b.inlets, b.outlets, b.new)
-        place_new(g, [u for u in b.new if TYPES[g.nodes[u]["type"]]["kind"] != "port"])
+        place_new(g, [u for u in b.new if TYPES[g.nodes[u]["type"]]["kind"] not in ("port", "comment")])
+        place_comments(g, b)
         self.stack.pop()
         self.built[name] = g
         return g
@@ -613,6 +644,8 @@ class _Builder:
         self.wires = []               # (bron-waarde, doel-uid, ingang, regel)
         self.inlets, self.outlets = {}, {}   # nummer -> uid (alleen in een sub)
         self.assigned = set()                # uitgangen die al een waarde kregen
+        self.cur, self.groups = None, []     # de boxes die elke regel maakt (om commentaar bij te plaatsen)
+        self.comments = []                   # (uid, nummer van de regel eronder in groups)
 
     # -- boxes
     def make(self, spec, args, key, line):
@@ -631,6 +664,8 @@ class _Builder:
             if on.get("sub") is not None:
                 n["sub"] = on["sub"]                         # voor de standen in deze subpatch-box (copy_def)
         self.g.nodes[uid] = n
+        if self.cur is not None:
+            self.cur.append(uid)
         if key is not None:
             self.sh.keys[key] = uid
         self.lines[uid] = line
@@ -875,6 +910,13 @@ class _Builder:
 
     # -- regels
     def statement(self, st):
+        if isinstance(st, Comment):
+            self.cur = None
+            uid = self.make(COMMENT, [st.text] if st.text else [], st.key, st.line)
+            self.comments.append((uid, len(self.groups)))
+            return
+        self.cur = []
+        self.groups.append(self.cur)
         if isinstance(st, Return):
             if not self.sub:
                 raise TextError("return kan alleen in een sub", st.line)
@@ -1022,7 +1064,8 @@ def text_to_graph(text, old=None, old_keys=None):
     for st in main:
         b.statement(st)
     g = b.finish()
-    place_new(g, b.new)
+    place_new(g, [u for u in b.new if TYPES[g.nodes[u]["type"]]["kind"] != "comment"])
+    place_comments(g, b)
     flat_check(g)
     return Built(g, sh.keys, b.lines, b.new, [n for n in defs if n not in sh.built])
 
@@ -1052,6 +1095,23 @@ def place_ports(g, inlets, outlets, new):
                 x = prev + 100
             g.nodes[u]["pos"] = (x, yy)
             prev = x
+
+
+def place_comments(g, b):
+    """Een nieuwe commentaarbox komt boven de bovenste box van de regel eronder (meer commentaar: op een stapel)."""
+    new = set(b.new)
+    stacks = {}
+    for uid, k in b.comments:
+        stacks.setdefault(next((j for j in range(k, len(b.groups)) if b.groups[j]), None), []).append(uid)
+    bottom = max((n["pos"][1] for n in g.nodes.values() if TYPES[n["type"]]["kind"] != "comment"), default=0) + 60
+    for j, uids in stacks.items():
+        if j is None:
+            ax, ay = 40, bottom + 30 * len(uids)
+        else:
+            ax, ay = min((g.nodes[u]["pos"] for u in b.groups[j]), key=lambda p: (p[1], p[0]))
+        for i, uid in enumerate(uids):
+            if uid in new:
+                g.nodes[uid]["pos"] = (ax, ay - 30 * (len(uids) - i))
 
 
 def place_new(g, new):
@@ -1344,7 +1404,7 @@ class _Gen:
     # -- regels
     def statements(self):
         g = self.g
-        named = [u for u in g.nodes if u not in self.inline and self.spec(u)["kind"] != "port"]
+        named = [u for u in g.nodes if u not in self.inline and self.spec(u)["kind"] not in ("port", "comment")]
         for u in sorted(named, key=lambda u: (u not in self.pos, self.pos.get(u, 0), u)):   # gekozen namen eerst vastleggen
             if g.nodes[u].get("name"):
                 self.name_of(u)
@@ -1357,6 +1417,44 @@ class _Gen:
             at = max((seq.index(s) for s in srcs if s in seq), default=len(consts) - 1)
             seq.insert(at + 1, u)
         return [self.statement(u) for u in seq]
+
+    def add_comments(self, stmts):
+        """Zet de commentaarboxen als // regel boven de regel van de box die er het dichtst onder staat."""
+        g = self.g
+        cs = sorted((u for u in g.nodes if self.spec(u)["kind"] == "comment"), key=lambda u: (g.nodes[u]["pos"][1], g.nodes[u]["pos"][0], u))
+        if not cs:
+            return stmts
+        owner = {}
+
+        def walk(e, i):
+            if e is None:
+                return
+            if getattr(e, "uid", None) is not None:
+                owner.setdefault(e.uid, i)
+            for _k, c in children(e):
+                walk(c, i)
+        for i, st in enumerate(stmts):
+            if getattr(st, "uid", None) is not None:
+                owner.setdefault(st.uid, i)
+            for e in ([st.expr] if isinstance(st, Assign) else [st.call, st.expr] if isinstance(st, Sink)
+                      else list(st.exprs) if isinstance(st, Return) else [st.call] if isinstance(st, Bare) else []):
+                walk(e, i)
+        at = {}
+        for c in cs:
+            cx, cy = g.nodes[c]["pos"]
+            best = min(((g.nodes[u]["pos"][1] - cy) + 0.5 * abs(g.nodes[u]["pos"][0] - cx), owner[u])
+                       for u in owner if u in g.nodes and g.nodes[u]["pos"][1] >= cy) if any(
+                u in g.nodes and g.nodes[u]["pos"][1] >= cy for u in owner) else (0, len(stmts))
+            args = g.nodes[c]["args"]
+            st = Comment(args[0] if args and isinstance(args[0], str) else "")
+            st.uid = c
+            at.setdefault(best[1], []).append(st)
+        out = []
+        for i in range(len(stmts) + 1):
+            out += at.get(i, [])
+            if i < len(stmts):
+                out.append(stmts[i])
+        return out
 
     def _sources(self, u, seen=None):
         seen = seen or set()
@@ -1434,8 +1532,9 @@ def graph_to_text(g):
             for k, o in enumerate(outs):
                 ports[("sub", name, "out", k)] = o
             body.append(Return(exprs))
-        stmts.append(SubDef(name, params, body))
-    stmts += _Gen(g, info[id(g)], defname).statements()
+        stmts.append(SubDef(name, params, gen.add_comments(body)))
+    gen = _Gen(g, info[id(g)], defname)
+    stmts += gen.add_comments(gen.statements())
     text = print_program(stmts)
     # de sleutels zoals de parser ze geeft: lees de tekst terug en koppel de bomen stuk voor stuk
     back = parse(text)
@@ -1453,6 +1552,9 @@ def graph_to_text(g):
         for a, b in zip(A, B):
             if isinstance(a, SubDef):
                 pair_stmts(a.body, b.body)
+            elif isinstance(a, Comment):
+                if getattr(a, "uid", None) is not None:
+                    keys[b.key] = a.uid
             elif isinstance(a, Return):
                 for x, y in zip(a.exprs, b.exprs):
                     pair(x, y)

@@ -140,6 +140,8 @@ tekstmodus
 * commentaar:
     - `//` in de tekst wordt in de nodes een commentaarbox (alleen in de editor, gaat niet naar de mcu)
     - terug naar tekst komt het commentaar boven de regel van de box die er het dichtst onder staat
+    - commentaar achter een regel (`x = 1 // uitleg`) wordt ook een commentaarbox; terug in tekst staat het boven die regel
+    - in de nodes: typ `// tekst` in een box (alleen tekst, zonder rand; geen in- en uitgangen)
 * van nodes naar tekst:
     - een uitgang die één keer gebruikt wordt komt in de expressie; meer gebruikt of in een feedbacklus: een naam (bijv. svf1)
     - posities van de boxen worden per naam bewaard; een nieuwe naam krijgt automatisch een plek

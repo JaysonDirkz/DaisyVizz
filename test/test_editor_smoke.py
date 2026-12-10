@@ -450,7 +450,7 @@ frame()
 check("dropdown verschijnt bij typen", [x[0] for x in ed.sugg] == ["clip"], ed.sugg)
 check("dropdown wordt getekend", any(d[0] == "draw_text" and d[1][1].startswith("clip") for d in fake.draws))
 fake.values["edit_input"] = "co"; frame()
-check("dropdown volgt de tekst", [x[0] for x in ed.sugg] == ["const", "counter"], ed.sugg)
+check("dropdown volgt de tekst", [x[0] for x in ed.sugg] == ["const", "comment", "counter"], ed.sugg)
 key(editor.KEY_DOWN); key(editor.KEY_DOWN)
 check("pijl omlaag kiest een regel", ed.sugg_sel == 1)
 key(editor.KEY_UP)
@@ -1192,6 +1192,9 @@ pats = [n for n in edt.cv.root.nodes.values() if n.get("sub") is not None]
 check("sub in de tekst: twee subpatch-boxes", len(pats) == 2 and all(n["args"] == ["half"] for n in pats), pats)
 type_code("sub ongebruikt(x) {\n    return x\n}\ndac(0) = adc(0)\n")
 check("sub die nergens gebruikt wordt: melding", "ongebruikt" in edt.note, edt.note)
+type_code("// uitleg\ndac(0) = adc(0)\n")
+check("// in de tekst: een commentaarbox in de nodes", any(_T[n["type"]]["name"] == "comment" and n["args"] == ["uitleg"]
+                                                       for n in edt.cv.root.nodes.values()))
 tkey(editor.KEY_T, ctrl=True)
 
 # darkmode-schakelaar: canvaskleuren wisselen en de keuze wordt onthouden

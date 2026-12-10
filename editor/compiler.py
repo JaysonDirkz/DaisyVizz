@@ -25,6 +25,15 @@ for _n in SPEC["nodes"]:
         continue
     for _name in [_n["name"]] + _n["aliases"] + _n["legacy"]:      # legacy: oude namen (bijv. ladder voor dsy.ladder)
         LOOKUP[_name.lower()] = _n
+# commentaarbox: bestaat alleen in de editor (niet in nodes.json: dan veranderen de type-id's van de MCU niet)
+COMMENT = dict(next(iter(SPEC["nodes"])), id=-1, cname="COMMENT", name="comment", aliases=["//"], legacy=[], kind="comment",
+               inputs=[], outs=[], args=[], strs=[{"name": "tekst", "optional": True}], nums=[], imm=None, state=0, immlen=0,
+               targets=["pc"], doc="commentaar: tekst op het canvas (// tekst); gaat niet naar de MCU. In de tekstmodus een // regel",
+               out="")
+for _k in ("widget", "viewer", "dsp", "mc", "hidden_inputs", "internal", "arg"):
+    COMMENT.pop(_k, None)
+TYPES[COMMENT["id"]] = COMMENT
+LOOKUP["comment"] = LOOKUP["//"] = COMMENT
 BIND = next(n for n in SPEC["nodes"] if n["name"] == "midi.bind")
 TMP_GET = next(n for n in SPEC["nodes"] if n["name"] == "tmp.get")     # blokuitvoering: buffer -> cel in een eiland
 TMP_PUT = next(n for n in SPEC["nodes"] if n["name"] == "tmp.put")     # cel -> buffer in een eiland
@@ -253,7 +262,7 @@ def n_inputs_of(node, spec) -> int:
 
 
 def n_outlets_of(node, spec) -> int:
-    if spec.get("viewer") or spec["name"] == "outlet":
+    if spec.get("viewer") or spec["name"] == "outlet" or spec["kind"] == "comment":
         return 0
     if spec["kind"] == "sub":
         return len(ports_of(node["sub"], "outlet"))
@@ -499,6 +508,8 @@ class Graph:
     def connect(self, src: int, dst: int, slot: int, outlet: int = 0):
         if src not in self.nodes or dst not in self.nodes:
             raise GraphError("onbekende node")
+        if TYPES[self.nodes[src]["type"]]["kind"] == "comment":
+            raise GraphError("commentaar heeft geen uitgang", src)
         if slot >= n_inputs_of(self.nodes[dst], TYPES[self.nodes[dst]["type"]]):
             raise GraphError("deze node heeft die ingang niet", dst)
         if outlet >= max(1, n_outlets_of(self.nodes[src], TYPES[self.nodes[src]["type"]])):
@@ -712,7 +723,7 @@ def flatten(root: "Graph", prov=None):
     Geeft (platte graph, {nummer van een box in een subpatch: nummer van de patcher-box op het hoogste niveau}).
     Een draad met een vaste vertraging blijft vertraagd, ook als hij via een inlet of outlet loopt.
     prov (een dict): vult platte draad -> [(id(graph), draad), ...]: de draden in de (sub)graphs waar hij uit bestaat."""
-    if not any(TYPES[n["type"]]["kind"] == "sub" for n in root.nodes.values()):
+    if not any(TYPES[n["type"]]["kind"] in ("sub", "comment") for n in root.nodes.values()):
         if prov is not None:
             for l in root.links:
                 prov[l] = [(id(root), l)]
@@ -733,7 +744,7 @@ def flatten(root: "Graph", prov=None):
             if kind == "sub":
                 ctx.children[u] = Ctx(n["sub"], fid(ctx, u), ctx, u, ctx.top if ctx.top is not None else u)
                 build(ctx.children[u])
-            elif kind != "port":
+            elif kind not in ("port", "comment"):              # commentaar gaat niet naar de MCU
                 flat.nodes[fid(ctx, u)] = {k: (list(v) if k == "args" else v) for k, v in n.items()}
                 if ctx.top is not None:
                     owner[fid(ctx, u)] = ctx.top

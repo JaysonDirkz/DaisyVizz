@@ -802,8 +802,14 @@ class Editor:
             if learning:
                 fill = tuple(round(a + (b - a) * pulse) for a, b in zip(LEARN_A, LEARN_B))
                 line = IO_LINE["learned"]
-            dpg.draw_rectangle(P((x, y)), P((x + w, y + h)), color=line, fill=fill,
-                               thickness=max(1.0, (2 if selected or bad or learning or io == "learned" else 1) * z), parent="canvas")
+            comment = cv.kind_of(uid)["kind"] == "comment"
+            if comment:                                        # commentaar: alleen tekst; een rand als hij geselecteerd is
+                col = col if (selected or bad) else GRAY
+                if selected or bad:
+                    dpg.draw_rectangle(P((x, y)), P((x + w, y + h)), color=line, thickness=max(1.0, z), parent="canvas")
+            else:
+                dpg.draw_rectangle(P((x, y)), P((x + w, y + h)), color=line, fill=fill,
+                                   thickness=max(1.0, (2 if selected or bad or learning or io == "learned" else 1) * z), parent="canvas")
             load = self.box_load(uid) if self.prof_on and not learning else None
             if load is not None:                               # profiler: deel van een blok dat deze box kost, boven de box
                 dpg.draw_text(P((x, y - 14)), f"{load:.1f}%" if load < 9.95 else f"{load:.0f}%",

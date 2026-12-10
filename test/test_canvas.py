@@ -692,6 +692,17 @@ check("laden: zelfde naam met andere inhoud krijgt naam_2", g.nodes[P2]["args"] 
 cv.set_graph(g)
 check("set_graph laat een al gelijkgetrokken patch met rust", cv.graph.nodes[P2]["args"] == [pname + "_2"] and not cv.msg)
 
+# ---- commentaarbox ---------------------------------------------------------------------------------------------------
+cv = Canvas()
+cm = make(cv, "//  dit is   uitleg", 10, 10)
+check("// tekst: een commentaarbox met de tekst als argument", TYPES_BY_NAME(cv.graph.nodes[cm]) == "comment"
+      and cv.graph.nodes[cm]["args"] == ["dit is uitleg"] and cv.text_of(cm) == "// dit is uitleg")
+check("commentaar: geen in- en uitgangen", cv.n_inputs(cm) == 0 and cv.n_outlets(cm) == 0)
+ca = make(cv, "adc 0", 10, 60); cd_ = make(cv, "dac 0", 10, 120); cv.graph.connect(ca, cd_, 0)
+from compiler import Device as D4  # noqa: E402
+check("commentaar: compileert (en wordt overgeslagen)", D4().compile(cv.root, dry=True) is not None)
+cv.begin_edit(cm); check("commentaar bewerken", cv.commit_edit("// anders") and cv.graph.nodes[cm]["args"] == ["anders"])
+
 # ---- keuzelijst ---------------------------------------------------------------------------------
 check("suggesties: prefix", [x[0] for x in suggestions("cli")] == ["clip"])
 check("suggesties: leeg en na spatie niets", suggestions("") == [] and suggestions("clip ") == [] and suggestions("clip 0") == [])
