@@ -125,6 +125,11 @@ tekstmodus
       elke aanroep houdt wel zijn eigen toestand (delays, filters)
     - hernoemen naar een nieuwe naam maakt een losse kopie; hernoemen naar een bestaande naam neemt die inhoud over (met waarschuwing)
     - oude patches met verschillende subpatches onder dezelfde naam: bij het laden krijgt de tweede naam_2
+    - een sub staat altijd los (geen sub in een sub), maar mag wel andere subs aanroepen; zichzelf aanroepen kan niet
+    - een sub die nergens aangeroepen wordt bestaat in de nodes niet: de editor meldt dat
+    - een subpatch-naam die ook een functie is (metro) krijgt in de tekst een nummer (metro1); in de nodes blijft hij metro
+    - de standen van bedieningsboxen in een subpatch zijn per aanroep eigen (alleen de inhoud wordt gedeeld)
+    - een lus door een subpatch zonder vertraging (kan in de nodes) krijgt in de tekst een sample vertraging; de editor waarschuwt
 * for loops:
     - `for i in 0..8 { dac(i + 2) = dsy.svf(adc(i + 2), 200 * (i + 1), 0.5) }`
     - het aantal herhalingen ligt vast bij het compileren (geen signaal); de loop wordt uitgerold tot N kopieën

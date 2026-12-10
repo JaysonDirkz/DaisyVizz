@@ -249,11 +249,78 @@ check("nieuwe box: nieuwe uid, bij zijn buren gezet", len(b.new) == 1 and b.new[
 src = "a, , c = dsy.svf(x - -0.5, , 2)\ny = (a + c) * -(b ? 1 : 2)\nz = 1e-05 * add(, 3)\n"
 check("printen is stabiel", print_program(parse(print_program(parse(src)))) == print_program(parse(src)), print_program(parse(src)))
 
-# patches van de gebruiker (als ze naast deze repository staan): heen-en-terug zonder subpatches
+# ---- subpatches ------------------------------------------------------------------------------------------------------------
+from compiler import def_key, flatten, walk_patchers  # noqa: E402
+
+SUBTXT = """sub verb(time, mix) {
+    d = dsy.delay(in(2), time)
+    return d * mix, d
+}
+
+l, r = verb(adc(0), 0.3, 0.5)
+dac(0) = l
+dac(1) = r
+x = verb(adc(1), 0.2)
+dac(2) = x[1]
+"""
+b = text_to_graph(SUBTXT)
+pat = [n for _p, _g, n in walk_patchers(b.graph)]
+check("sub: twee subpatch-boxes met de naam en dezelfde inhoud", len(pat) == 2 and all(n["args"] == ["verb"] for n in pat)
+      and def_key(pat[0]["sub"]) == def_key(pat[1]["sub"]))
+sub0 = pat[0]["sub"]
+check("sub: parameters + in(2) = 3 inlets, return = 2 outlets",
+      sorted(names(sub0).values()).count("inlet") == 3 and sorted(names(sub0).values()).count("outlet") == 2)
+check("sub: inlets heten naar de parameters", [sub0.nodes[u].get("name") for u in sorted(sub0.nodes)
+                                              if names(sub0)[u] == "inlet"][:2] == ["time", "mix"])
+check("sub: compileert", not isinstance(program(b.graph), str), program(b.graph))
+t = roundtrip(b.graph, "sub: heen-en-terug")
+check("sub: de tekst heeft een sub-blok", t.startswith("sub verb(") and "return" in t, t)
+b2 = text_to_graph(SUBTXT.replace("d * mix", "d * mix * 2"), b.graph, b.keys)
+pat2 = [n for _p, _g, n in walk_patchers(b2.graph)]
+check("sub bewerken: alle subpatch-boxes veranderen mee, uid's blijven",
+      def_key(pat2[0]["sub"]) == def_key(pat2[1]["sub"]) and set(b2.graph.nodes) == set(b.graph.nodes)
+      and set(pat[0]["sub"].nodes) <= set(pat2[0]["sub"].nodes))
+b3 = text_to_graph("sub leeg(a) {\n    return a\n}\ndac(0) = adc(0)\n")
+check("sub die nergens gebruikt wordt: gemeld", b3.unused == ["leeg"])
+check("geneste aanroep: sub in sub",
+      not isinstance(program(text_to_graph("sub a(x) {\n    return x * 2\n}\nsub b(x) {\n    return a(x) + 1\n}\ndac(0) = b(adc(0))\n").graph), str))
+check("out(n) = x in een sub", not isinstance(program(text_to_graph(
+    "sub s(x) {\n    out(1) = x * 2\n    out(0) = x\n}\nu, v = s(adc(0))\ndac(0) = v\n").graph), str))
+for txt, frag, ln in [
+        ("sub a(x) {\n    return a(x)\n}\ndac(0) = a(1)\n", "zichzelf", 2),
+        ("sub a(x) {\n    return x\n", "ontbreekt", 1),
+        ("return 1\n", "alleen in een sub", 1),
+        ("x = in(0)\n", "alleen in een sub", 1),
+        ("sub a(x) {\n    return x\n}\ndac(0) = a(1, 2)\n", "1 ingang", 4),
+        ("sub a(x) {\n    return x\n}\nsub a(y) {\n    return y\n}\n", "twee keer", 4),
+        ("sub a(x) {\n    out(0) = x\n    out(0) = x\n}\ndac(0) = a(1)\n", "twee keer", 3),
+        ("sub a(x, x) {\n    return x\n}\n", "twee keer", 1),
+        ("sub dac(x) {\n    return x\n}\n", "geen naam", 1),
+        ("}\n", "zonder sub", 1)]:
+    e = err(txt)
+    check(f"sub-fout: {frag}", e is not None and frag in str(e) and e.line == ln, (e, getattr(e, "line", None)))
+
+# een feedbackdraad door een subpatch heen blijft een sample vertraagd (ook in de platte graph)
+fb = text_to_graph("sub f(x) {\n    return x * 0.5\n}\ny = f(y + adc(0))\ndac(0) = y\n")
+flat = flatten(fb.graph)[0]
+check("feedback door een sub: compileert en is een sample vertraagd", not isinstance(program(fb.graph), str)
+      and len(flat.analyze().broken) == 1, flat.analyze().broken)
+roundtrip(fb.graph, "feedback door een sub: heen-en-terug")
+
+# een naam die een functie is (metro) blijft de naam van het subpatch, ook al heet hij in de tekst metro1
+g = text_to_graph("sub m(x) {\n    return x + 1\n}\ndac(0) = m(adc(0))\n").graph
+for _p, _g, n in walk_patchers(g):
+    n["args"] = ["metro"]
+t, keys = graph_to_text(g)
+g2 = text_to_graph(t, g, keys).graph
+check("subnaam die een functie is: metro1 in de tekst, metro in de nodes",
+      "sub metro1(" in t and [n["args"] for _p, _g, n in walk_patchers(g2)] == [["metro"]] and program(g2) == program(g), t)
+
+# patches van de gebruiker (als ze naast deze repository staan): heen-en-terug
 for f in sorted((ROOT.parent / "projects").glob("*/*.json")):
     try:
         data = json.loads(f.read_text(encoding="utf-8"))
-        if data.get("version") != 2 or "patcher" in json.dumps(data):
+        if data.get("version") != 2:
             continue
         g = Graph.from_dict(data)
     except Exception:

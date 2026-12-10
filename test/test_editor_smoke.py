@@ -1187,6 +1187,13 @@ edt.cv.set_graph(editor.Graph.from_dict({"version": 2, "nodes": [{"uid": 5, "typ
 tframe()
 check("een andere patch laden in de tekstmodus: de tekst volgt", fake.values["code"] == "dac(2) = adc(1)\n", fake.values["code"])
 
+type_code("sub half(x) {\n    return x * 0.5\n}\ndac(0) = half(adc(0))\ndac(1) = half(adc(1))\n")
+pats = [n for n in edt.cv.root.nodes.values() if n.get("sub") is not None]
+check("sub in de tekst: twee subpatch-boxes", len(pats) == 2 and all(n["args"] == ["half"] for n in pats), pats)
+type_code("sub ongebruikt(x) {\n    return x\n}\ndac(0) = adc(0)\n")
+check("sub die nergens gebruikt wordt: melding", "ongebruikt" in edt.note, edt.note)
+tkey(editor.KEY_T, ctrl=True)
+
 # darkmode-schakelaar: canvaskleuren wisselen en de keuze wordt onthouden
 check("standaard licht, typcursor zwart", editor.BG == editor.PALETTES["licht"]["BG"] and editor.CURSOR == (0, 0, 0, 255))
 edk = editor.Editor(); edk.build(); edk.link = None

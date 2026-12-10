@@ -650,6 +650,48 @@ check("samennemen: de blokdraad gaat mee het subpatch in", len(sub_.block_delays
 from compiler import Graph as G3, Device as D3  # noqa: E402
 check("blokdraad in een subpatch: compileert", D3().compile(G3.from_dict(cv.root.to_dict())) is not None)
 
+# ---- subpatches met dezelfde naam delen hun inhoud --------------------------------------------------------------------
+from compiler import def_key, share_subpatches  # noqa: E402
+cv = Canvas()
+qa = make(cv, "adc 0", 10, 10); qm = make(cv, "* 0.5", 10, 80); qk = make(cv, "knob", 120, 10); qd = make(cv, "dac 0", 10, 200)
+cv.graph.connect(qa, qm, 0); cv.graph.connect(qk, qm, 1); cv.graph.connect(qm, qd, 0)
+cv.sel = {qm, qk}
+cv.encapsulate()
+P1 = next(u for u, n in cv.graph.nodes.items() if n.get("sub") is not None)
+pname = cv.graph.nodes[P1]["args"][0]
+cv.sel = {P1}; cv.copy_selection(); cv.paste()
+P2 = next(u for u, n in cv.graph.nodes.items() if n.get("sub") is not None and u != P1)
+check("geplakt subpatch: zelfde naam en inhoud", cv.graph.nodes[P2]["args"] == [pname]
+      and def_key(cv.graph.nodes[P1]["sub"]) == def_key(cv.graph.nodes[P2]["sub"]))
+cv.enter(P1)
+make(cv, "abs", 200, 200)
+cv.leave()
+s1, s2 = cv.graph.nodes[P1]["sub"], cv.graph.nodes[P2]["sub"]
+check("box erbij in het ene subpatch: ook in het andere", len(s1.nodes) == len(s2.nodes) and def_key(s1) == def_key(s2),
+      (sorted(TYPES_BY_NAME(n) for n in s2.nodes.values())))
+k1 = next(u for u, n in s1.nodes.items() if TYPES_BY_NAME(n) == "knob")
+s1.nodes[k1]["val"] = 0.9
+cv.enter(P1); make(cv, "neg", 300, 200); cv.leave()
+s2 = cv.graph.nodes[P2]["sub"]
+check("de stand van een knop is per subpatch-box eigen", s2.nodes[k1].get("val") != 0.9 and cv.graph.nodes[P1]["sub"].nodes[k1]["val"] == 0.9)
+cv.undo()
+check("ongedaan maken: in beide weer zonder de neg", all(sum(TYPES_BY_NAME(n) == "neg" for n in cv.graph.nodes[P]["sub"].nodes.values()) == 0
+                                                       for P in (P1, P2)))
+cv.begin_edit(P2); check("andere naam: eigen definitie", cv.commit_edit("patcher apart") and cv.graph.nodes[P2]["args"] == ["apart"])
+cv.enter(P2); make(cv, "neg", 300, 260); cv.leave()
+check("na hernoemen gaat een wijziging niet meer naar de ander",
+      def_key(cv.graph.nodes[P1]["sub"]) != def_key(cv.graph.nodes[P2]["sub"]))
+cv.begin_edit(P2); cv.commit_edit(f"patcher {pname}")
+check("hernoemen naar een bestaande naam: neemt die inhoud over (met melding)",
+      def_key(cv.graph.nodes[P1]["sub"]) == def_key(cv.graph.nodes[P2]["sub"]) and "bestond al" in cv.msg, cv.msg)
+g = Graph.from_dict(cv.root.to_dict())
+P2g = g.nodes[P2]
+P2g["sub"].add_node("neg", [], (400, 400))
+msgs = share_subpatches(g)
+check("laden: zelfde naam met andere inhoud krijgt naam_2", g.nodes[P2]["args"] == [pname + "_2"] and msgs, (g.nodes[P2]["args"], msgs))
+cv.set_graph(g)
+check("set_graph laat een al gelijkgetrokken patch met rust", cv.graph.nodes[P2]["args"] == [pname + "_2"] and not cv.msg)
+
 # ---- keuzelijst ---------------------------------------------------------------------------------
 check("suggesties: prefix", [x[0] for x in suggestions("cli")] == ["clip"])
 check("suggesties: leeg en na spatie niets", suggestions("") == [] and suggestions("clip ") == [] and suggestions("clip 0") == [])

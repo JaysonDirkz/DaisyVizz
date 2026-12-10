@@ -43,7 +43,7 @@ from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WID
 from link import SerialLink, list_port_names, list_port_labels
 import protocol as proto
 from protocol import SPEC
-from textmode import TextError, graph_to_text, text_to_graph
+from textmode import TextError, graph_to_text, main_key, text_changes, text_to_graph
 
 CANVAS_MARGIN = 300                   # lege ruimte rechts/onder de laatste box (wereldcoordinaten)
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.3, 3.0, 1.1
@@ -1741,6 +1741,8 @@ class Editor:
         dpg.set_value("code", text)
         self.tm_keys, self._tm_root, self._code_at, self.tm_err = keys, self.cv.root, None, None
         dpg.set_value(self.code_err, "")
+        if any(n.get("sub") is not None for n in self.cv.root.nodes.values()) and text_changes(self.cv.root, text, keys):
+            self.set_msg("let op: een lus door een subpatch zonder vertraging krijgt in de tekst een sample vertraging", True)
         self._panel_key = None
         return True
 
@@ -1775,6 +1777,8 @@ class Editor:
         self.tm_keys = built.keys
         if cv._key(root.to_dict()) != before:
             self.mark_dirty()
+        if built.unused:
+            self.set_msg(f"sub {', '.join(built.unused)} wordt nergens gebruikt: in de nodes bestaat hij niet", True)
         return True
 
     def update_text_mode(self):
@@ -1792,7 +1796,7 @@ class Editor:
     def update_panel(self):
         """Het paneel met de bedieningsboxen naast de tekst: opbouwen als er andere zijn, en de standen bijwerken."""
         g, cv = self.cv.root, self.cv
-        order = {u: k for k, u in enumerate(self.tm_keys.values())}
+        order = {u: k for k, (key, u) in enumerate((k, u) for k, u in self.tm_keys.items() if main_key(k))}
         ws = sorted((u for u, n in g.nodes.items() if TYPES[n["type"]].get("widget") or TYPES[n["type"]]["name"] == "num"),
                     key=lambda u: (order.get(u, 1e9), u))
         key = tuple((u, g.nodes[u]["type"], tuple(g.nodes[u]["args"]), g.nodes[u].get("name"), cv.widget_midi_label(u))

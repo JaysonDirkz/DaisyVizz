@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-from compiler import LEARN_WIDGETS, midi_bind
+from compiler import LEARN_WIDGETS, midi_bind, share_subpatches, sub_name
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of
 from protocol import SPEC
 import router
@@ -361,6 +361,7 @@ class Canvas:
         self._routes = (None, {})  # (sleutel van de indeling, {draad: punten}): alle routes van de zichtbare graph
         self._route_cache = {}    # (graph, draad) -> (p, q, boxes in het zoekgebied, gebied, punten)
         self._rect_memo = {}      # (graph, uid) -> (sleutel, rechthoek)
+        self._renamed = []        # paden van subpatches die in de lopende bewerking een andere naam kregen
 
     @property
     def sel_link(self):
@@ -421,6 +422,9 @@ class Canvas:
         self.graph = graph
         self.sel, self.sel_links, self.edit, self.drag, self.msg = set(), set(), None, None, ""
         self.undo_stack, self.redo_stack, self._pre = [], [], None
+        msgs = share_subpatches(graph)                     # oude patch: zelfde naam met een andere inhoud -> eigen naam
+        if msgs:
+            self.msg = msgs[-1]
 
     # ---- ongedaan maken ---------------------------------------------------------------------
     UNDO_MAX = 100
@@ -438,10 +442,28 @@ class Canvas:
 
     def _end(self):
         pre, self._pre = self._pre, None
+        renamed, self._renamed = self._renamed, []
         if pre is not None and self._key(pre) != self._key(self.root.to_dict()):
+            self._share(renamed)
             self.undo_stack.append(pre)
             del self.undo_stack[:-self.UNDO_MAX]
             self.redo_stack.clear()
+
+    def _share(self, renamed):
+        """Subpatches met dezelfde naam zijn een definitie: wat in het geopende subpatch (en de subpatches eromheen)
+        veranderde, gaat naar alle andere met die naam (in dezelfde ongedaan-maakstap)."""
+        edited = [tuple(self.path[:k]) for k in range(len(self.path), 0, -1)]
+        if not edited and not renamed and not any(n.get("sub") is not None for n in self.root.nodes.values()):
+            return
+        before = self._key(self.root.to_dict())
+        try:
+            msgs = share_subpatches(self.root, edited, renamed)
+        except (KeyError, IndexError):
+            return
+        if msgs:
+            self.msg = msgs[-1]
+        if self._key(self.root.to_dict()) != before:
+            self.events.append(("structure",))
 
     def _restore(self, data):
         def keep_vals(old, new):                           # schuifstanden blijven zoals ze nu zijn (ook in subpatches)
@@ -1818,6 +1840,9 @@ class Canvas:
             self.events.append(("structure",))
         else:
             node = self.graph.nodes[ed.uid]
+            if node.get("sub") is not None and spec["kind"] == "sub" and sub_name(node) != next(
+                    (a for a in args if isinstance(a, str)), None):
+                self._renamed.append(tuple(self.path) + (ed.uid,))    # andere naam: zie _share
             if node["type"] != spec["id"]:
                 node["type"], node["args"] = spec["id"], args
                 node.pop("val", None)

@@ -14,11 +14,12 @@ Boxes houden hun uid bij het omschakelen: parser en generator geven elke box een
 expressie). Een box met dezelfde sleutel en hetzelfde type krijgt bij het lezen de uid, plek en stand van de oude box, zodat
 de toestand op de MCU (delays, filters, tellers) blijft.
 """
+import heapq
 import math
 import re
 
-from compiler import (LOOKUP, TYPES, Graph, GraphError, arg_slots, delay_late, mc_args_error, mc_role, n_inputs_of,
-                      n_outlets_of)
+from compiler import (FLAT_BASE, LOOKUP, TYPES, Device, Graph, GraphError, arg_slots, copy_def, delay_late, flatten,
+                      mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, sub_name, walk_patchers)
 
 # ---- namen ---------------------------------------------------------------------------------------------------------------
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -127,6 +128,18 @@ class Bare(Node):
         self.call, self.line = call, line
 
 
+class Return(Node):
+    """return a, , c: de uitgangen van een sub (een lege plek laat die uitgang open)."""
+    def __init__(self, exprs, line=0):
+        self.exprs, self.line = list(exprs), line
+
+
+class SubDef(Node):
+    """sub naam(a, b) { ... }: een subpatch; de parameters zijn de inlets, return (of out(n) = x) de outlets."""
+    def __init__(self, name, params, body, line=0):
+        self.name, self.params, self.body, self.line = name, list(params), list(body), line
+
+
 def children(e):
     """De deelexpressies van e, met hun plek (voor de sleutels)."""
     if isinstance(e, Call):
@@ -140,19 +153,26 @@ def children(e):
     return []
 
 
-def assign_keys(stmts):
+def assign_keys(stmts, prefix=()):
     """Geeft elke regel en elk stuk expressie een sleutel. Parser en generator gebruiken dezelfde regels, zodat een box na
-    heen en weer schakelen dezelfde sleutel heeft."""
+    heen en weer schakelen dezelfde sleutel heeft. Regels in een sub krijgen ("sub", naam) ervoor."""
     seen = {}
     for st in stmts:
-        if isinstance(st, Assign):
-            base = ("=", ",".join(t or "" for t in st.targets))
+        if isinstance(st, SubDef):
+            st.key = ("sub", st.name)
+            assign_keys(st.body, ("sub", st.name))
+            continue
+        if isinstance(st, Return):
+            base = prefix + ("ret",)
+            exprs = list(st.exprs)
+        elif isinstance(st, Assign):
+            base = prefix + ("=", ",".join(t or "" for t in st.targets))
             exprs = [st.expr]
         elif isinstance(st, Sink):
-            base = ("<-", print_expr(st.call))
+            base = prefix + ("<-", print_expr(st.call))
             exprs = [st.call, st.expr]
         else:
-            base = ("()", print_expr(st.call))
+            base = prefix + ("()", print_expr(st.call))
             exprs = [st.call]
         n = seen.get(base, 0)
         seen[base] = n + 1
@@ -163,7 +183,8 @@ def assign_keys(stmts):
             for k, c in children(e):
                 walk(c, path + (k,))
         for i, e in enumerate(exprs):
-            walk(e, (i,) if isinstance(st, Sink) else ())
+            if e is not None:
+                walk(e, (i,) if isinstance(st, (Sink, Return)) else ())
 
 
 # ---- lezen: tekst -> syntaxboom ----------------------------------------------------------------------------------------------
@@ -232,16 +253,76 @@ class Parser:
             if self.peek()[0] == "nl":
                 self.next()
                 continue
-            stmts.append(self.statement())
+            if self.at("}"):
+                raise TextError("'}' zonder sub ervoor", self.peek()[2])
+            if self.peek()[0] == "name" and self.peek()[1] == "sub" and self.peek(1)[0] == "name":
+                stmts.append(self.subdef())
+            else:
+                stmts.append(self.statement())
         return stmts
 
+    def subdef(self):
+        line = self.next()[2]
+        name = self.next()[1]
+        if "." in name or name in KEYWORDS or name in PREFIXES or name.lower() in FUNCS:
+            raise TextError(f"'{name}' kan geen naam van een sub zijn", line)
+        self.expect("(")
+        params = []
+        while not self.at(")"):
+            t = self.next()
+            if t[0] != "name" or "." in t[1] or t[1] in KEYWORDS or t[1] in PREFIXES:
+                raise TextError("naam van een ingang verwacht", t[2])
+            if t[1] in params:
+                raise TextError(f"ingang '{t[1]}' staat er twee keer", t[2])
+            params.append(t[1])
+            if self.at(","):
+                self.next()
+            elif not self.at(")"):
+                raise TextError("',' of ')' verwacht", self.peek()[2])
+        self.expect(")")
+        self.expect("{")
+        body = []
+        while True:
+            t = self.peek()
+            if t[0] == "end":
+                raise TextError(f"sub {name}: '}}' ontbreekt", line)
+            if t[0] == "nl":
+                self.next()
+                continue
+            if self.at("}"):
+                self.next()
+                self.end_of_line()
+                break
+            if t[0] == "name" and t[1] == "sub" and self.peek(1)[0] == "name":
+                raise TextError("een sub in een sub kan niet; zet hem erbuiten", t[2])
+            body.append(self.statement())
+        return SubDef(name, params, body, line)
+
     def end_of_line(self):
+        if self.at("}"):                                   # het einde van een sub mag direct na een regel komen
+            return
         t = self.next()
         if t[0] not in ("nl", "end"):
             raise TextError(f"onverwacht '{t[1]}' (een opdracht per regel)", t[2])
 
     def statement(self):
         line = self.peek()[2]
+        if self.peek()[0] == "name" and self.peek()[1] == "return":
+            self.next()
+            exprs = []
+            if self.peek()[0] not in ("nl", "end") and not self.at("}"):
+                while True:
+                    if self.at(",") or self.peek()[0] in ("nl", "end") or self.at("}"):
+                        exprs.append(None)
+                    else:
+                        exprs.append(self.expr())
+                    if self.at(","):
+                        self.next()
+                        continue
+                    break
+            if not self.at("}"):
+                self.end_of_line()
+            return Return(exprs, line)
         # doelen: naam? (, naam?)* =      (een lege plek slaat een uitgang over)
         j, names, ok, want_name = 0, [], False, True
         while True:
@@ -442,7 +523,16 @@ def _print(e):
     raise TypeError(e)
 
 
-def print_stmt(st):
+def print_stmt(st, indent=""):
+    if isinstance(st, SubDef):
+        body = "".join(print_stmt(b, "    ") + "\n" for b in st.body)
+        return f"{indent}sub {st.name}({', '.join(st.params)}) {{\n{body}}}"
+    if isinstance(st, Return):
+        return indent + ("return " + ", ".join("" if e is None else print_expr(e) for e in st.exprs).strip()).rstrip()
+    return indent + _print_stmt(st)
+
+
+def _print_stmt(st):
     if isinstance(st, Assign):
         return f"{', '.join(t or '' for t in st.targets).strip()} = {print_expr(st.expr)}"
     if isinstance(st, Sink):
@@ -451,7 +541,12 @@ def print_stmt(st):
 
 
 def print_program(stmts):
-    return "".join(print_stmt(s) + "\n" for s in stmts)
+    out = []
+    for k, s in enumerate(stmts):
+        out.append(print_stmt(s) + "\n")
+        if isinstance(s, SubDef) and k + 1 < len(stmts):
+            out.append("\n")
+    return "".join(out)
 
 
 # ---- tekst -> graph ----------------------------------------------------------------------------------------------------------
@@ -459,24 +554,69 @@ KEEP = ("pos", "w", "h", "val", "learn")             # wat een box van zijn oude
 
 
 class Built:
-    """Resultaat van text_to_graph: de graph, sleutel -> uid, en uid -> regel (voor foutmeldingen)."""
-    def __init__(self, graph, keys, lines, new):
-        self.graph, self.keys, self.lines, self.new = graph, keys, lines, new
+    """Resultaat van text_to_graph: de graph, sleutel -> uid, uid -> regel (voor foutmeldingen), de nieuwe boxes (in het
+    hoofdpatch) en de namen van subs die nergens gebruikt worden (die verdwijnen in de nodes)."""
+    def __init__(self, graph, keys, lines, new, unused=()):
+        self.graph, self.keys, self.lines, self.new, self.unused = graph, keys, lines, new, list(unused)
+
+
+class _Shared:
+    """Wat de builders van het hoofdpatch en van de subs delen."""
+    def __init__(self, old_root, old_keys, defs):
+        self.old_root = old_root or Graph()
+        self.old_keys = old_keys or {}
+        self.defs = defs                         # naam -> SubDef
+        self.built = {}                          # naam -> Graph (de inhoud van de sub)
+        self.stack = []
+        self.keys = {}
+        self.old_defs = {}                       # naam -> de oude inhoud (van de eerste subpatch-box met die naam)
+        self.real = {k[1]: v for k, v in self.old_keys.items() if isinstance(k, tuple) and k[:1] == ("subname",)}
+        alias = {v: k for k, v in self.real.items()}
+        self.keys.update({("subname", k): v for k, v in self.real.items()})
+        for _p, _g, n in walk_patchers(self.old_root):
+            nm = sub_name(n)
+            nm = alias.get(nm, nm)                     # de naam in de tekst (metro -> metro1: metro is een functie)
+            if nm and nm not in self.old_defs:
+                self.old_defs[nm] = n["sub"]
+
+    def build(self, name, line):
+        if name in self.built:
+            return self.built[name]
+        if name in self.stack:
+            raise TextError(f"sub {name} gebruikt zichzelf", line)
+        d = self.defs[name]
+        self.stack.append(name)
+        b = _Builder(self, self.old_defs.get(name), sub=name)
+        for k, p in enumerate(d.params):
+            uid = b.inlet(k, d.line)
+            b.g.nodes[uid]["name"] = p
+            b.env[p] = ("node", uid)
+        for st in d.body:
+            b.statement(st)
+        g = b.finish()
+        place_ports(g, b.inlets, b.outlets, b.new)
+        place_new(g, [u for u in b.new if TYPES[g.nodes[u]["type"]]["kind"] != "port"])
+        self.stack.pop()
+        self.built[name] = g
+        return g
 
 
 class _Builder:
-    def __init__(self, old, old_keys):
+    def __init__(self, shared, old, sub=None):
+        self.sh = shared
         self.old = old or Graph()
-        self.old_keys = old_keys or {}
+        self.sub = sub                       # de naam van de sub die hier gebouwd wordt, of None (hoofdpatch)
         self.g = Graph()
         self.g._next_uid = max(1, self.old._next_uid)
-        self.keys, self.lines, self.used, self.new = {}, {}, set(), []
+        self.lines, self.used, self.new = {}, set(), []
         self.env = {}                 # naam -> binding: ("node", uid) | ("out", uid, uitgang) | ("pend", naam, attr)
         self.wires = []               # (bron-waarde, doel-uid, ingang, regel)
+        self.inlets, self.outlets = {}, {}   # nummer -> uid (alleen in een sub)
+        self.assigned = set()                # uitgangen die al een waarde kregen
 
     # -- boxes
     def make(self, spec, args, key, line):
-        cand = self.old_keys.get(key)
+        cand = self.sh.old_keys.get(key)
         on = self.old.nodes.get(cand) if cand is not None else None
         if on is not None and on["type"] == spec["id"] and cand not in self.used and cand not in self.g.nodes:
             uid = cand
@@ -488,15 +628,38 @@ class _Builder:
         n = {"type": spec["id"], "args": list(args), "pos": (0, 0)}
         if on is not None:
             n.update({k: on[k] for k in KEEP if on.get(k) is not None})
+            if on.get("sub") is not None:
+                n["sub"] = on["sub"]                         # voor de standen in deze subpatch-box (copy_def)
         self.g.nodes[uid] = n
         if key is not None:
-            self.keys[key] = uid
+            self.sh.keys[key] = uid
         self.lines[uid] = line
+        return uid
+
+    def inlet(self, k, line):
+        if k not in self.inlets:
+            for j in range(k + 1):
+                if j not in self.inlets:
+                    self.inlets[j] = self.make(LOOKUP["inlet"], [], ("sub", self.sub, "in", j), line)
+        return self.inlets[k]
+
+    def outlet_port(self, k, line, name=None):
+        if not self.sub:
+            raise TextError("out(n) en return kunnen alleen in een sub", line)
+        if k in self.assigned:
+            raise TextError(f"uitgang {k} krijgt twee keer een waarde", line)
+        self.assigned.add(k)
+        for j in range(k + 1):                             # lagere nummers bestaan ook (open), anders schuift de telling
+            if j not in self.outlets:
+                self.outlets[j] = self.make(LOOKUP["outlet"], [], ("sub", self.sub, "out", j), line)
+        uid = self.outlets[k]
+        if name:
+            self.g.nodes[uid]["name"] = name
         return uid
 
     # -- waarden
     def value(self, e):
-        """("lit", v) | ("str", s) | ("node", uid) | ("out", uid, uitgang) | ("pend", naam, attr), met blk-vlag."""
+        """("lit", v) | ("str", s) | ("node", uid) | ("out", uid, uitgang) | ("pend", naam, attr) | ("blk", waarde)."""
         if isinstance(e, Num):
             return ("lit", e.v)
         if isinstance(e, Str):
@@ -517,13 +680,20 @@ class _Builder:
                 raise TextError("alleen een box met meerdere uitgangen heeft .naam of [nummer]", e.line)
             return ("out", b[1], self.outlet(b[1], e.attr, e.line))
         if isinstance(e, Call):
-            if e.fn.lower() == "blk":
+            fn = e.fn.lower()
+            if fn == "blk":
                 if len(e.args) != 1 or e.args[0] is None or e.named:
                     raise TextError("blk(x) heeft precies een ingang", e.line)
                 v = self.value(e.args[0])
                 if v[0] not in ("node", "out", "pend"):
                     raise TextError("blk() werkt alleen op een draad", e.line)
                 return ("blk", v)
+            if fn == "in" and e.fn not in self.sh.defs:
+                if not self.sub:
+                    raise TextError("in(n) kan alleen in een sub", e.line)
+                if len(e.args) != 1 or not isinstance(e.args[0], Num) or e.args[0].v != int(e.args[0].v) or e.args[0].v < 0:
+                    raise TextError("in(n): n is het nummer van de ingang (0, 1, ...)", e.line)
+                return ("node", self.inlet(int(e.args[0].v), e.line))
             return ("node", self.call(e))
         if isinstance(e, Op):
             vals = [self.value(o) for o in e.operands]
@@ -544,17 +714,27 @@ class _Builder:
         k = n_outlets_of(n, spec)
         if isinstance(attr, int):
             if not 0 <= attr < k:
-                raise TextError(f"{text_name(spec)} heeft {k} uitgang(en)", line)
+                raise TextError(f"{self.fn_name(n)} heeft {k} uitgang(en)", line)
             return attr
-        names = [o["name"] for o in spec["outs"]]
+        names = out_names(n)
         if attr not in names:
-            raise TextError(f"{text_name(spec)} heeft geen uitgang '{attr}'" +
-                            (f" (wel: {', '.join(names)})" if names else ""), line)
+            known = [x for x in names if x]
+            raise TextError(f"{self.fn_name(n)} heeft geen uitgang '{attr}'" + (f" (wel: {', '.join(known)})" if known else ""), line)
         return names.index(attr)
+
+    @staticmethod
+    def fn_name(n):
+        sp = TYPES[n["type"]]
+        return sub_name(n) or "subpatch" if sp["kind"] == "sub" else text_name(sp)
 
     # -- een box uit een aanroep
     def call(self, e, first=None):
-        spec = FUNCS.get(e.fn.lower())
+        if e.fn in self.sh.defs:
+            return self.instance(e, first)
+        fn = e.fn.lower()
+        if fn in ("in", "out", "blk"):
+            raise TextError(f"{fn}(...) kan hier niet", e.line)
+        spec = FUNCS.get(fn)
         if spec is None:
             raise TextError(f"onbekende functie '{e.fn}'", e.line)
         args = list(e.args)
@@ -567,12 +747,44 @@ class _Builder:
         named = {k: (v, self.value(v)) for k, v in e.named.items()}
         return self.node_from(spec, pairs, named, e)
 
+    def instance(self, e, first=None):
+        """Een aanroep van een sub: een subpatch-box met (een kopie van) de inhoud van de sub."""
+        name = e.fn
+        defg = self.sh.build(name, e.line)
+        params = self.sh.defs[name].params
+        n_in = len(ports_of(defg, "inlet"))
+        args = ([first] if first is not None else []) + list(e.args)
+        if len(args) > n_in:
+            raise TextError(f"{name} heeft {n_in} ingang(en)", e.line)
+        ins = [(a, None if a is None else self.value(a)) for a in args] + [(None, None)] * (n_in - len(args))
+        for k, v in e.named.items():
+            if k not in params:
+                raise TextError(f"{name} heeft geen ingang '{k}'", e.line)
+            i = params.index(k)
+            if ins[i][1] is not None:
+                raise TextError(f"ingang '{k}' staat er twee keer", e.line)
+            ins[i] = (v, self.value(v))
+        uid = self.make(LOOKUP["patcher"], [self.sh.real.get(name, name)], e.key, e.line)
+        node = self.g.nodes[uid]
+        node.setdefault("sub", Graph())
+        copy_def(defg, node)
+        for i, (ex, v) in enumerate(ins):
+            if v is None:
+                continue
+            if v[0] == "str":
+                raise TextError(f"{name}: tekst kan niet als ingang", e.line)
+            if v[0] == "lit":
+                cu = self.make(LOOKUP["const"], [v[1]], ex.key, ex.line)
+                v = ("node", cu)
+            self.wires.append((v, uid, i, ex.line if ex is not None else e.line))
+        return uid
+
     def node_from(self, spec, pairs, named, e):
         line = e.line
         kind, role = spec["kind"], mc_role(spec)
         tn = text_name(spec)
         if kind in ("sub", "port"):
-            raise TextError(f"{tn}: subpatches komen in de tekstmodus via sub ... {{ }}", line)
+            raise TextError(f"{tn}: schrijf een subpatch als sub naam(...) {{ }}, in(n) en out(n) = x", line)
         strs = []
         while pairs and pairs[0][1] is not None and pairs[0][1][0] == "str":
             strs.append(pairs.pop(0)[1][1])
@@ -590,16 +802,14 @@ class _Builder:
             n_in = len(inputs)
             ins, rest = pairs[:n_in], pairs[n_in:]
         ins = ins + [(None, None)] * (n_in - len(ins))
-        # ingangen bij naam
-        for k, (ex, v) in named.items():
+        for k, (ex, v) in named.items():                   # ingangen bij naam
             idx = next((i for i, inp in enumerate(inputs) if inp["name"] == k), None) if role != "combine" else None
             if idx is None:
                 raise TextError(f"{tn} heeft geen ingang '{k}'", line)
             if ins[idx][1] is not None:
                 raise TextError(f"ingang '{k}' staat er twee keer", line)
             ins[idx] = (ex, v)
-        # getallen achter de ingangen: imm en nums, of de kanalen van een mc-box
-        nums = []
+        nums = []                                          # getallen achter de ingangen: imm en nums, of de kanalen
         for ex, v in rest:
             if v is None or v[0] != "lit":
                 raise TextError(f"{tn} heeft {n_in} ingang(en); daarna komen alleen getallen", line)
@@ -612,9 +822,7 @@ class _Builder:
             if v[0] == "lit":
                 if role is None and inputs[i]["arg"]:
                     lits[i] = v[1]
-                elif spec.get("hidden_inputs"):
-                    pass
-                else:
+                elif not spec.get("hidden_inputs"):
                     consts.append((i, ex, v[1]))             # een getal op een ingang zonder argument: een const-box
             elif spec.get("hidden_inputs"):
                 raise TextError(f"{tn}: {inputs[i]['name']} moet een getal zijn", line)
@@ -626,9 +834,8 @@ class _Builder:
             args += nums
         else:
             slots = arg_slots(spec)
-            has_tail = bool(nums)
             last = max([k for k, i in enumerate(slots) if i in lits], default=-1)
-            if has_tail:
+            if nums:
                 last = len(slots) - 1
             for k in range(last + 1):
                 i = slots[k]
@@ -655,8 +862,30 @@ class _Builder:
                 self.wires.append((v, uid, i, ex.line if ex is not None else line))
         return uid
 
+    def port_value(self, ex, line):
+        """De waarde voor een outlet: een getal wordt een const-box."""
+        v = self.value(ex)
+        if v[0] == "lit":
+            v = ("node", self.make(LOOKUP["const"], [v[1]], ex.key, ex.line))
+        elif v[0] == "str":
+            raise TextError("tekst kan niet naar een uitgang", line)
+        elif v[0] == "blk":
+            raise TextError("blk() kan niet naar een uitgang van een sub", line)
+        return v
+
     # -- regels
     def statement(self, st):
+        if isinstance(st, Return):
+            if not self.sub:
+                raise TextError("return kan alleen in een sub", st.line)
+            for k, ex in enumerate(st.exprs):
+                if ex is None:
+                    self.outlet_port(k, st.line)
+                    continue
+                v = self.port_value(ex, st.line)
+                o = self.outlet_port(k, st.line, ex.name if isinstance(ex, Name) else None)
+                self.wires.append((v, o, 0, st.line))
+            return
         if isinstance(st, Assign):
             if len(st.targets) == 1:
                 t = st.targets[0]
@@ -666,7 +895,8 @@ class _Builder:
                 elif v[0] in ("str", "blk"):
                     raise TextError("blk() en tekst kunnen alleen als ingang" if v[0] == "blk" else "tekst kan niet in een naam",
                                     st.line)
-                if v[0] == "node" and isinstance(st.expr, (Num, Call, Op)):     # een box die op deze regel ontstaat
+                if v[0] == "node" and isinstance(st.expr, (Num, Call, Op)) and \
+                        TYPES[self.g.nodes[v[1]]["type"]]["kind"] != "port":      # een box die op deze regel ontstaat
                     self.g.nodes[v[1]]["name"] = t
                 elif v[0] == "out" and isinstance(st.expr, Member) and isinstance(st.expr.base, Call):
                     self.g.nodes[v[1]]["name"] = "," * v[2] + t
@@ -685,6 +915,14 @@ class _Builder:
                     self.env[t] = ("out", uid, j)
             return
         if isinstance(st, Sink):
+            if st.call.fn.lower() == "out" and st.call.fn not in self.sh.defs:
+                c = st.call
+                if len(c.args) != 1 or not isinstance(c.args[0], Num) or c.args[0].v != int(c.args[0].v) or c.args[0].v < 0:
+                    raise TextError("out(n) = x: n is het nummer van de uitgang (0, 1, ...)", st.line)
+                v = self.port_value(st.expr, st.line)
+                o = self.outlet_port(int(c.args[0].v), st.line)
+                self.wires.append((v, o, 0, st.line))
+                return
             self.call(st.call, first=st.expr)
             return
         self.call(st.call)
@@ -712,7 +950,7 @@ class _Builder:
         if v[0] == "node":
             n = self.g.nodes[v[1]]
             if n_outlets_of(n, TYPES[n["type"]]) == 0:
-                raise TextError(f"{text_name(TYPES[n['type']])} heeft geen uitgang", line)
+                raise TextError(f"{self.fn_name(n)} heeft geen uitgang", line)
             return v[1], 0, fwd
         return v[1], v[2], fwd
 
@@ -738,8 +976,9 @@ class _Builder:
                 g.block_delays.add(link)
             elif fwd:
                 forward.add(link)
-        ops = {u for u, n in g.nodes.items() if TYPES[n["type"]]["kind"] in ("op", "mc")}
-        want = {l for l in forward if l[0] in ops and l[1] in ops and not delay_late(g, l)}
+        kind = {u: TYPES[n["type"]]["kind"] for u, n in g.nodes.items()}
+        want = {l for l in forward if kind[l[0]] in ("op", "mc") and kind[l[1]] in ("op", "mc") and not delay_late(g, l)}
+        edge = {l for l in forward if kind[l[0]] in ("sub", "port") or kind[l[1]] in ("sub", "port")}   # via een subpatch
         try:
             g.fixed_delays = set()
             if _delayed(g) != want:
@@ -748,7 +987,16 @@ class _Builder:
                     raise TextError("de volgorde van de regels geeft een lus die niet klopt")
         except GraphError as e:
             raise TextError(str(e), self.lines.get(e.uid))
+        g.fixed_delays |= edge                              # de analyse van de platte graph ziet ze (flatten)
         return g
+
+
+def out_names(n):
+    """De namen van de uitgangen van een box (None = zonder naam, alleen [nummer])."""
+    sp = TYPES[n["type"]]
+    if sp["kind"] == "sub":
+        return [n["sub"].nodes[o].get("name") for o in ports_of(n["sub"], "outlet")]
+    return [o["name"] for o in sp["outs"]]
 
 
 def _delayed(g):
@@ -759,12 +1007,51 @@ def text_to_graph(text, old=None, old_keys=None):
     """Leest de tekst. old/old_keys: de vorige graph en zijn sleutels (uit graph_to_text of een vorige text_to_graph),
     zodat boxes hun uid, plek, stand en MIDI-learn houden. Gooit TextError."""
     stmts = parse(text)
-    b = _Builder(old, old_keys)
+    defs, main = {}, []
     for st in stmts:
+        if isinstance(st, SubDef):
+            if st.name in defs:
+                raise TextError(f"sub {st.name} staat er twee keer", st.line)
+            defs[st.name] = st
+        elif isinstance(st, Return):
+            raise TextError("return kan alleen in een sub", st.line)
+        else:
+            main.append(st)
+    sh = _Shared(old, old_keys, defs)
+    b = _Builder(sh, old)
+    for st in main:
         b.statement(st)
     g = b.finish()
     place_new(g, b.new)
-    return Built(g, b.keys, b.lines, b.new)
+    flat_check(g)
+    return Built(g, sh.keys, b.lines, b.new, [n for n in defs if n not in sh.built])
+
+
+def flat_check(g):
+    """Een lus van alleen z's (ook door subpatches heen) is een fout in de tekst."""
+    try:
+        flatten(g)[0].analyze()
+    except GraphError as e:
+        raise TextError(str(e))
+
+
+def place_ports(g, inlets, outlets, new):
+    """In- en uitgangen van een nieuwe sub: inlets bovenaan, outlets onderaan, van links naar rechts op nummer (de
+    volgorde van links naar rechts bepaalt welke ingang welke is). Bestaande poorten schuiven alleen op als de volgorde
+    anders niet klopt."""
+    for ports, top in ((inlets, True), (outlets, False)):
+        if not ports:
+            continue
+        others = [n["pos"] for u, n in g.nodes.items() if TYPES[n["type"]]["kind"] != "port" and u not in new]
+        y = max(10, min((p[1] for p in others), default=70) - 60) if top else max((p[1] for p in others), default=0) + 80
+        prev = None
+        for k in sorted(ports):
+            u = ports[k]
+            x, yy = g.nodes[u]["pos"] if u not in new else (40 + 140 * k, y)
+            if prev is not None and x <= prev:
+                x = prev + 100
+            g.nodes[u]["pos"] = (x, yy)
+            prev = x
 
 
 def place_new(g, new):
@@ -799,20 +1086,98 @@ def place_new(g, new):
 
 # ---- graph -> tekst ----------------------------------------------------------------------------------------------------------
 def _ident(s):
-    s = re.sub(r"[^A-Za-z0-9_]", "", s)
+    s = re.sub(r"[^A-Za-z0-9_]", "", s or "")
     return s if s and not s[0].isdigit() else "x" + s
 
 
+ORDERED = ("op", "mc", "delay", "sub")                 # boxes met een plek in de volgorde (een subpatch als geheel)
+
+
+def _levels(root):
+    """Volgorde en vertraagde draden per graph: het hoofdpatch en de eerste subpatch-box van elke naam. De platte graph
+    (zoals de MCU hem krijgt) bepaalt welke draden een sample vertraagd zijn; een subpatch staat op een plek in de volgorde.
+    Geeft ({id(graph): (volgorde, vertraagde draden)}, [(naam of None, inhoud, eerste box)])."""
+    prov = {}
+    flat, _owner = flatten(root, prov)
+    an = flat.analyze()
+    fpos = {u: k for k, u in enumerate(an.order)}
+    delayed = {}
+    for fl, path in prov.items():
+        if fl in an.broken:
+            for gid, l in path:
+                delayed.setdefault(gid, set()).add(l)
+    info, defs, seen = {}, [], set()
+
+    def first_pos(G, base):
+        out = []
+        for u, n in G.nodes.items():
+            f = u if base is None else (base + 1) * FLAT_BASE + u
+            if n.get("sub") is not None:
+                out += first_pos(n["sub"], f)
+            elif f in fpos:
+                out.append(fpos[f])
+        return out
+
+    def visit(G, base):
+        fid = (lambda u: u) if base is None else (lambda u: (base + 1) * FLAT_BASE + u)
+        kind = {u: TYPES[n["type"]]["kind"] for u, n in G.nodes.items()}
+        key = {}
+        for u, n in G.nodes.items():
+            if kind[u] == "sub":
+                key[u] = min(first_pos(n["sub"], fid(u)), default=10 ** 12)
+            elif kind[u] in ORDERED:
+                key[u] = fpos.get(fid(u), 10 ** 12)
+        bad = delayed.get(id(G), set())
+        succ, indeg = {u: [] for u in key}, {u: 0 for u in key}
+        for l in G.links:
+            s, d = l[0], l[1]
+            if s in key and d in key and s != d and l not in bad and l not in G.block_delays and not delay_late(G, l) \
+                    and kind[s] != "delay" and kind[d] != "delay":
+                succ[s].append(d)
+                indeg[d] += 1
+        heap = [(key[u], u) for u in key if indeg[u] == 0]
+        heapq.heapify(heap)
+        order, left = [], set(key)
+        while left:
+            if not heap:                                    # een lus zonder vertraging door een subpatch: kan niet als tekst
+                u = min(left, key=lambda u: (key[u], u))
+                indeg[u] = 0
+                heap = [(key[u], u)]
+            _k, u = heapq.heappop(heap)
+            if u not in left:
+                continue
+            left.discard(u)
+            order.append(u)
+            for d in succ[u]:
+                indeg[d] -= 1
+                if indeg[d] == 0 and d in left:
+                    heapq.heappush(heap, (key[d], d))
+        pos = {u: k for k, u in enumerate(order)}
+        broken = set(bad) | {l for l in G.links if l[0] in pos and l[1] in pos and pos[l[0]] >= pos[l[1]]
+                             and kind[l[0]] != "delay" and kind[l[1]] != "delay" and not delay_late(G, l)
+                             and l not in G.block_delays}
+        info[id(G)] = (order, broken)
+        for u in sorted(G.nodes):
+            n = G.nodes[u]
+            if n.get("sub") is None:
+                continue
+            nm = sub_name(n)
+            ident = nm if nm else ("anon", id(n["sub"]))
+            if ident in seen:
+                continue
+            seen.add(ident)
+            defs.append((nm, n["sub"], n))
+            visit(n["sub"], fid(u))
+    visit(root, None)
+    return info, defs
+
+
 class _Gen:
-    def __init__(self, g):
+    def __init__(self, g, level, defname):
         self.g = g
-        for n in g.nodes.values():
-            if TYPES[n["type"]]["kind"] in ("sub", "port"):
-                raise TextError("subpatches kunnen nog niet in de tekstmodus")
-        an = g.analyze()
-        self.order = an.order
-        self.broken = an.broken
-        self.pos = {u: k for k, u in enumerate(an.order)}
+        self.order, self.broken = level
+        self.defname = defname                           # id(inhoud van een subpatch-box) -> naam van de sub
+        self.pos = {u: k for k, u in enumerate(self.order)}
         self.out = {}
         self.inp = {}
         for l in g.links:
@@ -825,12 +1190,9 @@ class _Gen:
     def spec(self, u):
         return TYPES[self.g.nodes[u]["type"]]
 
-    def is_op(self, u):
-        return self.spec(u)["kind"] in ("op", "mc", "delay") and u in self.pos
-
     def _can_inline(self, u):
         n, sp = self.g.nodes[u], self.spec(u)
-        if sp.get("widget") or sp.get("viewer") or n.get("name"):
+        if sp.get("widget") or sp.get("viewer") or n.get("name") or sp["kind"] == "port":
             return False
         links = self.out.get(u, [])
         if len(links) != 1:
@@ -839,15 +1201,17 @@ class _Gen:
         if link in self.g.block_delays or link in self.broken:
             return False
         d, slot = link[1], link[2]
+        dsp = self.spec(d)
         if sp["kind"] == "const":
-            dsp = self.spec(d)
+            if dsp["kind"] in ("sub", "port"):
+                return True
             return not (mc_role(dsp) is None and dsp["inputs"][slot]["arg"]) and not dsp.get("hidden_inputs")
-        if sp["kind"] in ("op", "mc"):
-            if not (self.spec(d)["kind"] in ("op", "mc") and self.pos[u] < self.pos[d]):
-                return False
-            if any(l in self.broken for l in self.g.links if l[1] == u):
-                return False
-        return True
+        if sp["kind"] in ("op", "mc", "sub"):
+            no_late_in = not any(l in self.broken for l in self.g.links if l[1] == u)
+            if dsp["kind"] == "port":                    # in return: de box komt aan het eind van de sub
+                return no_late_in
+            return dsp["kind"] in ("op", "mc", "sub") and d in self.pos and self.pos[u] < self.pos[d] and no_late_in
+        return True                                      # z, mc.combine, mc.split: de plek maakt niet uit
 
     def fresh(self, stem, numbered=True):
         """Een vrije naam. Zelf bedachte namen krijgen altijd een nummer (knob1), zodat ze niet op een functie lijken."""
@@ -860,10 +1224,15 @@ class _Gen:
         self.taken.add(stem)
         return stem
 
+    def free(self, n):
+        return n and IDENT.fullmatch(n) and n not in self.taken and n not in KEYWORDS and n not in PREFIXES
+
     def stem(self, u):
         sp = self.spec(u)
         if sp["kind"] == "const":
             return "c"
+        if sp["kind"] == "sub":
+            return self.defname[id(self.g.nodes[u]["sub"])]
         return text_name(sp).split(".")[-1]
 
     def name_of(self, u):
@@ -871,33 +1240,31 @@ class _Gen:
             return self.names[u]
         sp, n = self.spec(u), self.g.nodes[u]
         k = n_outlets_of(n, sp)
-        stored = n.get("name")
+        stored = n.get("name") if isinstance(n.get("name"), str) else None
         if k > 1:
             used = sorted({self.g.outlet_of(l) for l in self.out.get(u, [])})
-            parts = stored.split(",") if isinstance(stored, str) else []
-            outn = [o["name"] for o in sp["outs"]]
+            parts = stored.split(",") if stored else []
+            outn = out_names(n)
             names = []
             for j in range(max(used, default=-1) + 1):
                 want = parts[j] if j < len(parts) and parts[j] else None
                 if j in used or want:
-                    if want and want not in self.taken and want not in KEYWORDS and want not in PREFIXES:
+                    if self.free(want):
                         names.append(self._take(want))
                     elif want:
                         names.append(self.fresh(want))
                     else:
-                        names.append(self.fresh(outn[j] if j < len(outn) else f"{self.stem(u)}_{j}",
-                                                numbered=j >= len(outn)))
+                        on = outn[j] if j < len(outn) else None
+                        names.append(self.fresh(on, numbered=False) if on else self.fresh(f"{self.stem(u)}_{j}"))
                 else:
                     names.append(None)
-            if not any(names):                               # geen uitgang in gebruik: een naam voor de hele box
-                first = stored.split(",")[0] if isinstance(stored, str) else ""
-                ok = first and first not in self.taken and first not in KEYWORDS and first not in PREFIXES
-                names = [self._take(first) if ok else self.fresh(first or self.stem(u))]
+            if not any(names):                           # geen uitgang in gebruik: een naam voor de hele box
+                first = parts[0] if parts else ""
+                names = [self._take(first) if self.free(first) else self.fresh(first or self.stem(u))]
             self.names[u] = names
         else:
-            want = stored.split(",")[-1] if isinstance(stored, str) and stored else None
-            self.names[u] = self._take(want) if want and want not in self.taken and want not in KEYWORDS \
-                and want not in PREFIXES and IDENT.fullmatch(want) else self.fresh(want or self.stem(u))
+            want = stored.split(",")[-1] if stored else None
+            self.names[u] = self._take(want) if self.free(want) else self.fresh(want or self.stem(u))
         return self.names[u]
 
     def _take(self, n):
@@ -909,10 +1276,9 @@ class _Gen:
         src, outlet = link[0], self.g.outlet_of(link)
         if src in self.inline:
             e = self.expr(src)
-            sp = self.spec(src)
-            if n_outlets_of(self.g.nodes[src], sp) > 1:
-                outs = [o["name"] for o in sp["outs"]]
-                e = Member(e, outs[outlet] if outlet < len(outs) else outlet)
+            if n_outlets_of(self.g.nodes[src], self.spec(src)) > 1:
+                outs = out_names(self.g.nodes[src])
+                e = Member(e, outs[outlet] if outlet < len(outs) and outs[outlet] else outlet)
         else:
             nm = self.name_of(src)
             if isinstance(nm, list):
@@ -927,6 +1293,8 @@ class _Gen:
         n, sp = self.g.nodes[u], self.spec(u)
         role = mc_role(sp)
         k = n_inputs_of(n, sp) if not sp.get("hidden_inputs") else len(sp["inputs"])
+        if sp["kind"] == "sub":
+            return [], [self.ref(self.inp[(u, i)]) if (u, i) in self.inp else None for i in range(k)], []
         strs = [a for a in n["args"] if isinstance(a, str)]
         nums = [a for a in n["args"] if not isinstance(a, str)]
         out = []
@@ -955,7 +1323,8 @@ class _Gen:
         strs, ins, tail = self.input_exprs(u)
         name = sp["name"]
         op = None
-        if not strs and not tail and all(x is not None for x in ins) and not all(isinstance(x, Num) for x in ins):
+        if sp["kind"] != "sub" and not strs and not tail and all(x is not None for x in ins) \
+                and not all(isinstance(x, Num) for x in ins):
             if name in BINARY and len(ins) == 2:
                 op = Op(name, ins)
             elif name == "?:" and len(ins) == 3:
@@ -968,14 +1337,14 @@ class _Gen:
         args = strs + ins + tail
         while args and args[-1] is None:
             args.pop()
-        c = Call(text_name(sp), args)
+        c = Call(self.stem(u) if sp["kind"] == "sub" else text_name(sp), args)
         c.uid = u
         return c
 
     # -- regels
     def statements(self):
         g = self.g
-        named = [u for u in g.nodes if u not in self.inline]
+        named = [u for u in g.nodes if u not in self.inline and self.spec(u)["kind"] != "port"]
         for u in sorted(named, key=lambda u: (u not in self.pos, self.pos.get(u, 0), u)):   # gekozen namen eerst vastleggen
             if g.nodes[u].get("name"):
                 self.name_of(u)
@@ -987,10 +1356,7 @@ class _Gen:
             srcs = self._sources(u)
             at = max((seq.index(s) for s in srcs if s in seq), default=len(consts) - 1)
             seq.insert(at + 1, u)
-        out = []
-        for u in seq:
-            out.append(self.statement(u))
-        return out
+        return [self.statement(u) for u in seq]
 
     def _sources(self, u, seen=None):
         seen = seen or set()
@@ -1013,8 +1379,8 @@ class _Gen:
                 c.args.pop()
             c.uid = u
             st = Sink(c, first)
-        elif not used and isinstance(e, Call) and (sp["name"] in SINKS or sp["strs"]):
-            st = Bare(e)                                     # write("buf", i, x), buffer("buf", 100)
+        elif not used and isinstance(e, Call) and (sp["name"] in SINKS or sp["strs"] or sp["kind"] == "sub"):
+            st = Bare(e)                                     # write("buf", i, x), buffer("buf", 100), verb(x)
         else:
             nm = self.name_of(u)
             st = Assign(nm if isinstance(nm, list) else [nm], e)
@@ -1023,30 +1389,103 @@ class _Gen:
 
 
 def graph_to_text(g):
-    """(tekst, sleutel -> uid). Gooit TextError als de graph (nog) niet als tekst kan."""
-    gen = _Gen(g)
-    stmts = gen.statements()
+    """(tekst, sleutel -> uid). Gooit TextError als de graph niet als tekst kan."""
+    try:
+        info, defs = _levels(g)
+    except GraphError as e:
+        raise TextError(str(e))
+    defname, used, ports, stmts = {}, set(), {}, []
+    for nm, sub, _n in defs:                             # namen van de subs (een subpatch zonder naam krijgt er een)
+        ok = nm and IDENT.fullmatch(nm) and nm not in KEYWORDS and nm not in PREFIXES and nm.lower() not in FUNCS \
+            and nm not in used
+        if not ok:
+            k = 1
+            stem = _ident(nm) if nm else "sub"
+            while f"{stem}{k}" in used or f"{stem}{k}".lower() in FUNCS:
+                k += 1
+            nm = f"{stem}{k}"
+        used.add(nm)
+        defname[id(sub)] = nm
+        if nm != sub_name(_n) and sub_name(_n):
+            ports[("subname", nm)] = sub_name(_n)       # de echte naam, voor de weg terug
+
+    def name_subs(G):                                    # alle subpatch-boxes (ook de tweede, derde, ...) -> naam
+        for n in G.nodes.values():
+            if n.get("sub") is not None:
+                if id(n["sub"]) not in defname:
+                    nm = sub_name(n)
+                    defname[id(n["sub"])] = next((v for (x, s, _m) in defs if x == nm for v in [defname[id(s)]]), nm)
+                name_subs(n["sub"])
+    name_subs(g)
+    for nm, sub, _n in defs:
+        name = defname[id(sub)]
+        gen = _Gen(sub, info[id(sub)], defname)
+        params = []
+        for k, u in enumerate(ports_of(sub, "inlet")):
+            p = sub.nodes[u].get("name")
+            p = gen._take(p) if gen.free(p) and p.lower() not in FUNCS else gen.fresh("in")
+            gen.names[u] = p
+            params.append(p)
+            ports[("sub", name, "in", k)] = u
+        body = gen.statements()
+        outs = ports_of(sub, "outlet")
+        if outs:
+            exprs = [gen.ref(gen.inp[(o, 0)]) if (o, 0) in gen.inp else None for o in outs]
+            for k, o in enumerate(outs):
+                ports[("sub", name, "out", k)] = o
+            body.append(Return(exprs))
+        stmts.append(SubDef(name, params, body))
+    stmts += _Gen(g, info[id(g)], defname).statements()
     text = print_program(stmts)
     # de sleutels zoals de parser ze geeft: lees de tekst terug en koppel de bomen stuk voor stuk
     back = parse(text)
-    keys = {}
+    keys = dict(ports)
 
     def pair(a, b):
         if a is None or b is None:
             return
         if getattr(a, "uid", None) is not None and b.key is not None:
             keys[b.key] = a.uid
-        ca, cb = children(a), children(b)
-        for (_, x), (_, y) in zip(ca, cb):
+        for (_, x), (_, y) in zip(children(a), children(b)):
             pair(x, y)
-    for a, b in zip(stmts, back):
-        if isinstance(a, Assign):
-            pair(a.expr, b.expr)
-        elif isinstance(a, Sink):
-            pair(a.call, b.call)
-            pair(a.expr, b.expr)
-            if getattr(a.call, "uid", None) is not None:
-                keys[b.call.key] = a.call.uid
-        else:
-            pair(a.call, b.call)
+
+    def pair_stmts(A, B):
+        for a, b in zip(A, B):
+            if isinstance(a, SubDef):
+                pair_stmts(a.body, b.body)
+            elif isinstance(a, Return):
+                for x, y in zip(a.exprs, b.exprs):
+                    pair(x, y)
+            elif isinstance(a, Assign):
+                pair(a.expr, b.expr)
+            elif isinstance(a, Sink):
+                pair(a.call, b.call)
+                pair(a.expr, b.expr)
+            else:
+                pair(a.call, b.call)
+    pair_stmts(stmts, back)
     return text, keys
+
+
+def main_key(k):
+    """True voor de sleutel van een box in het hoofdpatch (niet in een sub)."""
+    head = k[0] if isinstance(k, tuple) and k else None
+    return not (head in ("sub", "subname") or (isinstance(head, tuple) and head[:1] == ("sub",)))
+
+
+def program_of(g):
+    """Het MCU-programma van een graph (om te vergelijken), of de foutmelding."""
+    try:
+        return Device().compile(g, dry=True).program
+    except GraphError as e:
+        return f"fout: {e}"
+
+
+def text_changes(g, text, keys):
+    """True als de tekst iets anders doet dan de graph (een lus door een subpatch zonder vertraging kan niet als tekst:
+    de tekst geeft daar een sample vertraging)."""
+    try:
+        g2 = text_to_graph(text, g, keys).graph
+    except TextError:
+        return True
+    return program_of(g2) != program_of(g)

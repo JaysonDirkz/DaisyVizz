@@ -706,11 +706,16 @@ class Graph:
 FLAT_BASE = 100000
 
 
-def flatten(root: "Graph"):
+def flatten(root: "Graph", prov=None):
     """Klapt subpatches (patcher/inlet/outlet) open tot een gewone graph. Een box in een subpatch krijgt het nummer
     (patcher-nummer + 1) * 100000 + eigen nummer; boxes op het hoogste niveau houden hun nummer.
-    Geeft (platte graph, {nummer van een box in een subpatch: nummer van de patcher-box op het hoogste niveau})."""
+    Geeft (platte graph, {nummer van een box in een subpatch: nummer van de patcher-box op het hoogste niveau}).
+    Een draad met een vaste vertraging blijft vertraagd, ook als hij via een inlet of outlet loopt.
+    prov (een dict): vult platte draad -> [(id(graph), draad), ...]: de draden in de (sub)graphs waar hij uit bestaat."""
     if not any(TYPES[n["type"]]["kind"] == "sub" for n in root.nodes.values()):
+        if prov is not None:
+            for l in root.links:
+                prov[l] = [(id(root), l)]
         return root, {}
 
     class Ctx:
@@ -734,23 +739,26 @@ def flatten(root: "Graph"):
                     owner[fid(ctx, u)] = ctx.top
 
     def resolve(ctx, u, out, seen):
-        """De echte box (en uitgang) die uiteindelijk de waarde levert, door inlets en patcher-uitgangen heen."""
+        """De echte box (en uitgang) die uiteindelijk de waarde levert, door inlets en patcher-uitgangen heen, en de draden
+        waar dat langs ging: (box, uitgang, [(ctx, draad), ...])."""
         sp = TYPES[ctx.g.nodes[u]["type"]]
         if sp["kind"] not in ("sub", "port"):
-            return (fid(ctx, u), out)
+            return (fid(ctx, u), out, [])
         if (id(ctx), u, out) in seen:
             return None
         seen.add((id(ctx), u, out))
         if sp["name"] == "inlet" and ctx.parent is not None:
             k = ports_of(ctx.g, "inlet").index(u)
             link = next((l for l in ctx.parent.g.links if l[1] == ctx.puid and l[2] == k), None)
-            return resolve(ctx.parent, link[0], ctx.parent.g.outlet_of(link), seen) if link else None
+            r = resolve(ctx.parent, link[0], ctx.parent.g.outlet_of(link), seen) if link else None
+            return r and (r[0], r[1], r[2] + [(ctx.parent, link)])
         if sp["kind"] == "sub":
             child, outs = ctx.children[u], ports_of(ctx.children[u].g, "outlet")
             if out >= len(outs):
                 return None
             link = next((l for l in child.g.links if l[1] == outs[out] and l[2] == 0), None)
-            return resolve(child, link[0], child.g.outlet_of(link), seen) if link else None
+            r = resolve(child, link[0], child.g.outlet_of(link), seen) if link else None
+            return r and (r[0], r[1], r[2] + [(child, link)])
         return None
 
     def wire(ctx):
@@ -765,10 +773,13 @@ def flatten(root: "Graph"):
             flat.links.append(fl)
             if src[1]:
                 flat.outlets[fl] = src[1]
-            if link in ctx.g.fixed_delays and src[0] == fid(ctx, s):
+            path = src[2] + [(ctx, link)]
+            if any(l in c.g.fixed_delays for c, l in path):
                 flat.fixed_delays.add(fl)
             if link in ctx.g.block_delays and src[0] == fid(ctx, s):
                 flat.block_delays.add(fl)
+            if prov is not None:
+                prov[fl] = [(id(c.g), l) for c, l in path]
         for child in ctx.children.values():
             wire(child)
 
@@ -776,6 +787,107 @@ def flatten(root: "Graph"):
     build(top)
     wire(top)
     return flat, owner
+
+
+# ---- subpatches met dezelfde naam delen hun inhoud ---------------------------------------------------------------------------
+INSTANCE_KEYS = ("val", "learn")                     # per subpatch-box eigen: stand en MIDI-learn van bedieningsboxen erin
+
+
+def sub_name(node):
+    """De naam van een patcher-box (het eerste tekstargument), of None."""
+    return next((a for a in node["args"] if isinstance(a, str)), None)
+
+
+def walk_patchers(g, path=()):
+    """Alle patcher-boxes, ook geneste, diepte eerst: [(pad (uids), graph waar hij in staat, node)]."""
+    out = []
+    for u in sorted(g.nodes):
+        n = g.nodes[u]
+        if TYPES[n["type"]]["kind"] == "sub":
+            out.append((path + (u,), g, n))
+            out += walk_patchers(n["sub"], path + (u,))
+    return out
+
+
+def def_key(sub) -> str:
+    """De inhoud van een subpatch zonder wat per box eigen is (standen, MIDI-learn): gelijk = dezelfde definitie."""
+    def strip(d):
+        return dict(d, nodes=[{k: (strip(v) if k == "sub" else v) for k, v in n.items() if k not in INSTANCE_KEYS}
+                              for n in d["nodes"]])
+    return json.dumps(strip(sub.to_dict()), sort_keys=True)
+
+
+def copy_def(src_sub, node):
+    """Geeft patcher-box `node` de inhoud van `src_sub`; standen en MIDI-learn van boxes die er al in zaten blijven."""
+    new = Graph.from_dict(src_sub.to_dict())
+
+    def keep(old, new):
+        for u, m in new.nodes.items():
+            o = old.nodes.get(u)
+            if o is None or o["type"] != m["type"]:
+                for k in INSTANCE_KEYS:
+                    m.pop(k, None)
+                if m.get("sub") is not None:
+                    keep(Graph(), m["sub"])
+                continue
+            for k in INSTANCE_KEYS:
+                if o.get(k) is not None:
+                    m[k] = o[k]
+                else:
+                    m.pop(k, None)
+            if m.get("sub") is not None and o.get("sub") is not None:
+                keep(o["sub"], m["sub"])
+    keep(node["sub"], new)
+    node["sub"] = new
+
+
+def share_subpatches(root, edited=(), renamed=()) -> list:
+    """Houdt subpatches met dezelfde naam gelijk. edited: paden (uids) van subpatches waarin net iets veranderd is (van
+    binnen naar buiten): hun inhoud gaat naar alle andere met die naam. renamed: paden van subpatches die net een andere
+    naam kregen: bestaat die naam al, dan nemen ze die inhoud over. Daarna krijgen subpatches met dezelfde naam maar een
+    andere inhoud (geplakt, oude patch) een eigen naam (naam_2). Geeft meldingen."""
+    msgs = []
+
+    def at(path):
+        g = root
+        for u in path[:-1]:
+            g = g.nodes[u]["sub"]
+        return g.nodes.get(path[-1])
+
+    for path in edited:
+        n = at(path)
+        name = n and sub_name(n)
+        if not name:
+            continue
+        for p, _g, m in walk_patchers(root):
+            if m is not n and sub_name(m) == name and p[:len(path)] != path:     # niet in zichzelf
+                if def_key(m["sub"]) != def_key(n["sub"]):
+                    copy_def(n["sub"], m)
+    renamed_nodes = [at(p) for p in renamed]
+    for n in renamed_nodes:
+        name = n and sub_name(n)
+        src = next((m for _p, _g, m in walk_patchers(root) if m is not n and m not in renamed_nodes and sub_name(m) == name), None)
+        if src is not None and def_key(src["sub"]) != def_key(n["sub"]):
+            copy_def(src["sub"], n)
+            msgs.append(f"'{name}' bestond al: dit subpatch heeft nu die inhoud (Ctrl+Z zet het terug)")
+    first, used = {}, {sub_name(m) for _p, _g, m in walk_patchers(root)}
+    for _p, _g, m in walk_patchers(root):
+        name = sub_name(m)
+        if not name:
+            continue
+        if name not in first:
+            first[name] = def_key(m["sub"])
+            continue
+        if def_key(m["sub"]) != first[name]:
+            k = 2
+            while f"{name}_{k}" in used:
+                k += 1
+            new = f"{name}_{k}"
+            used.add(new)
+            m["args"] = [new if a == name else a for a in m["args"]]
+            first[new] = def_key(m["sub"])
+            msgs.append(f"twee subpatches heetten '{name}' met een andere inhoud: de tweede heet nu '{new}'")
+    return msgs
 
 
 # ---------------------------------------------------------------------------------------------
