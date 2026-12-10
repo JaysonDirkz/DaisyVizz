@@ -26,6 +26,7 @@ class FakeDPG(types.ModuleType):
     mvKey_Up, mvKey_Down, mvKey_Tab, mvKey_Return, mvKey_F2 = 265, 264, 258, 257, 291
     mvKey_Z, mvKey_Y, mvKey_A, mvKey_F, mvKey_F1, mvKey_Left, mvKey_Right = 90, 89, 65, 70, 290, 263, 262
     mvKey_LAlt, mvKey_RAlt = 342, 346
+    mvKey_T = 84
     mvKey_LControl, mvKey_RControl, mvKey_LShift, mvKey_RShift = 341, 345, 340, 344
     mvMouseButton_Left = 0
 
@@ -1130,6 +1131,61 @@ check("menu: subpatch openen werkt de kruimels bij", ed.cv.path == [pu] and fake
 key(editor.KEY_ESCAPE)
 ed.box_menu(5000, 5000)
 check("rechtsklik op een lege plek: geen menu", fake.config["box_menu"]["show"] is False)
+
+# ---- tekstmodus: Ctrl+T, live lezen en sturen, fouten met regelnummer, terug naar de nodes ----------------------------
+from compiler import TYPES as _T  # noqa: E402
+edt = editor.Editor(); edt.build(); edt.link = None
+
+
+def tframe(n=1):
+    for _ in range(n):
+        CLOCK[0] += 0.016
+        edt.frame()
+
+
+def tkey(k, ctrl=False):
+    fake.keys_down, fake.pressed = (set(CTRL) if ctrl else set()), {k}
+    tframe()
+    fake.keys_down, fake.pressed = set(), set()
+
+
+def type_code(text):
+    fake.values["code"] = text
+    fake.callbacks["code"]()
+    CLOCK[0] += editor.CODE_DELAY + 0.05
+    tframe()
+
+
+edt.cv.new_box(40, 40); edt.cv.commit_edit("knob 0 2")
+knob_uid = max(edt.cv.root.nodes)
+tkey(editor.KEY_T, ctrl=True)
+check("Ctrl+T: tekstmodus aan, het canvas weg", edt.text_mode and fake.config["text_area"].get("show") is True
+      and fake.config["area"].get("show") is False)
+check("de tekst komt uit de graph", fake.values["code"].startswith("knob1 = knob(0, 2)"), fake.values["code"])
+type_code("knob1 = knob(0, 2)\nosc = dsy.osc(220) * knob1\ndac(0) = osc\n")
+names_ = sorted(_T[n["type"]]["name"] for n in edt.cv.root.nodes.values())
+check("tekst typen: na even wachten wordt het de graph", names_ == ["*", "dac", "dsy.osc", "knob"], names_)
+check("... de knob houdt zijn uid (en stand)", knob_uid in edt.cv.root.nodes and edt.cv.root.nodes[knob_uid]["name"] == "knob1")
+check("... en gaat naar de MCU", edt.dirty or edt.compiled is not None)
+tframe(5)
+check("paneel met de bedieningsbox", edt._panel_key and edt._panel_key[0][0] == knob_uid)
+before = sorted(edt.cv.root.nodes)
+type_code("knob1 = knob(0, 2)\ndac(0) = y\n")
+check("fout: melding met regelnummer, de graph blijft", str(fake.values[edt.code_err]).startswith("regel 2:")
+      and sorted(edt.cv.root.nodes) == before, fake.values[edt.code_err])
+tkey(editor.KEY_T, ctrl=True)
+check("met een fout in de tekst blijft de tekstmodus aan", edt.text_mode and "fout in de tekst" in edt.note, edt.note)
+type_code("knob1 = knob(0, 2)\ndac(0) = dsy.osc(330) * knob1\n")
+tkey(editor.KEY_T, ctrl=True)
+check("fout opgelost: terug naar de nodes", not edt.text_mode and fake.config["area"].get("show") is True)
+check("Ctrl+Z in de nodes draait de tekstwijziging terug", edt.cv.undo() and len(edt.cv.root.nodes) == 4)
+edt.cv.set_graph(editor.Graph())
+tkey(editor.KEY_T, ctrl=True)
+edt.cv.set_graph(editor.Graph.from_dict({"version": 2, "nodes": [{"uid": 5, "type": "adc", "args": [1], "pos": [0, 0]},
+                                                                  {"uid": 6, "type": "dac", "args": [2], "pos": [0, 60]}],
+                                          "links": [[5, 6, 0]]}))
+tframe()
+check("een andere patch laden in de tekstmodus: de tekst volgt", fake.values["code"] == "dac(2) = adc(1)\n", fake.values["code"])
 
 # darkmode-schakelaar: canvaskleuren wisselen en de keuze wordt onthouden
 check("standaard licht, typcursor zwart", editor.BG == editor.PALETTES["licht"]["BG"] and editor.CURSOR == (0, 0, 0, 255))

@@ -579,7 +579,14 @@ class Graph:
                 else:
                     broken.add(max(cand)[1])
         active = [l for _, l in indexed if l not in broken and l not in cut]
-        order = self._kahn(ops, active)
+        # een vaste vertraging (uit de MCU of uit de tekstmodus) blijft vertraagd, ook als hij geen lus breekt: de lezer moet
+        # dan voor de bron komen. Lukt dat niet (twee vaste draden die elkaar tegenspreken), dan alleen de gewone volgorde.
+        rev = [(l[1], l[0], l[2]) for _, l in indexed
+               if l in broken and l in self.fixed_delays and l[0] != l[1] and not delay_late(self, l)]
+        try:
+            order = self._kahn(ops, active + rev)
+        except GraphError:
+            order = self._kahn(ops, active)
         # Een draad leest de vorige sample precies als zijn bron later in de volgorde staat dan de lezer (of dezelfde node is);
         # behalve een draad naar in/feedback van een delay: die delay schrijft pas na zijn bron (delay.rd ... delay.wr).
         pos = {u: k for k, u in enumerate(order)}
@@ -660,6 +667,7 @@ class Graph:
                            **({"val": n["val"]} if n.get("val") is not None else {}),
                            **{k: n[k] for k in ("w", "h") if n.get(k) is not None},
                            **({"learn": dict(n["learn"])} if n.get("learn") else {}),
+                           **({"name": n["name"]} if n.get("name") else {}),        # naam in de tekstmodus
                            **({"sub": n["sub"].to_dict()} if n.get("sub") is not None else {}))
                       for u, n in sorted(self.nodes.items())],
             "links": [list(l) for l in self.links],
@@ -683,6 +691,8 @@ class Graph:
                     g.nodes[uid][k] = float(n[k])
             if isinstance(n.get("learn"), dict):              # MIDI-learn: aan welk bericht de box gekoppeld is
                 g.nodes[uid]["learn"] = dict(n["learn"])
+            if isinstance(n.get("name"), str) and n["name"]:  # naam in de tekstmodus
+                g.nodes[uid]["name"] = n["name"]
             if n.get("sub") is not None:
                 g.nodes[uid]["sub"] = Graph.from_dict(n["sub"])
         outs = {tuple(o[:3]): o[3] for o in data.get("outlets", [])}

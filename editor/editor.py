@@ -17,6 +17,7 @@ Bediening
   bedieningsboxen   "knob 0 1", "toggle", "trigger", "numbox" (sleep over het getal), "meter" (VU-meter); een klik
                     bedient toggle/trigger, slepen verplaatst ze; bij knob/numbox sleep je de box aan de kop/het driehoekje
   tekstveld         muis (cursor, selectie), Ctrl+A = alles selecteren; de box houdt zijn grootte
+  Ctrl+T            tekstmodus: de hele patch als C++-achtige tekst (textmode.py); bedieningsboxen in een paneel ernaast
 De vernieuwsnelheid van de getalboxen staat in de werkbalk (hij gaat als SETTINGS naar de MCU).
 Bij het verbinden vraagt de editor, als er zowel in de MCU als hier een graph staat, welke je wilt houden. De graph
 wordt (na 10 s rust) in het geheugen van de MCU bewaard en start weer bij een herstart, ook als de editor dicht is.
@@ -42,6 +43,7 @@ from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WID
 from link import SerialLink, list_port_names, list_port_labels
 import protocol as proto
 from protocol import SPEC
+from textmode import TextError, graph_to_text, text_to_graph
 
 CANVAS_MARGIN = 300                   # lege ruimte rechts/onder de laatste box (wereldcoordinaten)
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.3, 3.0, 1.1
@@ -82,7 +84,11 @@ HELP_KEYS = [
     ("F", "alles in beeld"),
     ("scrollwiel", "zoomen"),
     ("F1", "dit hulpvenster"),
+    ("Ctrl+T", "wisselen tussen nodes en tekst (C++-achtig: osc1 = dsy.osc(440) * 0.5, dac(0) = osc1; zie SPEC.md); "
+               "bedieningsboxen staan in tekstmodus in een paneel ernaast"),
 ]
+CODE_DELAY = 0.3                      # seconden na de laatste toets in de tekstmodus: dan lezen en (als het klopt) sturen
+PANEL_W = 270                         # breedte van het paneel met bedieningsboxen in de tekstmodus
 
 PING_TRIES = 6
 SAVE_DELAY = 10.0                     # seconden rust voordat de graph in het geheugen van de MCU wordt bewaard
@@ -215,6 +221,7 @@ KEY_E, KEY_BACKSPACE = _key("mvKey_E"), _key("mvKey_Back")
 KEY_Z, KEY_Y, KEY_A, KEY_F, KEY_F1 = (_key("mvKey_Z"), _key("mvKey_Y"), _key("mvKey_A"), _key("mvKey_F"), _key("mvKey_F1"))
 KEY_LEFT, KEY_RIGHT = _key("mvKey_Left"), _key("mvKey_Right")
 KEY_ENTER, KEY_F2 = _key("mvKey_Return", "mvKey_Enter"), _key("mvKey_F2")
+KEY_T = _key("mvKey_T")
 ALIGN_TITLE = "Uitlijnen / verdelen..."
 ALIGN_LABELS = {"Links uitlijnen": "links", "Rechts uitlijnen": "rechts", "Boven uitlijnen": "boven", "Onder uitlijnen": "onder",
                 "Midden horizontaal": "midden horizontaal", "Midden verticaal": "midden verticaal",
@@ -305,6 +312,12 @@ class Editor:
         self.log = collections.deque(maxlen=LOG_MAX)   # (tijd, tekst, soort): alle meldingen, voor het meldingenvenster
         self.log_open, self._log_shown, self._log_unseen = False, None, 0
         self._last_cv_msg = ""
+        self.text_mode = False          # tekstmodus aan (Ctrl+T)
+        self.tm_keys = {}               # sleutel uit de tekst -> uid (zodat boxes hun uid houden bij het bewerken)
+        self._tm_root = None            # de graph waar de tekst bij hoort (een andere = er is een patch geladen)
+        self._code_at = None            # tijdstip waarop de tekst gelezen wordt (na de laatste toets)
+        self.tm_err = None              # laatste fout in de tekst, of None
+        self._panel_key = None          # welke bedieningsboxen het paneel nu toont
 
     # ---- UI opbouw ---------------------------------------------------------------
     def build(self):
@@ -367,6 +380,8 @@ class Editor:
                 dpg.add_button(label="Bewaar nu", callback=lambda *_: self.save_now())
                 self.dark_chk = dpg.add_checkbox(label="Donker", default_value=self.dark,
                                                  callback=lambda s, v: self.set_dark(bool(v)))
+                self.text_chk = dpg.add_checkbox(label="Tekst (Ctrl+T)", default_value=False,
+                                                 callback=lambda s, v: self.set_text_mode(bool(v)))
                 self.prof_chk = dpg.add_checkbox(label="cpu per box", default_value=False,
                                                  callback=lambda s, v: self.set_profile(bool(v)))
                 self.ovl_combo = dpg.add_combo(OVL_LABELS, default_value=OVL_LABELS[0], width=190, show=False,
@@ -392,6 +407,14 @@ class Editor:
             with dpg.child_window(tag="area", border=False, no_scroll_with_mouse=True, horizontal_scrollbar=True,
                                   width=-1, height=-1):
                 dpg.add_drawlist(2000, 1200, tag="canvas")
+            # tekstmodus: het tekstveld met de patch en rechts de bedieningsboxen
+            with dpg.group(tag="text_area", horizontal=True, show=False):
+                with dpg.group():
+                    self.code_err = dpg.add_text("", color=ERR_RED)
+                    dpg.add_input_text(tag="code", multiline=True, width=-PANEL_W - 12, height=-1, tab_input=True,
+                                       callback=lambda *_: self.on_code())
+                with dpg.child_window(tag="gui_panel", width=PANEL_W, height=-1):
+                    pass
         with dpg.handler_registry():
             dpg.add_mouse_wheel_handler(callback=lambda s, d: setattr(self, "wheel", self.wheel + (d if isinstance(d, (int, float)) else 0)))
 
@@ -408,6 +431,16 @@ class Editor:
 
         if self.sync_state == "ask" or self._load_pending:
             return                                           # de popup is modaal
+        ctrl_t = _any_down(KEYS_CTRL) and KEY_T is not None and dpg.is_key_pressed(KEY_T)
+        if self.text_mode:                                   # tekstmodus: het tekstveld krijgt de toetsen
+            if ctrl_t:
+                self.set_text_mode(False)
+            elif KEY_F1 is not None and dpg.is_key_pressed(KEY_F1) and not typing:
+                self.toggle_help()
+            return
+        if ctrl_t and cv.edit is None and not typing:
+            self.set_text_mode(True)
+            return
         esc = KEY_ESCAPE is not None and dpg.is_key_pressed(KEY_ESCAPE)
         if cv.edit is None and self.learn and esc:
             self.stop_learn("MIDI-learn gestopt")
@@ -1658,9 +1691,164 @@ class Editor:
 
     def do_undo(self):
         self.cv.undo()
+        if self.text_mode:
+            self.refresh_text()
 
     def do_redo(self):
         self.cv.redo()
+        if self.text_mode:
+            self.refresh_text()
+
+    # ---- tekstmodus ---------------------------------------------------------------------------------
+    def set_text_mode(self, on):
+        """Wisselen tussen de nodes en de tekst. Naar de nodes kan alleen als de tekst klopt."""
+        on = bool(on)
+        if on == self.text_mode:
+            dpg.set_value(self.text_chk, on)
+            return
+        if on:
+            cv = self.cv
+            if cv.edit is not None:
+                cv.cancel_edit()
+            while cv.path:                                   # de tekst is de hele patch
+                cv.leave()
+            if not self.refresh_text():
+                dpg.set_value(self.text_chk, False)
+                return
+            self.text_mode = True
+            dpg.configure_item("area", show=False)
+            dpg.configure_item("text_area", show=True)
+            dpg.focus_item("code")
+        else:
+            if self._code_at is not None or self.tm_err is not None:
+                if not self.apply_code():
+                    dpg.set_value(self.text_chk, True)
+                    return self.set_msg(f"eerst de fout in de tekst oplossen: {self.tm_err}", True)
+            self.text_mode = False
+            self.cv.sel, self.cv.sel_links = set(), set()
+            dpg.configure_item("text_area", show=False)
+            dpg.configure_item("area", show=True)
+        dpg.set_value(self.text_chk, self.text_mode)
+        self._panel_key = None
+
+    def refresh_text(self):
+        """De tekst opnieuw uit de graph maken (na het wisselen, laden of ongedaan maken). False als dat niet kan."""
+        try:
+            text, keys = graph_to_text(self.cv.root)
+        except (TextError, GraphError) as e:
+            self.set_msg(f"tekstmodus: {e}", True)
+            return False
+        dpg.set_value("code", text)
+        self.tm_keys, self._tm_root, self._code_at, self.tm_err = keys, self.cv.root, None, None
+        dpg.set_value(self.code_err, "")
+        self._panel_key = None
+        return True
+
+    def on_code(self):
+        self._code_at = time.time() + CODE_DELAY
+
+    def apply_code(self):
+        """De tekst lezen; klopt hij, dan wordt hij de graph (en gaat hij naar de MCU). False bij een fout."""
+        self._code_at = None
+        text = dpg.get_value("code")
+        cv = self.cv
+        try:
+            built = text_to_graph(text, cv.root, self.tm_keys)
+        except TextError as e:
+            self.tm_err = e
+            lines = text.splitlines()
+            src = lines[e.line - 1].strip() if e.line and e.line <= len(lines) else ""
+            dpg.set_value(self.code_err, f"{e}" + (f"     >  {src}" if src else ""))
+            return False
+        self.tm_err = None
+        dpg.set_value(self.code_err, "")
+        before = cv._key(cv.root.to_dict())
+        g, root = built.graph, cv.root
+        cv._begin()
+        root.nodes, root.links, root.outlets = g.nodes, g.links, g.outlets
+        root.fixed_delays, root.block_delays = g.fixed_delays, g.block_delays
+        root._next_uid = max(root._next_uid, g._next_uid)
+        new = {u for u in built.new if u in root.nodes}
+        if new:
+            cv._untangle(new, set(root.nodes) - new)        # nieuwe boxes niet over andere heen
+        cv._end()
+        self.tm_keys = built.keys
+        if cv._key(root.to_dict()) != before:
+            self.mark_dirty()
+        return True
+
+    def update_text_mode(self):
+        if not self.text_mode:
+            return
+        if self.cv.root is not self._tm_root:                # er is een andere patch geladen
+            if not self.refresh_text():
+                self.text_mode = True
+                self.set_text_mode(False)
+                return
+        if self._code_at is not None and time.time() >= self._code_at:
+            self.apply_code()
+        self.update_panel()
+
+    def update_panel(self):
+        """Het paneel met de bedieningsboxen naast de tekst: opbouwen als er andere zijn, en de standen bijwerken."""
+        g, cv = self.cv.root, self.cv
+        order = {u: k for k, u in enumerate(self.tm_keys.values())}
+        ws = sorted((u for u, n in g.nodes.items() if TYPES[n["type"]].get("widget") or TYPES[n["type"]]["name"] == "num"),
+                    key=lambda u: (order.get(u, 1e9), u))
+        key = tuple((u, g.nodes[u]["type"], tuple(g.nodes[u]["args"]), g.nodes[u].get("name"), cv.widget_midi_label(u))
+                    for u in ws)
+        if key != self._panel_key:
+            self._panel_key = key
+            dpg.delete_item("gui_panel", children_only=True)
+            if not ws:
+                dpg.add_text("Geen bedieningsboxen.\nMaak er een met bijv.\n  vol = knob(0, 1)\n  aan = toggle()",
+                             parent="gui_panel", color=TOOL_GRAY)
+            for u in ws:
+                n = g.nodes[u]
+                w = TYPES[n["type"]].get("widget") or "num"
+                label = n.get("name") or f"{w}{u}"
+                tag = f"gp_{u}"
+                if w in ("slider", "knob"):
+                    lo, hi = cv.widget_limits(u)
+                    dpg.add_slider_float(label=label, tag=tag, parent="gui_panel", width=150, min_value=min(lo, hi),
+                                         max_value=max(lo, hi), default_value=cv.widget_value(u),
+                                         callback=lambda s, v, u=u: cv.set_value(u, float(v)))
+                elif w == "numbox":
+                    lims = cv.widget_limits(u)
+                    if lims is None or not math.isfinite(lims[1]):
+                        dpg.add_input_float(label=label, tag=tag, parent="gui_panel", width=150, step=0,
+                                            default_value=cv.widget_value(u),
+                                            min_value=lims[0] if lims else 0.0, min_clamped=lims is not None,
+                                            callback=lambda s, v, u=u: cv.set_value(u, float(v)))
+                    else:
+                        dpg.add_drag_float(label=label, tag=tag, parent="gui_panel", width=150, min_value=lims[0],
+                                           max_value=lims[1], default_value=cv.widget_value(u), speed=(lims[1] - lims[0]) / 200,
+                                           callback=lambda s, v, u=u: cv.set_value(u, float(v)))
+                elif w == "toggle":
+                    dpg.add_checkbox(label=label, tag=tag, parent="gui_panel", default_value=bool(cv.widget_value(u)),
+                                     callback=lambda s, v, u=u: cv.set_value(u, 1.0 if v else 0.0))
+                elif w == "trigger":
+                    dpg.add_button(label=label, tag=tag, parent="gui_panel", width=150, callback=lambda s, a, u=u: cv.click_widget(u))
+                elif w == "meter":
+                    dpg.add_progress_bar(tag=tag, parent="gui_panel", width=150, overlay=label)
+                else:                                        # num: de waarde die de MCU terugstuurt
+                    dpg.add_text("", tag=tag, parent="gui_panel", user_data=label)
+                midi = cv.widget_midi_label(u)
+                if midi:
+                    dpg.add_text(f"   {midi}", parent="gui_panel", color=TOOL_GRAY)
+        for u in ws:                                         # standen bijwerken (ook als MIDI ze verandert)
+            tag, w = f"gp_{u}", TYPES[g.nodes[u]["type"]].get("widget") or "num"
+            if not dpg.does_item_exist(tag) or dpg.is_item_active(tag):
+                continue
+            if w in ("slider", "knob", "numbox"):
+                dpg.set_value(tag, cv.widget_value(u))
+            elif w == "toggle":
+                dpg.set_value(tag, bool(cv.widget_value(u)))
+            elif w == "meter":
+                v = self.view_value(u)
+                dpg.set_value(tag, 0.0 if v is None else max(0.0, min(1.0, abs(v))))
+            elif w == "num":
+                dpg.set_value(tag, f"{dpg.get_item_user_data(tag)}: {self.view_text(u)}")
 
     def on_align(self, sender, label):
         mode = ALIGN_LABELS.get(label)
@@ -1949,6 +2137,7 @@ class Editor:
         if dropped:
             self.open_dropped(dropped)
         self.handle_input()
+        self.update_text_mode()
         self.process_canvas_events()
         self.sync_edit_widget()
         self.update_suggestions()

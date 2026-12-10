@@ -15,7 +15,8 @@ specs
     - dubbelklik op de box opent hem niet, maar bewerkt de naam
     - ESC sluit de subpatch
 * welke objecten (nodes)?
-    * alle c++ operators
+    * alle c++ operators:
+        ook if, in de vorm van "if" en "?".
     * alle objecten uit de DaisySP library
         - gaan altijd voor met dsy., bijvoorbeeld: dsy.looper, dsy.ladder
     * GUI bedienings objecten:
@@ -44,7 +45,11 @@ specs van de c++ core
     - midi IO
 
 specs van de node editor:
-* darkmode schakelaar
+* ingevulde parameter haalt inputpinnen weg.
+* mogelijkheid om objecten aan elkaar te knopen in een objectbox, bijv.: [+ wrap] of [? ==5]
+* mogelijk om parameter over te slaan met ".", bijv.: [? . . 5], dit laat in1 en in2 zien en in3 niet.
+* schakelaar tussen node-patching mode vs text mode (uitgewerkt onder "tekstmodus")
+* keuze uit: lightmode, darkmode, yellowmode, greenmode
 * node editor bruikbaar op windows, mac, linux
 * node editor bevat:
     - globale signaalweergave van:
@@ -87,6 +92,52 @@ specs van de node editor:
 * objecten snappen naar een uitlijning van uitgelijnde IO punten
 * weergave hoeveel object en verbindingen je nog kan plaatsen
 * ESC deselecteerd de selectie
+
+tekstmodus
+* C++-achtige tekst; je kan op elk moment wisselen tussen de node- en de tekstversie
+    - zolang de tekst een fout bevat, wacht het wisselen; de foute regel wordt rood gemarkeerd
+    - een geldige tekst gaat live naar de mcu, net als een wijziging in de nodes (na 50 ms, alleen het verschil)
+    - GUI elementen (slider, knob, toggle, trigger, numbox, meter) staan in een paneel naast de tekst en blijven bedienbaar;
+      midi learn hoort bij de naam van het element
+* regels:
+    - geen ; op het einde; een regeleinde sluit de opdracht af (binnen open haakjes mag een expressie doorlopen)
+    - elke regel begint met een naam of een uitgang: `var1 = ...`, `dac(3) = ...`, `out(1) = ...`
+    - objecten zijn functies: `osc1 = dsy.osc(440) * 0.5`; de editor schrijft `dsy.`-namen, oude namen (svf) werken ook
+    - operators (+ * == ?: ...) worden de bestaande operator-nodes
+    - een getal als argument wordt een argument in de box (geen ingang); een naam of expressie wordt een patchkabel
+    - open ingangen: `dsy.svf(, , 0.5)`; lege ingangen aan het einde mag je weglaten
+    - ingangen bij naam mag ook: `dsy.svf(x, res: 0.7)`
+* meerdere uitgangen:
+    - op volgorde, met lege plekken om over te slaan: `low, , band = dsy.svf(adc(0), 440, 0.5)` (low, high, band, ...)
+    - of met een naam en een punt: `f = dsy.svf(...)` en dan `f.band`
+    - zonder punt in een expressie: de eerste uitgang
+    - genummerde uitgangen (mc.split, subpatches zonder namen): `s[0]`, `s[1]`
+* feedback en hergebruik van namen:
+    - elke toewijzing maakt een nieuwe versie van een naam
+    - een naam lezen geeft de laatste versie erboven; staat er geen versie boven, dan is het de vorige sample (feedback, oranje patchkabel)
+    - `blk(x)`: patchkabel met blokvertraging
+    - van nodes naar tekst volgt de tekst de volgorde van de compiler, zodat de feedbackkabel op dezelfde plek terugkomt
+* subpatches:
+    - `sub verb(time, drywet, feedback) { ... return left, right }`: de parameters zijn de inlets (op volgorde), de return-waarden de outlets
+    - in(n) en out(n) werken ook: `ding = in(0)`, `out(1) = luidsignaal`
+    - aanroep: `l, r = verb(adc(0), 0.5, 0.3)`
+    - de naam is de definitie: een wijziging van de inhoud geldt altijd voor alle subpatches met dezelfde naam (in nodes en tekst);
+      elke aanroep houdt wel zijn eigen toestand (delays, filters)
+    - hernoemen naar een nieuwe naam maakt een losse kopie; hernoemen naar een bestaande naam neemt die inhoud over (met waarschuwing)
+    - oude patches met verschillende subpatches onder dezelfde naam: bij het laden krijgt de tweede naam_2
+* for loops:
+    - `for i in 0..8 { dac(i + 2) = dsy.svf(adc(i + 2), 200 * (i + 1), 0.5) }`
+    - het aantal herhalingen ligt vast bij het compileren (geen signaal); de loop wordt uitgerold tot N kopieën
+    - `i` is per kopie een vaste waarde, dus rekenen met `i` geeft argumenten in de boxen
+    - optellen over de herhalingen: `mix = 0` voor de loop, `mix = mix + ...` erin (zie de versieregel bij feedback)
+    - in de nodes wordt een loop een loop-box (een soort subpatch met kop `for i 0 8`); binnenin staat één kopie met `i` als constante;
+      een wijziging binnenin geldt voor alle kopieën en de tekst krijgt de loop terug
+* commentaar:
+    - `//` in de tekst wordt in de nodes een commentaarbox (alleen in de editor, gaat niet naar de mcu)
+    - terug naar tekst komt het commentaar boven de regel van de box die er het dichtst onder staat
+* van nodes naar tekst:
+    - een uitgang die één keer gebruikt wordt komt in de expressie; meer gebruikt of in een feedbacklus: een naam (bijv. svf1)
+    - posities van de boxen worden per naam bewaard; een nieuwe naam krijgt automatisch een plek
 
 toekomst
 * sample player met mogelijkheid:

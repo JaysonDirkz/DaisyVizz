@@ -186,6 +186,7 @@ python3 test/test_daisysp.py      # DaisySP-nodes, geheugenindeling, validatie, 
 python3 test/test_patchstore.py   # de complete patch in de meta
 python3 test/test_canvas.py       # canvas-logica
 python3 test/test_editor_smoke.py # editor zonder echte GUI
+python3 test/test_textmode.py     # tekstmodus: lezen, schrijven, heen-en-terug (zelfde uid's en MCU-programma)
 ```
 
 DaisySP staat in `$DAISYSP_DIR` of naast deze repository. Zonder `arm-none-eabi-g++` slaat de geheugentest zichzelf over; draai hem
