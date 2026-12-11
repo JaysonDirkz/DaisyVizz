@@ -2484,6 +2484,7 @@ class Device:
             s.consts, s.shadow, s.free, s.pend = dict(a.consts), dict(a.shadow), set(a.free), set(a.pend)
             s.bufs = {str(k): (int(v[0]), int(v[1])) for k, v in rec.get("bufs", {}).items()}
             used, au2f = set(), {}
+            rec_cells = {int(x) for cl in rec["cells"].values() for x in cl}    # cellen die bij een box horen
             for key, cl in rec["cells"].items():
                 f, cl = int(key), [int(x) for x in cl]
                 n = flat.nodes.get(f)
@@ -2501,10 +2502,23 @@ class Device:
                         s.binds[f] = a.binds[au]
                     used.add(au)
                     au2f[au] = f
-                else:                                       # een const-box die nergens op aangesloten is (staat niet in het programma)
-                    if any(c not in s.free for c in cl) or not holds_value(TYPES[n["type"]]):
+                else:                                       # een const-box (heeft geen instructie): niet aangesloten, of het programma
+                    # leest zijn cel als ingang. adopt() zag die cel dan als anonieme constante (in consts, of in pend als
+                    # die waarde al een cel had). Hij hoort bij de box: een andere waarde in de box mag geen andere ingang raken.
+                    owned = {v: k for k, v in s.consts.items()}
+                    if any(c not in s.free and c not in s.pend and c not in owned for c in cl) or not holds_value(TYPES[n["type"]]):
                         raise GraphError("opgeslagen patch klopt niet met het programma op de MCU")
+                    for c in cl:
+                        if c in owned:                      # een andere cel met dezelfde waarde (uit pend) wordt de anonieme constante
+                            raw = owned[c]
+                            del s.consts[raw]
+                            alt = sorted(x for x in s.pend if x not in cl and cells[x] == raw and x not in rec_cells)
+                            if alt:
+                                s.consts[raw] = alt[0]
+                                s.pend.discard(alt[0])
+                                s.shadow[alt[0]] = raw
                     s.free -= set(cl)
+                    s.pend -= set(cl)
                     s.shadow[cl[0]] = cells[cl[0]]
                 s.out[f], s.chs[f] = (cl[0], n["type"]), cl
             if set(a.out) - used:

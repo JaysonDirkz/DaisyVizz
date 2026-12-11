@@ -871,6 +871,34 @@ q8.put(("dump", proto.DUMP_END, None)); edd.poll_events()
 names8 = sorted(editor.TYPES[n["type"]]["name"] for n in edd.cv.root.nodes.values())
 check("laden uit de Daisy: subpatch en mc-boxen samen komen compleet terug", "complete patch" in edd.note and "plat" not in edd.note
       and "patcher" in names8 and "mc.==" in names8 and "mc.split" in names8, (edd.note, names8))
+# een const in een subpatch met dezelfde waarde als een constante elders: adopt() zet zijn cel in pend; recall moet hem
+# toch aannemen (anders "plat: opgeslagen patch klopt niet met het programma op de MCU" en waren de subpatches weg)
+g9 = editor.Graph()
+sb9 = editor.Graph()
+i0, i1 = sb9.add_node("inlet", [0], (10, 10)), sb9.add_node("inlet", [1], (100, 10))
+for k in range(4):
+    eq_, sel_, c0_ = sb9.add_node("==", [float(k)], (10 + 90 * k, 60)), sb9.add_node("?", [], (10 + 90 * k, 110)), sb9.add_node("const", [0.0], (50 + 90 * k, 80))
+    sb9.connect(i0, eq_, 0); sb9.connect(eq_, sel_, 0); sb9.connect(i1, sel_, 1); sb9.connect(c0_, sel_, 2)
+    sb9.connect(sel_, sb9.add_node("outlet", [float(k)], (10 + 90 * k, 160)), 0)
+p9 = g9.add_node("patcher", ["gate"], (100, 100)); g9.nodes[p9]["sub"] = sb9
+a9, b9 = g9.add_node("adc", [0], (10, 10)), g9.add_node("adc", [1], (100, 10))
+g9.connect(a9, p9, 0); g9.connect(b9, p9, 1)
+for k in range(4):
+    g9.connect(p9, g9.add_node("dac", [float(k)], (10 + 90 * k, 200)), 0); g9.outlets[(p9, max(g9.nodes), 0)] = k
+edd.cv.set_graph(g9); edd.device.reset(); edd.push_program()          # schone stand: alle cellen staan in de writes
+meta9, prog9, cells9 = edd.meta_bytes(), edd.compiled.program, [0.0] * _D["cells"]
+for a_, r_ in edd.compiled.writes:
+    cells9[a_] = r_
+edd.cv.set_graph(editor.Graph()); edd.device.reset(); edd.request_dump()
+q9 = edd.link.events
+q9.put(("dump", proto.DUMP_HEAD, (len(prog9), edd.compiled.watch_n)))
+q9.put(("dump", proto.DUMP_PROG, (0, prog9)))
+q9.put(("dump", proto.DUMP_CELLS, (0, cells9)))
+for o_ in range(0, len(meta9.rstrip(b"\x00")), 64):
+    q9.put(("dump", proto.DUMP_META, (o_, meta9[o_:o_ + 64])))
+q9.put(("dump", proto.DUMP_END, None)); edd.poll_events()
+check("laden uit de Daisy: subpatch met const 0-boxes (zoals een preset selector) komt compleet terug", "complete patch" in edd.note
+      and any(editor.TYPES[n["type"]]["name"] == "patcher" for n in edd.cv.root.nodes.values()), edd.note)
 edd.disconnect("test")
 check("na verbreken: niet meer verbonden", edd.pong is None and edd.link is None)
 

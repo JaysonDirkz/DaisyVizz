@@ -387,6 +387,63 @@ def test_midi_in():
     h.close()
 
 
+def test_recall_consts():
+    """Laden uit de Daisy met de complete patch, nadat de patch is aangepast: const-boxes (ook die van lookup en in een
+    subpatch) komen terug, en een andere waarde in zo'n box raakt een gewone constante met dezelfde waarde niet."""
+    from compiler import pack_patch, patch_offset, unpack_patch
+
+    def meta_of(root, c, dev):
+        meta = bytearray(dev.meta_bytes)
+        for u, cell in c.out_cell.items():                                  # posities, zoals de editor (alleen bovenste niveau)
+            if u in root.nodes:
+                meta[2 * cell], meta[2 * cell + 1] = 1, 1
+        pk = pack_patch(root, c, dev._s.bufs)
+        off = patch_offset(len(meta))
+        meta[off:off + len(pk)] = pk
+        return bytes(meta)
+
+    def load(h, meta):
+        d = get_dump(h)
+        dev2, _ = connect(h)
+        prog = bytes(d["prog"][:d["plen"]])
+        dev2.adopt(d["plen"], d["watch"], prog, d["cells"], meta, d.get("ctrl", 0))
+        return dev2, dev2.recall(unpack_patch(meta), prog, d["cells"])
+
+    g = Graph()
+    h, dev, c = setup(g)                                                    # eerst leeg gestuurd, daarna aangepast
+    sb = Graph()
+    i0 = sb.add_node("inlet", [0])
+    k = sb.add_node("const", [0.5])
+    pl = sb.add_node("+")
+    sb.connect(i0, pl, 0); sb.connect(k, pl, 1); sb.connect(pl, sb.add_node("outlet", [0]), 0)
+    p = g.add_node("patcher", ["sub"]); g.nodes[p]["sub"] = sb
+    a = g.add_node("adc", [0])
+    g.connect(a, p, 0); g.connect(p, g.add_node("dac", [0]), 0)
+    m = g.add_node("*", [0.5]); g.connect(a, m, 0); g.connect(m, g.add_node("dac", [1]), 0)   # gewone constante 0.5
+    k2 = sb.add_node("const", [0.0]); pl2 = sb.add_node("+")                 # aanpassen na het eerste sturen
+    sb.connect(i0, pl2, 0); sb.connect(k2, pl2, 1)
+    sb.connect(pl2, sb.add_node("outlet", [1]), 0); g.connect(p, g.add_node("dac", [2]), 0); g.outlets[(p, max(g.nodes), 0)] = 1
+    lk = g.add_node("lookup", [1.0, 2.0, 3.0]); g.connect(a, lk, 0); g.connect(lk, g.add_node("dac", [3]), 0)
+    c = dev.compile(g); h.send_all(dev.frames(c))
+    try:
+        dev2, g2 = load(h, meta_of(g, c, dev))
+        ok("recall na aanpassen: subpatch en lookup komen terug", sorted(TYPES[n["type"]]["name"] for n in g2.nodes.values()
+           if TYPES[n["type"]]["kind"] in ("sub", "macro")) == ["lookup", "patcher"])
+    except GraphError as e:
+        ok("recall na aanpassen: subpatch en lookup komen terug", False, str(e))
+        h.close()
+        return
+    sb2 = next(n["sub"] for n in g2.nodes.values() if TYPES[n["type"]]["kind"] == "sub")
+    kk = next(u for u, n in sb2.nodes.items() if TYPES[n["type"]]["name"] == "const" and n["args"] == [0.5])
+    sb2.nodes[kk]["args"] = [0.25]                                          # alleen deze box
+    c2 = dev2.compile(g2); h.send_all(dev2.frames(c2))
+    h.adc(0, [2.0])
+    o = h.run(1)
+    ok("const-box veranderd: subpatch 2.25, gewone constante blijft 0.5 (2*0.5=1), lookup[2]=3",
+       close(o[0][0], 2.25) and close(o[1][0], 1.0) and close(o[3][0], 3.0), str([o[i][0] for i in range(4)]))
+    h.close()
+
+
 def test_lookup_bank():
     """lookup (vaste tabel, idx naar beneden afgerond, clip) en bank (een ingang per plek in een buffer), op de echte kern."""
     from compiler import pack_patch, unpack_patch, PATCH_OFF
@@ -1435,7 +1492,7 @@ def test_block_diff(n_graphs=40):
 
 
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core, test_block_diff):
+    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_recall_consts, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core, test_block_diff):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001
