@@ -38,7 +38,7 @@ import dearpygui.dearpygui as dpg
 
 import canvas as canvas_mod
 import dropfiles
-from canvas import (CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions)
+from canvas import (BOX_ROUND, IO_GAP_Y, IO_R, CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions)
 from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WIDGETS, arg_names, build_mc_table, flatten, pack_patch,
                       patch_offset, to_raw, unpack_patch, walk_fids)
 from link import SerialLink, list_port_names, list_port_labels
@@ -816,9 +816,10 @@ class Editor:
             if comment:                                        # commentaar: alleen tekst; een rand als hij geselecteerd is
                 col = col if (selected or bad) else GRAY
                 if selected or bad:
-                    dpg.draw_rectangle(P((x, y)), P((x + w, y + h)), color=line, thickness=max(1.0, z), parent="canvas")
+                    dpg.draw_rectangle(P((x, y)), P((x + w, y + h)), color=line, thickness=max(1.0, z), rounding=BOX_ROUND * z,
+                                       parent="canvas")
             else:
-                dpg.draw_rectangle(P((x, y)), P((x + w, y + h)), color=line, fill=fill,
+                dpg.draw_rectangle(P((x, y)), P((x + w, y + h)), color=line, fill=fill, rounding=BOX_ROUND * z,
                                    thickness=max(1.0, (2 if selected or bad or learning or io == "learned" else 1) * z), parent="canvas")
             load = self.box_load(uid) if self.prof_on and not learning else None
             if load is not None:                               # profiler: deel van een blok dat deze box kost, boven de box
@@ -848,12 +849,12 @@ class Editor:
                 dpg.draw_line(P((x + w - 7, y + h - 1)), P((x + w - 1, y + h - 7)), color=SEL, parent="canvas")
                 dpg.draw_line(P((x + w - 4, y + h - 1)), P((x + w - 1, y + h - 4)), color=SEL, parent="canvas")
             iocol = SEL if selected else WIRE
-            for s_ in cv.pins(uid):
-                ix = cv.inlet_x(uid, s_)
-                dpg.draw_rectangle(P((ix, y)), P((ix + IO_W, y + IO_H)), color=iocol, fill=iocol, parent="canvas")
+            for s_ in cv.pins(uid):                            # in- en uitgangen: rondjes die boven en onder de box zweven
+                ix = cv.inlet_x(uid, s_) + IO_W / 2
+                dpg.draw_circle(P((ix, y - IO_GAP_Y - IO_R)), IO_R * z, color=iocol, fill=iocol, parent="canvas")
             for j in range(cv.n_outlets(uid)):
-                ox = cv.outlet_x(uid, j)
-                dpg.draw_rectangle(P((ox, y + h - IO_H)), P((ox + IO_W, y + h)), color=iocol, fill=iocol, parent="canvas")
+                ox = cv.outlet_x(uid, j) + IO_W / 2
+                dpg.draw_circle(P((ox, y + h + IO_GAP_Y + IO_R)), IO_R * z, color=iocol, fill=iocol, parent="canvas")
 
         hs = 3.5 * max(z, 0.6)                                     # handvatten op de geselecteerde draden (pak er een om te herverbinden)
         for p_, _, _ in cv.wire_handles():

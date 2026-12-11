@@ -309,10 +309,50 @@ def mc_channels(node, spec) -> list:
     return nums or [0]
 
 
+def port_nr(node):
+    """Het nummer van een inlet/outlet ([in 0 naam]: het eerste getal in de args), of None (oude patch, nog niet genummerd)."""
+    v = next((a for a in node["args"] if isinstance(a, (int, float)) and not isinstance(a, bool)), None)
+    return None if v is None else int(v)
+
+
 def ports_of(sub, kind):
-    """De inlet- of outlet-boxen van een subpatch, van links naar rechts: de volgorde bepaalt het nummer van de in-/uitgang."""
+    """De inlet- of outlet-boxen van een subpatch op nummer ([in 0], [in 1], ...): de volgorde bepaalt de in-/uitgang van de
+    box. Boxen zonder nummer (nog niet genummerd) komen erachter, van links naar rechts."""
     uids = [u for u, n in sub.nodes.items() if TYPES[n["type"]]["name"] == kind]
-    return sorted(uids, key=lambda u: (sub.nodes[u]["pos"][0], u))
+    return sorted(uids, key=lambda u: (port_nr(sub.nodes[u]) is None, port_nr(sub.nodes[u]) or 0, sub.nodes[u]["pos"][0], u))
+
+
+def number_ports(g, deep=True):
+    """Geeft inlets/outlets zonder nummer er een: na de genummerde, van links naar rechts (zo hadden oude patches hun
+    volgorde). deep: ook in subpatches, loop-boxen en expressieboxen."""
+    for kind in ("inlet", "outlet"):
+        uids = ports_of(g, kind)
+        used = {port_nr(g.nodes[u]) for u in uids} - {None}
+        k = 0
+        for u in uids:
+            if port_nr(g.nodes[u]) is None:
+                while k in used:
+                    k += 1
+                g.nodes[u]["args"] = [a for a in g.nodes[u]["args"] if isinstance(a, str)] + [float(k)]
+                used.add(k)
+    if deep:
+        for n in g.nodes.values():
+            if n.get("sub") is not None:
+                number_ports(n["sub"])
+
+
+def port_problem(sub):
+    """Een melding als de nummers van de inlets/outlets niet 0, 1, 2, ... zijn (een gat of twee keer hetzelfde), of None."""
+    for kind, word in (("inlet", "in"), ("outlet", "out")):
+        nrs = [port_nr(sub.nodes[u]) for u in ports_of(sub, kind)]
+        nrs = [k for k in nrs if k is not None]
+        dup = next((k for k in nrs if nrs.count(k) > 1), None)
+        if dup is not None:
+            return f"twee keer [{word} {dup}]"
+        gap = next((k for k in range(len(nrs)) if k not in nrs), None)
+        if gap is not None:
+            return f"[{word} {gap}] ontbreekt"
+    return None
 
 
 def n_inputs_of(node, spec) -> int:
@@ -814,6 +854,7 @@ class Graph:
         g.fixed_delays = {tuple(l) for l in data.get("fixed_delays", []) if tuple(l) in set(g.links)}
         g.block_delays = {tuple(l) for l in data.get("block_delays", []) if tuple(l) in set(g.links)}
         drop_wired_args(g)
+        number_ports(g, deep=False)                # oude patch: in- en uitgangen krijgen hun nummer (van links naar rechts)
         return g
 
 
@@ -853,6 +894,9 @@ def flatten(root: "Graph", prov=None):
         for u, n in ctx.g.nodes.items():
             kind = TYPES[n["type"]]["kind"]
             top = ctx.top if ctx.top is not None else u
+            if kind in ("sub", "expr", "loop") and port_problem(n["sub"]):
+                name = sub_name(n) if kind == "sub" else kind
+                raise GraphError(f"{name}: {port_problem(n['sub'])}", fid(ctx, u))
             if kind in ("sub", "expr"):                        # een expressiebox klapt open als een subpatch
                 ctx.children[u] = Ctx(n["sub"], fid(ctx, u), ctx, u, top, ctx.env)
                 build(ctx.children[u])

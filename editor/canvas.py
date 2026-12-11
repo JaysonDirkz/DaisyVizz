@@ -14,8 +14,9 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-from compiler import LEARN_WIDGETS, is_expr, midi_bind, share_subpatches, sub_name
-from textmode import TextError, box_from_text, box_to_text, expr_graph
+from compiler import LEARN_WIDGETS, is_expr, midi_bind, number_ports, port_nr, share_subpatches, sub_name
+from textmode import TextError, box_from_text, box_to_text, code_subpatch, expr_graph
+from compiler import copy_def, walk_patchers
 from compiler import GraphError, eval_expr
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, visible_inputs
 from protocol import SPEC
@@ -43,7 +44,10 @@ IO_H = 3
 IO_GAP = 3        # minimale ruimte tussen twee ingangen
 HIT = 4           # extra raakzone in pixels (draden)
 IO_PAD_X = 6      # extra raakzone links/rechts van een in- of uitgang
-IO_PAD_Y = 8      # extra raakzone buiten de box bij in- en uitgangen
+IO_R = 4.0        # straal van het rondje van een in-/uitgang (zweeft boven of onder de box)
+IO_GAP_Y = 2      # ruimte tussen de box en het rondje
+IO_PAD_Y = 8 + IO_GAP_Y + 2 * IO_R   # extra raakzone buiten de box bij in- en uitgangen (het rondje en wat ruimte)
+BOX_ROUND = 4     # afronding van de hoeken van een box
 RESIZE_ZONE = 5   # raakzone langs de rechter (en bij schuif/getalbox onder-) rand om een box te schalen
 SLIDER_MIN_W, SLIDER_MIN_H = 24, 50
 SNAP_D = 6        # bij het slepen van een box: uitlijnen op andere boxes binnen zoveel pixels
@@ -93,6 +97,12 @@ def box_text(spec, args):
         return ("// " + args[0]) if args and args[0] else "//"
     if spec["name"] == "const":                       # een constante is gewoon het getal
         return fmt_arg(args[0] if args else spec["args"][0]["default"])
+    if spec["kind"] == "sub":                         # een subpatch: alleen zijn naam
+        return next((a for a in args if isinstance(a, str)), None) or "sub"
+    if spec["kind"] == "port":                        # [in 0], [out 1 mix]: nummer, en een naam als die er is
+        nr = port_nr({"args": args})
+        name = next((a for a in args if isinstance(a, str)), None)
+        return " ".join(["in" if spec["name"] == "inlet" else "out"] + ([str(nr)] if nr is not None else []) + ([name] if name else []))
     if any(a is None for a in args):                  # een lege plek (uit de tekstmodus) kan alleen in de tekstnotatie
         return box_to_text(spec, args)
     return " ".join([display_name(spec)] + [fmt_arg(v) for v in args])
@@ -113,6 +123,15 @@ def parse_box_text(text, loopvars=()):
     textmode.box_from_text), bedoeld voor boxes met meerdere nodes op een regel. Gooit BoxTextError met een leesbare
     melding. loopvars: de loopvariabelen op deze plek (in een loop-box): dan mag een getal ook een uitdrukking zijn (dac i+2)."""
     st = text.strip()
+    words = st.replace(",", ".").split()
+    if len(words) == 2 and words[0].lower() == "sub" and words[1].isidentifier():   # [sub naam]: een nieuwe lege subpatch
+        return LOOKUP["patcher"], [words[1]]                           # (sub of sub 3 blijft aftrekken)
+    if words and words[0].lower() in PORT_WORDS and "(" not in st:      # [in 0], [in 0 naam], [out 1]
+        nrs = [w for w in words[1:] if _is_number(w)]
+        names = [w for w in words[1:] if not _is_number(w)]
+        if len(nrs) > 1 or len(names) > 1 or any(float(w) != int(float(w)) or float(w) < 0 for w in nrs):
+            raise BoxTextError(f"{words[0]}: een nummer (0, 1, ...) en eventueel een naam, bijv. {words[0]} 0 mix")
+        return LOOKUP[PORT_WORDS[words[0].lower()]], names + [float(int(float(w))) for w in nrs]
     if ("(" in st or "\n" in st) and not st.startswith("//") and st.lower().split(" ")[0] not in ("comment", "for", "loop"):
         try:
             return box_from_text(st, loopvars)
@@ -122,6 +141,17 @@ def parse_box_text(text, loopvars=()):
     if spec["kind"] == "expr":                         # alleen om te laden; een expressiebox typ je met haakjes
         raise BoxTextError("typ een expressie met haakjes, bijv. wrap(adc(0) + 5)")
     return spec, args
+
+
+PORT_WORDS = {"in": "inlet", "inlet": "inlet", "out": "outlet", "outlet": "outlet"}
+
+
+def _is_number(w):
+    try:
+        float(w)
+        return True
+    except ValueError:
+        return False
 
 
 def _parse_own(text, loopvars=()):
@@ -476,7 +506,7 @@ class Canvas:
         names, g = ["hoofdpatch"], self.root
         for u in self.path:
             n = g.nodes[u]
-            names.append(" ".join(["patcher"] + [a for a in n["args"] if isinstance(a, str)]) if True else "")
+            names.append(box_text(TYPES[n["type"]], n["args"]))
             g = n["sub"]
         return " > ".join(names)
 
@@ -831,7 +861,8 @@ class Canvas:
         return x if n <= 1 else x + (w - IO_W) * min(k, n - 1) / (n - 1)
 
     def inlet_anchor(self, uid, slot):
-        return (self.inlet_x(uid, slot) + IO_W / 2, self.rect(uid)[1])
+        """Waar een draad op een ingang aankomt: de bovenkant van het rondje boven de box."""
+        return (self.inlet_x(uid, slot) + IO_W / 2, self.rect(uid)[1] - IO_GAP_Y - 2 * IO_R)
 
     def outlet_x(self, uid, j=0):
         x, _, w, _ = self.rect(uid)
@@ -839,8 +870,9 @@ class Canvas:
         return x if n <= 1 else x + (w - IO_W) * j / (n - 1)
 
     def outlet_anchor(self, uid, j=0):
+        """Waar een draad uit een uitgang vertrekt: de onderkant van het rondje onder de box."""
         _, y, _, h = self.rect(uid)
-        return (self.outlet_x(uid, j) + IO_W / 2, y + h)
+        return (self.outlet_x(uid, j) + IO_W / 2, y + h + IO_GAP_Y + 2 * IO_R)
 
     def link_points(self, link):
         """Hoekpunten van een draad: met rechte hoeken om de boxes heen (zie routes())."""
@@ -887,8 +919,14 @@ class Canvas:
     # ---- hit-testing ----------------------------------------------------------
     def hit(self, px, py):
         """-> ('outlet'|'inlet'|'box', uid, slot) | ('link', (s, d, slot), 0) | None"""
+        under = None                                                 # de boxen onder de muis (pas uitgerekend als nodig)
         for uid in sorted(self.graph.nodes, reverse=True):          # nieuwste box ligt bovenop
             x, y, w, h = self.rect(uid)
+            if not (y <= py <= y + h):                               # een rondje buiten de box: een box die je echt aanwijst gaat voor
+                if under is None:
+                    under = [u for u in self.graph.nodes if (lambda r: r[0] <= px <= r[0] + r[2] and r[1] <= py <= r[1] + r[3])(self.rect(u))]
+                if under:
+                    continue
             if self.has_outlet(uid) and y + h - 6 <= py <= y + h + IO_PAD_Y:
                 near = [(abs(px - (self.outlet_x(uid, j) + IO_W / 2)), j) for j in range(self.n_outlets(uid))
                         if self.outlet_x(uid, j) - IO_PAD_X <= px <= self.outlet_x(uid, j) + IO_W + IO_PAD_X]
@@ -1554,18 +1592,18 @@ class Canvas:
 
         order_in = sorted(ins, key=lambda k: (min(sub.nodes[new[u]]["pos"][0] for u, _ in ins[k]), k))
         last = -1e9
-        for key in order_in:
+        for rank, key in enumerate(order_in):
             x = max(min(sub.nodes[new[u]]["pos"][0] for u, _ in ins[key]), last + 14)
             last = x
-            iu = sub.add_node("inlet", [], (x, 10))
+            iu = sub.add_node("inlet", [float(rank)], (x, 10))
             for d_, slot in ins[key]:
                 sub.connect(iu, new[d_], slot)
         order_out = sorted(outs, key=lambda k: (sub.nodes[new[k[0]]]["pos"][0], k))
         last = -1e9
-        for key in order_out:
+        for rank, key in enumerate(order_out):
             x = max(sub.nodes[new[key[0]]]["pos"][0], last + 14)
             last = x
-            ou = sub.add_node("outlet", [], (x, maxy - miny + 90))
+            ou = sub.add_node("outlet", [float(rank)], (x, maxy - miny + 90))
             sub.connect(new[key[0]], ou, 0, key[1])
         for u in S:
             g.remove_node(u)
@@ -1896,16 +1934,22 @@ class Canvas:
             self.cancel_edit()
             return True
         try:
-            spec, args = parse_box_text(text, self.loop_vars())
-        except BoxTextError as e:
-            self.msg = str(e)
+            named = self._sub_text(text, ed)
+            spec, args = named[:2] if named else parse_box_text(text, self.loop_vars())
+        except (BoxTextError, TextError) as e:
+            self.msg = str(e.args[0]) if isinstance(e, TextError) else str(e)
             return False
         self.msg = ""
         sub = expr_graph(args[0], self.loop_vars()) if spec["kind"] == "expr" else None   # de nodes van een expressiebox
+        if named and named[2] is not None:
+            sub = named[2]                                     # [naam code] of [naam]: de inhoud van de subpatch
         if ed.uid is None:
             uid = self.graph.add_node(spec["name"], args, (ed.x, ed.y))
             if sub is not None:
-                self.graph.nodes[uid]["sub"] = sub
+                if spec["kind"] == "sub":
+                    copy_def(sub, self.graph.nodes[uid])       # [naam]: zelfde inhoud; [naam code]: de inhoud uit de code
+                else:
+                    self.graph.nodes[uid]["sub"] = sub
             self.sel = {uid}
             if ed.insert and ed.insert in self.graph.links:
                 if spec["inputs"]:
@@ -1920,7 +1964,13 @@ class Canvas:
                 self._renamed.append(tuple(self.path) + (ed.uid,))    # andere naam: zie _share
             if spec["kind"] in ("sub", "loop") and node.get("sub") is None:
                 node["sub"] = Graph()                           # een box wordt een loop-box of patcher: eerst leeg
-            if sub is not None:
+            if sub is not None and spec["kind"] == "sub":       # een box wordt een (andere) subpatch
+                node["type"], node["args"] = spec["id"], args
+                copy_def(sub, node)
+                node.pop("val", None)
+                self.graph.prune_links()
+                self.events.append(("structure",))
+            elif sub is not None:
                 changed = node["type"] != spec["id"] or node["args"] != args
                 node["type"], node["args"], node["sub"] = spec["id"], args, sub
                 node.pop("val", None)
@@ -1947,8 +1997,46 @@ class Canvas:
                 else:
                     self.events.append(("param", ed.uid))
         self.edit = None
+        if spec["kind"] == "port":
+            number_ports(self.graph, deep=False)              # [in] zonder nummer: het eerste vrije
         self.settle({uid} if ed.uid is None else {ed.uid})   # een nieuwe of bredere box raakt geen andere box
         return True
+
+    def _sub_text(self, text, ed):
+        """[naam] en [naam code] voor subpatches, of None (dan is het een gewone box). Geeft (spec, args, inhoud): inhoud is
+        de graph van een bestaande subpatch met die naam, de inhoud uit de code, of None (alleen hernoemen). Gooit
+        BoxTextError. Een bestaande nodenaam ([clip 0 1]) is altijd de node."""
+        word = text.split()[0]
+        rest = text[len(word):].strip()
+        if not word.isidentifier() or LOOKUP.get(word.lower()) is not None or word.lower() in ("sub", "in", "out", "for", "loop") \
+                or rest.startswith("=") and not rest.startswith("=="):
+            return None                                       # een node, of code (x = ...): geen subpatch
+        subs = {}
+        for _p, _g, m in walk_patchers(self.root):
+            subs.setdefault(sub_name(m), m)
+        node = self.graph.nodes.get(ed.uid) if ed.uid is not None else None
+        is_sub = node is not None and TYPES[node["type"]]["kind"] == "sub"
+        if not rest:
+            if is_sub and sub_name(node) == word:
+                return LOOKUP["patcher"], list(node["args"]), None      # niets veranderd
+            if word in subs:
+                return LOOKUP["patcher"], [word], subs[word]["sub"]     # nog een box van die subpatch
+            if is_sub:
+                return LOOKUP["patcher"], [word], None                  # hernoemen
+            try:
+                parse_box_text(text, self.loop_vars())
+            except BoxTextError as e:                                   # onbekende naam: de gewone melding (met suggestie)
+                raise BoxTextError(f"{e}; een nieuwe subpatch: sub {word}")
+            return None
+        if word in subs:
+            raise BoxTextError(f"'{word}' bestaat al: typ {word} voor nog een box van deze subpatch, of kies een andere naam")
+        try:
+            sp = box_from_text(rest, self.loop_vars())[0] if ("(" in rest or "\n" in rest) else parse_box_text(rest, self.loop_vars())[0]
+        except (BoxTextError, TextError):
+            sp = None
+        if sp is not None and sp["name"] == "const":
+            raise BoxTextError(f"{word} {rest}: een parameter (naam met een getal) kan nog niet")
+        return LOOKUP["patcher"], [word], code_subpatch(rest, self.loop_vars())
 
     @_action
     def set_args(self, uid, args, learn=None):

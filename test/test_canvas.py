@@ -7,7 +7,7 @@ sys.path.insert(0, str(ROOT / "editor"))
 
 from canvas import (BOX_H, IO_W, MAX_NODES, MIN_W, NAMES, Canvas, BoxTextError, box_text, box_width,  # noqa: E402
                     parse_box_text, _midpoint, _seg_in_rect, _overlap, GAP)
-from compiler import Graph, TYPES, arg_slots, max_args  # noqa: E402
+from compiler import Graph, TYPES, arg_slots, max_args, sub_name  # noqa: E402
 TYPES_BY_NAME = lambda n: TYPES[n["type"]]["name"]  # noqa: E731
 from protocol import SPEC  # noqa: E402
 
@@ -68,13 +68,15 @@ check("tekstnotatie: lege plek blijft leeg en wordt zo getoond", parse_box_text(
       and box_text(NAMES["?"], [None, 5.0]) == "if(, , 5)")
 check("tekstnotatie: geen namen van draden", "geen namen" in (perr("clip(x, 0, 1)") or ""))
 ok = True
-for n in [n for n in SPEC["nodes"] if not n.get("internal")]:
+for n in [n for n in SPEC["nodes"] if not n.get("internal") and n["kind"] != "sub"]:     # subpatch: hieronder
     mc = (n.get("mc") or {}).get("role")
     args = (["nm"] + [float(d["default"]) for d in n["nums"]]) if n["strs"] else [0.0] if mc and mc != "combine" else [float(a["default"]) for a in n["args"]] if (n["kind"] == "const" or mc) else (
         [float(n["inputs"][i]["default"]) for i in arg_slots(n)] + ([float(n["imm"]["default"])] if n["imm"] else []) + [float(d["default"]) for d in n["nums"]])
     sp, got = parse_box_text(box_text(n, args))
     ok = ok and sp["id"] == n["id"] and got == args and (bool(mc) or bool(n["strs"]) or len(args) == max_args(n))
 check("tekst <-> argumenten rondreis voor alle nodetypes", ok)
+check("subpatch-box toont alleen de naam; [sub naam] maakt er een", box_text(NAMES["patcher"], ["nm"]) == "nm"
+      and parse_box_text("sub nm") == (NAMES["patcher"], ["nm"]) and parse_box_text("sub 3")[0]["name"] == "-")
 check("elke naam en alias is typbaar", all(parse_box_text(k)[0] is v for k, v in NAMES.items() if v["kind"] != "expr"))
 
 # ---- geometrie en hit-testing -------------------------------------------------------
@@ -158,7 +160,7 @@ check("zelf-draad loopt om zijn eigen box heen", len(cv.link_points((a, a, 0))) 
 check("zelf-draad is te selecteren op zijn lus", cv.hit(*pm) == ("link", (a, a, 0), 0), str(cv.hit(*pm)))
 cv.mouse_down(*pm); cv.delete_selection(); cv.pop_events()
 check("zelf-draad te verwijderen", (a, a, 0) not in cv.graph.links)
-cv.mouse_down(*cv.outlet_anchor(a)); cv.mouse_up(*cv.inlet_anchor(k, 0))
+cv.mouse_down(*cv.outlet_anchor(a)); cv.mouse_up(cv.rect(k)[0] + 5, cv.rect(k)[1] + 5)
 check("verbinden met box zonder ingang geweigerd", "geen ingang" in cv.msg)
 s2 = make(cv, "neg", 300, 300)
 cv.mouse_down(*cv.outlet_anchor(a)); cv.mouse_up(*cv.inlet_anchor(s2, 0))
@@ -1003,10 +1005,10 @@ check("zelfde programma lengte als zonder subpatch", len(c1.program) == len(c2.p
 # openen en terug
 cv.mouse_down(cv.rect(P)[0] + 10, cv.rect(P)[1] + 10, double=True); cv.mouse_up(0, 0)
 check("dubbelklik op een patcher bewerkt de naam (opent niet)", cv.path == [] and cv.edit is not None and cv.edit.uid == P
-      and cv.edit.text.startswith("patcher"), (cv.path, cv.edit and cv.edit.text))
+      and cv.edit.text == sub_name(cv.graph.nodes[P]), (cv.path, cv.edit and cv.edit.text))
 cv.cancel_edit()
 check("Ctrl+klik opent de patcher", (cv.mouse_down(cv.rect(P)[0] + 10, cv.rect(P)[1] + 10, ctrl=True), cv.mouse_up(0, 0))[0] is None and cv.path == [P], cv.path)
-check("in het subpatch zie je de boxes ervan", set(cv.graph.nodes) == set(sub.nodes) and cv.breadcrumb().startswith("hoofdpatch > patcher"))
+check("in het subpatch zie je de boxes ervan", set(cv.graph.nodes) == set(sub.nodes) and cv.breadcrumb() == "hoofdpatch > " + sub_name(cv.root.nodes[P]))
 check("fid: platte nummering", cv.fid(2) == (P + 1) * 100000 + 2)
 n_sub, n_root = len(cv.graph.nodes), len(cv.root.nodes)
 inner = make(cv, "neg", 200, 100)
@@ -1404,6 +1406,81 @@ cv.sel = {m2}
 cv.edit_selected()
 check("bewerken: een uitgang minder, de draad vanaf uitgang 1 vervalt", cv.commit_edit("wrap(,, 100)") and cv.n_outlets(m2) == 1
       and not any(l[0] == m2 and cv.graph.outlet_of(l) == 1 for l in cv.graph.links))
+
+# ---- in- en uitgangen van een subpatch: [in 0], [out 1 naam]; het nummer telt, niet de plek --------------------------------
+from compiler import LOOKUP, ports_of as ports7  # noqa: E402
+s7, a7 = parse_box_text("in 0")
+check("[in 0]: een inlet met nummer 0", s7["name"] == "inlet" and a7 == [0.0], a7)
+check("[out 1 mix]: outlet met nummer en naam", parse_box_text("out 1 mix") == (LOOKUP["outlet"], ["mix", 1.0]))
+check("inlet (oude naam) werkt nog", parse_box_text("inlet")[0]["name"] == "inlet")
+check("[in 0.5] en [in 0 1]: melding", perr("in 0.5") and perr("in 0 1"))
+cv = Canvas()
+p7 = make(cv, "p seven", 0, 0)
+cv.enter(p7)
+i1 = make(cv, "in 1", 0, 0)                     # links, maar nummer 1
+i0 = make(cv, "in 0", 200, 0)                   # rechts, maar nummer 0
+o0 = make(cv, "out", 0, 200)                    # zonder nummer: het eerste vrije (0)
+check("box toont [in 1]", cv.text_of(i1) == "in 1" and cv.text_of(o0) == "out 0", (cv.text_of(i1), cv.text_of(o0)))
+check("het nummer telt, niet de plek", ports7(cv.graph, "inlet") == [i0, i1])
+cv.graph.connect(i0, o0, 0)
+cv.leave()
+check("de patcher-box heeft twee ingangen", cv.n_inputs(p7) == 2)
+d7 = make(cv, "dac 0", 0, 200)
+k7 = make(cv, "adc 0", 200, -100)
+cv.graph.connect(k7, p7, 0); cv.graph.connect(p7, d7, 0)
+fl7 = flat5(Graph.from_dict(cv.graph.to_dict()))[0]
+check("ingang 0 is [in 0] (rechts): adc gaat naar dac", any(TYPES_BY_NAME(fl7.nodes[l[0]]) == "adc" and TYPES_BY_NAME(fl7.nodes[l[1]]) == "dac"
+                                                       for l in fl7.links))
+cv.enter(p7)
+cv.sel = {i1}; cv.edit_selected()
+cv.commit_edit("in 2")
+cv.leave()
+try:
+    flat5(Graph.from_dict(cv.graph.to_dict()))
+    e7 = None
+except Exception as e:
+    e7 = str(e)
+check("een gat in de nummers ([in 0], [in 2]): melding", e7 is not None and "[in 1] ontbreekt" in e7, e7)
+old7 = Graph()
+po = old7.add_node("patcher", ["old"], (0, 0))
+sb = old7.nodes[po]["sub"]
+ia, ib = sb.add_node("inlet", [], (100, 0)), sb.add_node("inlet", ["b"], (0, 0))
+ld = Graph.from_dict(old7.to_dict())
+lsb = ld.nodes[po]["sub"]
+check("oude patch: in- en uitgangen krijgen nummers van links naar rechts", lsb.nodes[ib]["args"] == ["b", 0.0]
+      and lsb.nodes[ia]["args"] == [1.0], (lsb.nodes[ib]["args"], lsb.nodes[ia]["args"]))
+
+# ---- subpatch in een box: [naam code], [naam], [sub naam]; de box toont alleen de naam -----------------------------------
+cv = Canvas()
+e8 = make(cv, "echo wrap(in(1), , 100)\nchange()", 0, 0)
+sub8 = cv.graph.nodes[e8]["sub"]
+check("[naam code]: een subpatch met die naam, de box toont alleen de naam", cv.kind_of(e8)["kind"] == "sub" and cv.text_of(e8) == "echo")
+check("... binnenin losse boxen met [in n] en [out n]", sorted(TYPES_BY_NAME(n) for n in sub8.nodes.values())
+      == ["change", "inlet", "inlet", "inlet", "outlet", "outlet", "wrap"])
+check("... in(1) kiest de ingang, lege plekken nemen de vrije (0 en 2)", cv.n_inputs(e8) == 3 and cv.n_outlets(e8) == 2)
+w8 = next(u for u, n in sub8.nodes.items() if TYPES_BY_NAME(n) == "wrap")
+in1 = next(u for u, n in sub8.nodes.items() if TYPES_BY_NAME(n) == "inlet" and n["args"] == [1.0])
+check("... [in 1] gaat naar de eerste ingang van wrap", (in1, w8, 0) in sub8.links)
+check("... de boxen staan niet over elkaar", len({n["pos"] for n in sub8.nodes.values()}) == len(sub8.nodes))
+f8 = make(cv, "echo", 200, 0)
+check("[naam] van een bestaande subpatch: nog een box met dezelfde inhoud", cv.kind_of(f8)["kind"] == "sub"
+      and cv.graph.nodes[f8]["sub"].to_dict() == sub8.to_dict())
+cv.new_box(0, 100)
+check("[naam code] met een naam die al bestaat: melding", not cv.commit_edit("echo adc(0)") and "bestaat al" in cv.msg, cv.msg)
+check("onbekende losse naam: melding met suggestie en hoe je een subpatch maakt", not cv.commit_edit("foo")
+      and "onbekende node" in cv.msg and "sub foo" in cv.msg, cv.msg)
+check("[naam getal]: parameter (kan nog niet)", not cv.commit_edit("bar 5") and "parameter" in cv.msg, cv.msg)
+check("[sub foo]: een lege subpatch", cv.commit_edit("sub foo") and cv.text_of(max(cv.graph.nodes)) == "foo"
+      and not cv.graph.nodes[max(cv.graph.nodes)]["sub"].nodes)
+check("een nodenaam blijft de node ([clip 0 1])", make(cv, "clip 0 1", 0, 300) and cv.kind_of(max(cv.graph.nodes))["name"] == "clip")
+check("code met = (var1 = ...) is geen subpatch", cv.kind_of(make(cv, "var1 = adc(0)\nvar1 * 2", 0, 400))["kind"] == "expr")
+cv.sel = {f8}
+cv.edit_selected()
+check("hernoemen: een nieuwe naam typen", cv.commit_edit("echo2") and cv.text_of(f8) == "echo2", cv.msg)
+x8 = make(cv, "wrap(in(1), , 100)", 0, 500)
+check("in(n) in een expressiebox: lege plek neemt 0, in(1) is pin 1", cv.pins(x8) == [0, 1]
+      and (lambda sb: any(TYPES_BY_NAME(sb.nodes[l[0]]) == "inlet" and sb.nodes[l[0]]["args"] == [1.0] and l[2] == 0
+                         for l in sb.links))(cv.graph.nodes[x8]["sub"]))
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

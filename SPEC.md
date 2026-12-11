@@ -14,11 +14,25 @@ specs
     - openen door ctrl+linkermuisklik op de box
     - dubbelklik op de box opent hem niet, maar bewerkt de naam
     - ESC sluit de subpatch
-    - nog te doen: een subpatch meteen in een box maken: `[naam code]` (de code mag meerdere regels hebben) is altijd een
-      subpatch; de code klapt in de subpatch uit tot losse boxen. Code zonder naam vooraan is een expressiebox
-    - nog te doen: van buiten toont de box alleen de naam van de subpatch (nu `patcher naam`)
+    - een subpatch meteen in een box maken: `[naam code]` (de code mag meerdere regels hebben) is altijd een subpatch; de code
+      klapt in de subpatch uit tot losse boxen. Code zonder naam vooraan is een expressiebox. Lege plekken worden vanzelf
+      ingangen; `in(n)` kiest zelf de ingang. Bestaat de naam al: melding. `[sub naam]` maakt een lege; `[naam]` van een
+      bestaande subpatch is nog een box ervan; een onbekende losse naam geeft een melding met suggestie
+    - van buiten toont de box alleen de naam van de subpatch
+    - in- en uitgangen heten `[in 0]`, `[in 1 naam]`, `[out 0]`: het nummer bepaalt de in-/uitgang (niet de plek); een gat of
+      twee keer hetzelfde nummer is een fout
     - nog te doen: subpatches als bestand opslaan in een subpatch-map
 * nog te doen: "tekst editor" heet "code editor"
+* nog te doen: parameters (alleen lezen, vast bij het compileren: een andere waarde = opnieuw compileren)
+    - in de main patcher: `[time_ms 6]`, `[fb 0.5]`, ook met rekenen: `[n 5 * samplerate]`; net als een constante, maar overal
+      bruikbaar met de naam (ook in subpatchers), overal waar een getal mag: `[* fb]`, `wrap(, , time_ms)`, `for i 0 n`
+    - in een subpatch: `[delay time_ms=6 fb=0.5]`; de waarden horen bij die box (twee delay-boxen delen de inhoud, met elk
+      hun eigen waarden); binnen de subpatch gebruik je ze met de naam. Een waarde van de box wint van een main-parameter
+      met dezelfde naam
+    - onderscheid `[naam iets]`: is iets een vaste uitkomst (getallen, andere parameters, samplerate, rekenen), dan is het
+      een parameter; anders is het een subpatch (`[naam code]`). Een bestaande nodenaam (`[clip 0 1]`) is altijd de node;
+      een parameter mag niet heten als een node
+    - tekstmodus: `param fb = 0.5` in de main; een subpatch-aanroep geeft ze bij naam: `delay(x, time_ms: 6, fb: 0.5)`
 * welke objecten (nodes)?
     * alle c++ operators:
         ook if, in de vorm van "if" en "?".

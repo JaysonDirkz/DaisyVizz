@@ -96,7 +96,15 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   de ingang waar zijn draad heen gaat), binnen 10 px, zodat de draad recht omlaag loopt. Anders klikken randen, middens en in- en
   uitgangen vast op die van omringende boxes (binnen 6 px). Een doorzichtige roze lijn laat zien waarop.
 - **Klembord:** Ctrl+C zet de selectie als JSON-tekst op het systeemklembord; Ctrl+V plakt die weer, ook in een andere geopende editor. Je kunt ook de complete inhoud van een patchbestand (bijv. `patch.json`) kopieren en met Ctrl+V plakken: de boxes komen dan bij wat er al staat, in de weergave waar je bent (Ctrl+Z maakt het ongedaan). MIDI-learn-koppelingen gaan mee.
-- **Subpatch (Ctrl+E):** de selectie wordt een `patcher`-box met een naam (`sub1`, `sub2`, ...; dubbelklik op de box of `patcher naam` typen geeft hem een eigen naam). Elke draad die de selectie in- of uitgaat wordt een `inlet` of `outlet` (de volgorde van links naar rechts bepaalt het nummer). **Ctrl+klik** opent het subpatch (dubbelklik bewerkt de naam), **Esc** (als er niets geselecteerd is), Backspace of *Terug* gaat omhoog; de naam staat in de broodkruimel. Je kunt zelf `inlet`/`outlet`-boxes toevoegen en subpatches nesten.
+- **Subpatch (Ctrl+E):** de selectie wordt een subpatch-box met een naam (`sub1`, `sub2`, ...; de box toont alleen de naam, dubbelklik bewerkt hem). Elke draad die de selectie in- of uitgaat wordt een `[in n]` of `[out n]`.
+- **Subpatch typen:** `[sub naam]` maakt een lege subpatch, `[naam code]` een met de code als losse boxen erin (de code zoals in
+  een expressiebox, ook met meerdere regels: lege plekken en `in(n)` worden de ingangen, regels zonder `=` en `out(n) =` de
+  uitgangen). `[naam]` van een bestaande subpatch is nog een box met dezelfde inhoud; `[naam code]` met een naam die al bestaat
+  geeft een melding. Een nodenaam (`[clip 0 1]`, `[delay ...]`) is altijd de node. `patcher naam` werkt nog.
+- **In- en uitgangen:** `[in 0]`, `[in 1 mix]`, `[out 0]`: het nummer bepaalt de in-/uitgang van de subpatch-box, niet de plek.
+  Een gat (`[in 0]` en `[in 2]`) of twee keer hetzelfde nummer geeft een fout; zonder nummer krijgt hij het eerste vrije. Oude
+  patches krijgen bij het laden nummers van links naar rechts (zoals hun volgorde was).
+  In een expressiebox kiest `in(n)` ook de pin: `wrap(in(1), , 100)`. **Ctrl+klik** opent het subpatch (dubbelklik bewerkt de naam), **Esc** (als er niets geselecteerd is), Backspace of *Terug* gaat omhoog; de naam staat in de broodkruimel. Je kunt zelf `[in n]`/`[out n]`-boxes toevoegen en subpatches nesten.
   De compiler klapt alles open: de MCU ziet gewoon alle boxes. Een fout in een subpatch kleurt de patcher-box rood.
 - **Rechtsklikmenu:** rechtsklik op een box (die nog niet geselecteerd is, wordt dan de selectie). Meerdere boxes: *Subpatch maken*
   en *Verwijderen*. Een box: ook *Naam wijzigen*. Een subpatch: *Subpatch uitklappen*, *Subpatch openen*, *Naam wijzigen* en

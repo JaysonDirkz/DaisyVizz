@@ -1517,7 +1517,7 @@
      "optional": true
     }
    ],
-   "doc": "subpatch: een groep boxes met eigen ingangen (inlet) en uitgangen (outlet); dubbelklik opent hem. Ctrl+E maakt er een van de selectie. De MCU ziet gewoon alle boxes erin",
+   "doc": "subpatch: een groep boxes met eigen ingangen ([in 0], [in 1], ...) en uitgangen ([out 0], ...). De box toont alleen de naam; [sub naam] maakt een lege, [naam code] een met de code als losse boxen, [naam] nog een box van een bestaande. Ctrl+klik opent hem, Ctrl+E maakt er een van de selectie. De MCU ziet gewoon alle boxes erin",
    "id": 74,
    "targets": [
     "pc"
@@ -1534,7 +1534,7 @@
     }
    ],
    "inputs": [],
-   "doc": "ingang van het subpatch: de plek van deze box (van links naar rechts) bepaalt de ingang van de patcher-box. Een naam is optioneel; in een loop-box geeft een inlet met dezelfde naam als een outlet de waarde door aan de volgende kopie",
+   "doc": "ingang van het subpatch: [in 0], [in 1 naam]. Het nummer bepaalt de ingang van de subpatch-box (een gat of twee keer hetzelfde nummer is een fout; zonder nummer: het eerste vrije). Een naam is optioneel; in een loop-box geeft een ingang met dezelfde naam als een uitgang de waarde door aan de volgende kopie",
    "out": "wat aan deze ingang van het subpatch hangt",
    "id": 75,
    "targets": [
@@ -1558,7 +1558,7 @@
      "doc": "wat uit deze uitgang van het subpatch komt"
     }
    ],
-   "doc": "uitgang van het subpatch: de plek van deze box (van links naar rechts) bepaalt de uitgang van de patcher-box",
+   "doc": "uitgang van het subpatch: [out 0], [out 1 naam]. Het nummer bepaalt de uitgang van de subpatch-box",
    "id": 76,
    "targets": [
     "pc"

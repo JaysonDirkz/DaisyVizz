@@ -176,6 +176,10 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   Een box kan meerdere regels hebben (`_box_program`: regels zonder `=`, `naam = ...` en `out(k) = ...`); `expr_graph`
   bouwt ze met een gedeelde teller voor de pinnen, gelezen `out(n)` wordt intern de naam `"out(n)"` in de env van de builder, `program_text` is de vaste
   schrijfwijze (args[0]).
+  `[naam code]` gebruikt dezelfde code voor een subpatch: `code_subpatch` (= `expr_graph` plus een indeling in lagen),
+  `Canvas._sub_text` kiest tussen node, subpatch-instantie, hernoemen en nieuwe subpatch. In- en uitgangen hebben een nummer
+  in hun args (`port_nr`); `ports_of` sorteert daarop, `number_ports` nummert oude patches (van links naar rechts) en
+  `port_problem` meldt gaten en dubbele nummers (in `flatten`).
   De tekstmodus schrijft hem als gewone expressie (`inline_exprs`; de buitenste node houdt de uid van de box, zodat
   heen en terug de box zijn uid en plek houdt). Terug leest `_Builder.boxed` (met `boxes=True`, de editor) de grootste
   expressie vanaf elke waarde: wat er niet in mag (een naam, een bedieningsbox, een subpatch, `in(n)`, `blk(...)`) wordt

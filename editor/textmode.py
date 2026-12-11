@@ -19,7 +19,7 @@ import math
 import re
 
 from compiler import (COMMENT, EXPR, FLAT_BASE, LOOP, LOOP_MUL, MAX_LOOP, is_expr, port_name, LOOKUP, TYPES, Device, Graph, GraphError, arg_slots, copy_def, delay_late, flatten,
-                      mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, sub_name, walk_patchers)
+                      mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, sub_name, walk_patchers, port_nr)
 
 # ---- namen ---------------------------------------------------------------------------------------------------------------
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -731,7 +731,7 @@ class _Builder:
         if k not in self.inlets:
             for j in range(k + 1):
                 if j not in self.inlets:
-                    self.inlets[j] = self.make(LOOKUP["inlet"], [], ("sub", self.sub, "in", j), line)
+                    self.inlets[j] = self.make(LOOKUP["inlet"], [float(j)], ("sub", self.sub, "in", j), line)
         return self.inlets[k]
 
     def outlet_port(self, k, line, name=None):
@@ -742,7 +742,7 @@ class _Builder:
         self.assigned.add(k)
         for j in range(k + 1):                             # lagere nummers bestaan ook (open), anders schuift de telling
             if j not in self.outlets:
-                self.outlets[j] = self.make(LOOKUP["outlet"], [], ("sub", self.sub, "out", j), line)
+                self.outlets[j] = self.make(LOOKUP["outlet"], [float(j)], ("sub", self.sub, "out", j), line)
         uid = self.outlets[k]
         if name:
             self.g.nodes[uid]["name"] = name
@@ -1135,13 +1135,13 @@ class _Builder:
         child = _Builder(self.sh, old_body)
         child.loopvars, child.block, child.boxing = self.loopvars + [st.var], st.body, self.boxing
         for k, name in enumerate(ins):
-            u = child.make(LOOKUP["inlet"], [name], st.key + ("in", name), st.line)
+            u = child.make(LOOKUP["inlet"], [name, float(k)], st.key + ("in", name), st.line)
             child.inlets[k] = u
             child.env[name] = ("node", u)
         for s2 in st.body:
             child.statement(s2)
         for j, name in enumerate(outs):
-            o = child.make(LOOKUP["outlet"], [name], st.key + ("out", name), st.line)
+            o = child.make(LOOKUP["outlet"], [name, float(j)], st.key + ("out", name), st.line)
             child.outlets[j] = o
             child.wires.append((child.env[name], o, 0, st.line))
         body = child.finish()
@@ -2153,6 +2153,10 @@ def _box_program(t, loopvars):
     def calls(x):
         if isinstance(x, Name) and (x.name in loopvars or x.name in names):
             return x
+        if isinstance(x, Call) and x.fn.lower() == "in":             # in(n): deze plek is ingang n (een lege plek telt door)
+            if len(x.args) != 1 or not isinstance(x.args[0], Num) or x.args[0].v != int(x.args[0].v) or x.args[0].v < 0 or x.named:
+                raise TextError("in(n): n is het nummer van de ingang (0, 1, ...)", x.line)
+            return x
         if isinstance(x, Call) and x.fn.lower() == "out":            # out(n) lezen: wat er naar uitgang n gaat
             if len(x.args) != 1 or not isinstance(x.args[0], Num) or x.args[0].v != int(x.args[0].v) or x.args[0].v < 0 or x.named:
                 raise TextError("out(n): n is het nummer van de uitgang (0, 1, ...)", x.line)
@@ -2301,11 +2305,22 @@ def expr_graph(text, loopvars=()):
     objecten houdt. Gooit TextError."""
     prog = _box_program(text.strip(), loopvars)
     count = [0]
+    forced = set()                                       # ingangen die in(n) zelf kiest: een lege plek slaat ze over
+
+    def walk_in(x):
+        if isinstance(x, Call) and x.fn.lower() == "in":
+            forced.add(int(x.args[0].v))
+        for _k, c in children(x):
+            walk_in(c)
+    for _kind, _tg, e in prog:
+        walk_in(e)
 
     def fill(x):
         if isinstance(x, Call):
             fn = x.fn.lower()
-            if fn in ("in", "out", "blk"):
+            if fn == "in":
+                return x
+            if fn in ("out", "blk"):
                 raise TextError(f"{fn}(...) kan niet in een box", x.line)
             spec = FUNCS.get(fn)
             if spec is None:
@@ -2316,6 +2331,8 @@ def expr_graph(text, loopvars=()):
             new = []
             for i, a in enumerate(args):
                 if i in pins:
+                    while count[0] in forced:
+                        count[0] += 1
                     new.append(Call("in", [Num(count[0])], {}, x.line))     # een lege plek: een pin
                     count[0] += 1
                 else:
@@ -2373,6 +2390,32 @@ def expr_graph(text, loopvars=()):
         g.nodes[u]["pos"] = (20 * k, 0)
     for j, u in b.outlets.items():
         g.nodes[u]["pos"] = (20 * j, 200)
+    return g
+
+
+def code_subpatch(code, loopvars=()):
+    """De inhoud van een subpatch uit [naam code]: dezelfde regels als een expressiebox (lege plekken en in(n) zijn de
+    ingangen, regels zonder = en out(n) = de uitgangen, namen blijven binnen), maar als losse boxen met [in n] en [out n],
+    netjes neergezet. Gooit TextError."""
+    g = expr_graph(code, loopvars)
+    inner = [u for u, n in g.nodes.items() if TYPES[n["type"]]["kind"] != "port"]
+    level = {u: 0 for u in inner}
+    late = set(g.analyze().broken) | set(g.fixed_delays)
+    for _ in range(len(inner)):                          # laag = langste weg vanaf de ingangen (zonder terugkoppeling)
+        for l in g.links:
+            if l[0] in level and l[1] in level and l not in late:
+                level[l[1]] = max(level[l[1]], level[l[0]] + 1)
+    x_at = {}
+    for u in sorted(inner, key=lambda u: (level[u], u)):
+        n = g.nodes[u]
+        w = 8 * len(text_name(TYPES[n["type"]]) + "".join(f" {a}" for a in n["args"])) + 30
+        x = x_at.get(level[u], 20)
+        n["pos"] = (x, 70 + 50 * level[u])
+        x_at[level[u]] = x + max(w, 60)
+    bottom = 70 + 50 * (max(level.values(), default=-1) + 1)
+    for kind, y in (("inlet", 10), ("outlet", bottom)):
+        for u in ports_of(g, kind):
+            g.nodes[u]["pos"] = (20 + 70 * port_nr(g.nodes[u]), y)
     return g
 
 

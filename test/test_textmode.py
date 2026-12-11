@@ -358,7 +358,7 @@ check("for: binnenin een kopie, i in de argumenten", sorted(n["args"][0]["expr"]
                                                             if names(lbody)[next(u for u, m in lbody.nodes.items() if m is n)] in ("adc", "dac")
                                                             and n["args"] and isinstance(n["args"][0], dict)) == ["i", "i+2", "i+2"])
 check("for: mix gaat erin en eruit (doorgeven)", [lbody.nodes[u]["args"] for u in sorted(lbody.nodes) if names(lbody)[u] in ("inlet", "outlet")]
-      == [["mix"], ["mix"]])
+      == [["mix", 0.0], ["mix", 0.0]])
 lflat = flatten(lb.graph)[0]
 check("for: uitgerold tot 4 kopieen", sorted(names(lflat).values()).count("dsy.svf") == 4
       and sorted(n["args"][0] for n in lflat.nodes.values() if TYPES[n["type"]]["name"] == "dac") == [0.0, 2.0, 3.0, 4.0, 5.0])
