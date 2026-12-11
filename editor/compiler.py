@@ -50,6 +50,13 @@ EXPR = dict(COMMENT, id=-3, cname="EXPR", name="expr", aliases=[], kind="expr", 
             doc="expressiebox: meerdere nodes op een regel, zoals in de tekstmodus: wrap(adc(0) + 5, change(), ). Een lege plek is een pin")
 TYPES[EXPR["id"]] = EXPR
 LOOKUP["expr"] = EXPR                              # alleen om een opgeslagen patch te laden; typen gaat met haakjes
+PARAM = dict(COMMENT, id=-4, cname="PARAM", name="param", aliases=[], kind="param", strs=[{"name": "naam"}],
+             nums=[{"name": "waarde", "default": 0}], out="de waarde van de parameter",
+             doc="parameter: [fb 0.5] of [n 5 * samplerate]; een vaste waarde (bij het compileren) die je overal met de naam "
+                 "gebruikt waar een getal mag ([* fb], wrap(, , fb)), ook in subpatches. Heeft een uitgang, zoals een constante")
+TYPES[PARAM["id"]] = PARAM
+LOOKUP["param"] = PARAM                            # alleen om een opgeslagen patch te laden; typen gaat met [naam waarde]
+SYSTEM_CONSTS = {"samplerate": 48000.0, "blocksize": 48.0}   # namen die in een parameter of argument altijd bestaan
 MAX_LOOP = 256                                     # hoogstens zoveel kopieen per loop-box
 LOOP_MUL = 1000                                    # nummering van de kopieen in de platte graph
 
@@ -80,9 +87,9 @@ def eval_expr(text, env=None):
             if env is None:
                 return 0
             if n.id not in env:
-                raise GraphError(f"'{n.id}' bestaat hier niet (in een argument mag alleen een loopvariabele)")
+                raise GraphError(f"'{n.id}' heeft hier geen waarde (geen parameter of loopvariabele met die naam)")
             return env[n.id]
-        raise GraphError(f"'{text}': alleen getallen, loopvariabelen, + - * / % en haakjes")
+        raise GraphError(f"'{text}': alleen getallen, parameters, loopvariabelen, + - * / % en haakjes")
     try:
         return float(ev(ast.parse(text, mode="eval")))
     except (SyntaxError, ZeroDivisionError, ValueError, TypeError):
@@ -821,6 +828,7 @@ class Graph:
                            **{k: n[k] for k in ("w", "h") if n.get(k) is not None},
                            **({"learn": dict(n["learn"])} if n.get("learn") else {}),
                            **({"name": n["name"]} if n.get("name") else {}),        # naam in de tekstmodus
+                           **({"params": dict(n["params"])} if n.get("params") else {}),   # [echo time_ms=6]
                            **({"sub": n["sub"].to_dict()} if n.get("sub") is not None else {}))
                       for u, n in sorted(self.nodes.items())],
             "links": [list(l) for l in self.links],
@@ -846,6 +854,8 @@ class Graph:
                 g.nodes[uid]["learn"] = dict(n["learn"])
             if isinstance(n.get("name"), str) and n["name"]:  # naam in de tekstmodus
                 g.nodes[uid]["name"] = n["name"]
+            if isinstance(n.get("params"), dict) and n["params"]:   # parameters van een subpatch-box
+                g.nodes[uid]["params"] = dict(n["params"])
             if n.get("sub") is not None:
                 g.nodes[uid]["sub"] = Graph.from_dict(n["sub"])
         outs = {tuple(o[:3]): o[3] for o in data.get("outlets", [])}
@@ -867,7 +877,8 @@ def flatten(root: "Graph", prov=None):
     Geeft (platte graph, {nummer van een box in een subpatch: nummer van de patcher-box op het hoogste niveau}).
     Een draad met een vaste vertraging blijft vertraagd, ook als hij via een inlet of outlet loopt.
     prov (een dict): vult platte draad -> [(id(graph), draad), ...]: de draden in de (sub)graphs waar hij uit bestaat."""
-    if not any(TYPES[n["type"]]["kind"] in ("sub", "comment", "loop", "expr") for n in root.nodes.values()):
+    if not any(TYPES[n["type"]]["kind"] in ("sub", "comment", "loop", "expr", "param") or any(is_expr(a) for a in n["args"])
+               for n in root.nodes.values()):
         if prov is not None:
             for l in root.links:
                 prov[l] = [(id(root), l)]
@@ -890,7 +901,39 @@ def flatten(root: "Graph", prov=None):
 
     flat, owner = Graph(), {}
 
+    def params(ctx):
+        """De parameterboxen in deze graph erbij in de env (ze mogen elkaar gebruiken, in elke volgorde)."""
+        todo = {}
+        for u, n in ctx.g.nodes.items():
+            if TYPES[n["type"]]["kind"] == "param":
+                name = sub_name(n)
+                if name in todo:
+                    raise GraphError(f"twee parameters heten '{name}'", fid(ctx, u))
+                todo[name] = u
+        env = dict(ctx.env)
+        while todo:
+            done = {}
+            for name, u in todo.items():
+                v = ctx.g.nodes[u]["args"][1] if len(ctx.g.nodes[u]["args"]) > 1 else 0.0
+                try:
+                    done[name] = float(arg_value(v, env))
+                except GraphError:
+                    pass
+            if not done:                                       # niets meer uit te rekenen: de eerste melding
+                name, u = next(iter(todo.items()))
+                try:
+                    arg_value(ctx.g.nodes[u]["args"][1], dict(env, **{k: 0.0 for k in todo if k != name}))
+                    msg = f"parameter '{name}' gebruikt zichzelf (via andere parameters)"
+                except GraphError as e:
+                    msg = f"parameter '{name}': {e}"
+                raise GraphError(msg, fid(ctx, u))
+            env.update(done)
+            for name in done:
+                del todo[name]
+        ctx.env = env
+
     def build(ctx):
+        params(ctx)
         for u, n in ctx.g.nodes.items():
             kind = TYPES[n["type"]]["kind"]
             top = ctx.top if ctx.top is not None else u
@@ -898,8 +941,19 @@ def flatten(root: "Graph", prov=None):
                 name = sub_name(n) if kind == "sub" else kind
                 raise GraphError(f"{name}: {port_problem(n['sub'])}", fid(ctx, u))
             if kind in ("sub", "expr"):                        # een expressiebox klapt open als een subpatch
-                ctx.children[u] = Ctx(n["sub"], fid(ctx, u), ctx, u, top, ctx.env)
-                build(ctx.children[u])
+                env = dict(ctx.env)
+                for k, v in (n.get("params") or {}).items():   # [echo time_ms=6]: geldt binnen deze subpatch
+                    try:
+                        env[k] = float(arg_value(v, ctx.env))
+                    except GraphError as e:
+                        raise GraphError(f"{sub_name(n)}: {k}: {e}", fid(ctx, u))
+                ctx.children[u] = Ctx(n["sub"], fid(ctx, u), ctx, u, top, env)
+                try:
+                    build(ctx.children[u])
+                except GraphError as e:                        # een ontbrekende waarde: zeg in welke subpatch
+                    if kind == "sub" and "geen waarde" in str(e) and not str(e).startswith(f"{sub_name(n)}:"):
+                        raise GraphError(f"{sub_name(n)}: {e}", e.uid if e.uid is not None else fid(ctx, u))
+                    raise
             elif kind == "loop":                               # uitrollen: een kopie per waarde van de loopvariabele
                 try:
                     var = next((a for a in n["args"] if isinstance(a, str)), None)
@@ -916,6 +970,13 @@ def flatten(root: "Graph", prov=None):
                     copies.append(c)
                     build(c)
                 ctx.children[u] = copies
+            elif kind == "param":                              # een parameter: een constante met zijn waarde (met een draad)
+                if not any(l[0] == u for l in ctx.g.links):
+                    continue
+                f = fid(ctx, u)
+                flat.nodes[f] = {"type": LOOKUP["const"]["id"], "args": [ctx.env[sub_name(n)]], "pos": n["pos"]}
+                if ctx.top is not None:
+                    owner[f] = ctx.top
             elif kind not in ("port", "comment"):              # commentaar gaat niet naar de MCU
                 f = fid(ctx, u)
                 flat.nodes[f] = {k: (list(v) if k == "args" else v) for k, v in n.items()}
@@ -994,7 +1055,7 @@ def flatten(root: "Graph", prov=None):
             for c in (child if isinstance(child, list) else [child]):
                 wire(c)
 
-    top = Ctx(root, None, None, None, None)
+    top = Ctx(root, None, None, None, None, dict(SYSTEM_CONSTS))
     build(top)
     wire(top)
     return flat, owner
@@ -2298,14 +2359,32 @@ def patch_offset(meta_bytes: int):
 def walk_fids(g: Graph, base=None, env=None):
     """(nummer in de platte graph, node) voor alle boxes, ook die in subpatches (zelfde nummering als flatten). Een box in
     een loop-box komt een keer per kopie."""
-    env = env or {}
+    env = dict(SYSTEM_CONSTS) if env is None else dict(env)
+    todo = {sub_name(n): n["args"][1] for n in g.nodes.values() if TYPES[n["type"]]["kind"] == "param" and len(n["args"]) > 1}
+    while todo:                                            # de parameterboxen hier (zoals flatten; fouten tellen niet)
+        done = {}
+        for k, v in todo.items():
+            try:
+                done[k] = float(arg_value(v, env))
+            except GraphError:
+                pass
+        if not done:
+            break
+        env.update(done)
+        todo = {k: v for k, v in todo.items() if k not in done}
     for u, n in g.nodes.items():
         f = u if base is None else (base + 1) * FLAT_BASE + u
         yield f, n
         if n.get("sub") is None:
             continue
         if TYPES[n["type"]]["kind"] != "loop":
-            yield from walk_fids(n["sub"], f, env)
+            sub_env = dict(env)
+            for k, v in (n.get("params") or {}).items():
+                try:
+                    sub_env[k] = float(arg_value(v, env))
+                except GraphError:
+                    pass
+            yield from walk_fids(n["sub"], f, sub_env)
             continue
         try:
             var, lo, hi = n["args"][0], int(arg_value(n["args"][1], env)), int(arg_value(n["args"][2], env))

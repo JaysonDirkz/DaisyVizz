@@ -722,7 +722,7 @@ check("loop openen", cv.enter(lp) and cv.loop_vars() == ["i"])
 la = make(cv, "adc i+2", 10, 10)
 check("in een loop: een argument met i", cv.graph.nodes[la]["args"] == [{"expr": "i+2"}] and cv.text_of(la) == "adc i+2")
 cv.new_box(10, 300)
-check("in een loop: een onbekende naam is een fout", not cv.commit_edit("dac j+2") and "loopvariabele" in cv.msg, cv.msg)
+check("in een loop: een onbekende naam is een fout", not cv.commit_edit("dac j+2") and "geen getal" in cv.msg, cv.msg)
 cv.cancel_edit()
 ld = make(cv, "dac i+2", 10, 100)
 cv.graph.connect(la, ld, 0)
@@ -1469,7 +1469,8 @@ cv.new_box(0, 100)
 check("[naam code] met een naam die al bestaat: melding", not cv.commit_edit("echo adc(0)") and "bestaat al" in cv.msg, cv.msg)
 check("onbekende losse naam: melding met suggestie en hoe je een subpatch maakt", not cv.commit_edit("foo")
       and "onbekende node" in cv.msg and "sub foo" in cv.msg, cv.msg)
-check("[naam getal]: parameter (kan nog niet)", not cv.commit_edit("bar 5") and "parameter" in cv.msg, cv.msg)
+check("[naam getal]: een parameter", cv.commit_edit("bar 5") and cv.kind_of(max(cv.graph.nodes))["kind"] == "param", cv.msg)
+cv.new_box(0, 150)
 check("[sub foo]: een lege subpatch", cv.commit_edit("sub foo") and cv.text_of(max(cv.graph.nodes)) == "foo"
       and not cv.graph.nodes[max(cv.graph.nodes)]["sub"].nodes)
 check("een nodenaam blijft de node ([clip 0 1])", make(cv, "clip 0 1", 0, 300) and cv.kind_of(max(cv.graph.nodes))["name"] == "clip")
@@ -1481,6 +1482,48 @@ x8 = make(cv, "wrap(in(1), , 100)", 0, 500)
 check("in(n) in een expressiebox: lege plek neemt 0, in(1) is pin 1", cv.pins(x8) == [0, 1]
       and (lambda sb: any(TYPES_BY_NAME(sb.nodes[l[0]]) == "inlet" and sb.nodes[l[0]]["args"] == [1.0] and l[2] == 0
                          for l in sb.links))(cv.graph.nodes[x8]["sub"]))
+
+# ---- parameters in de nodes: [fb 0.5], [n 5*samplerate], [echo time_ms=6] -------------------------------------------------
+cv = Canvas()
+pfb = make(cv, "fb 0,5", 0, 0)
+check("[fb 0,5]: een parameterbox, met een uitgang", cv.kind_of(pfb)["kind"] == "param" and cv.text_of(pfb) == "fb 0.5"
+      and cv.n_outlets(pfb) == 1 and cv.pins(pfb) == [])
+pn9 = make(cv, "n fb * 4", 100, 0)
+check("[n fb * 4]: met rekenen", cv.graph.nodes[pn9]["args"] == ["n", {"expr": "fb*4"}], cv.graph.nodes[pn9]["args"])
+cv.new_box(0, 50)
+check("twee parameters met dezelfde naam: melding", not cv.commit_edit("fb 1") and "bestaat hier al" in cv.msg, cv.msg)
+cv.cancel_edit()
+m9 = make(cv, "* n", 0, 100)
+check("[* n]: de naam als getal", cv.graph.nodes[m9]["args"] == [{"expr": "n"}])
+w9 = make(cv, "wrap(, , fb * 2)", 200, 100)
+e9 = make(cv, "echo wrap(in(0), , time_ms)", 0, 200)
+cv.sel = {e9}; cv.edit_selected()
+check("[echo time_ms=...]: waarden bij de subpatch-box", cv.commit_edit("echo time_ms=n/2") and cv.text_of(e9) == "echo time_ms=n/2"
+      and cv.graph.nodes[e9]["params"] == {"time_ms": {"expr": "n/2"}}, (cv.msg, cv.text_of(e9)))
+e10 = make(cv, "echo time_ms=7", 200, 200)
+cv.new_box(0, 300)
+check("[naam k=v] van een subpatch die niet bestaat: melding", not cv.commit_edit("nieuw a=1") and "bestaat niet" in cv.msg, cv.msg)
+cv.cancel_edit()
+a9, d9 = make(cv, "adc 0", 0, -60), make(cv, "dac 0", 0, 400)
+for s9 in (m9, w9, e9, e10):
+    cv.graph.connect(a9, s9, 0)
+    cv.graph.connect(s9, d9, 0)
+cv.graph.connect(pfb, make(cv, "dac 1", 300, 400), 0)
+f9 = flat5(Graph.from_dict(cv.graph.to_dict()))[0]
+got9 = sorted((TYPES_BY_NAME(n), str(n["args"])) for n in f9.nodes.values() if TYPES_BY_NAME(n) in ("*", "wrap", "const"))
+check("compileren: n = 2, fb * 2 = 1, time_ms = 1 en 7, de parameterbox met draad is een constante",
+      got9 == [("*", "[2.0]"), ("const", "[0.5]"), ("wrap", "[None, 1.0]"), ("wrap", "[None, 1.0]"), ("wrap", "[None, 7.0]")], got9)
+check("opslaan en laden houdt de waarden van de subpatch-box", Graph.from_dict(cv.graph.to_dict()).nodes[e9].get("params") == {"time_ms": {"expr": "n/2"}})
+txt9, keys9 = g2t(cv.graph)
+check("naar tekst: param en echo(..., time_ms: ...)", "param fb = 0.5" in txt9 and "time_ms: n / 2" in txt9, txt9)
+check("... de tekst doet hetzelfde", not tchg(cv.graph, txt9, keys9))
+cv.sel = {e10}; cv.edit_selected(); cv.commit_edit("echo")
+try:
+    flat5(Graph.from_dict(cv.graph.to_dict()))
+    err9 = None
+except Exception as ex:
+    err9 = str(ex)
+check("subpatch zonder time_ms: fout met de naam van de subpatch", err9 is not None and err9.startswith("echo: 'time_ms'"), err9)
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

@@ -23,16 +23,18 @@ specs
       twee keer hetzelfde nummer is een fout
     - nog te doen: subpatches als bestand opslaan in een subpatch-map
 * nog te doen: "tekst editor" heet "code editor"
-* nog te doen: parameters (alleen lezen, vast bij het compileren: een andere waarde = opnieuw compileren)
+* parameters (alleen lezen, vast bij het compileren: een andere waarde = opnieuw compileren)
     - in de main patcher: `[time_ms 6]`, `[fb 0.5]`, ook met rekenen: `[n 5 * samplerate]`; net als een constante, maar overal
       bruikbaar met de naam (ook in subpatchers), overal waar een getal mag: `[* fb]`, `wrap(, , time_ms)`, `for i 0 n`
-    - in een subpatch: `[delay time_ms=6 fb=0.5]`; de waarden horen bij die box (twee delay-boxen delen de inhoud, met elk
+    - in een subpatch: `[echo time_ms=6 fb=0.5]` (`delay` is een node, dus een subpatch heet anders); de waarden horen bij die box (twee delay-boxen delen de inhoud, met elk
       hun eigen waarden); binnen de subpatch gebruik je ze met de naam. Een waarde van de box wint van een main-parameter
       met dezelfde naam
     - onderscheid `[naam iets]`: is iets een vaste uitkomst (getallen, andere parameters, samplerate, rekenen), dan is het
       een parameter; anders is het een subpatch (`[naam code]`). Een bestaande nodenaam (`[clip 0 1]`) is altijd de node;
       een parameter mag niet heten als een node
-    - tekstmodus: `param fb = 0.5` in de main; een subpatch-aanroep geeft ze bij naam: `delay(x, time_ms: 6, fb: 0.5)`
+    - een parameterbox heeft een uitgang, net als een constante
+    - een parameter zonder waarde is een fout ("echo: 'fb' heeft hier geen waarde")
+    - tekstmodus: `param fb = 0.5` in de main; een subpatch-aanroep geeft ze bij naam: `echo(x, time_ms: 6, fb: 0.5)`
 * welke objecten (nodes)?
     * alle c++ operators:
         ook if, in de vorm van "if" en "?".

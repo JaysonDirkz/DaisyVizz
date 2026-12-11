@@ -9,6 +9,7 @@ import itertools
 import json
 import math
 import random
+import ast
 import re
 import time
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ from typing import Optional
 
 from compiler import LEARN_WIDGETS, is_expr, midi_bind, number_ports, port_nr, share_subpatches, sub_name
 from textmode import TextError, box_from_text, box_to_text, code_subpatch, expr_graph
-from compiler import copy_def, walk_patchers
+from compiler import PARAM, SYSTEM_CONSTS, copy_def, walk_patchers
 from compiler import GraphError, eval_expr
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, visible_inputs
 from protocol import SPEC
@@ -97,6 +98,8 @@ def box_text(spec, args):
         return ("// " + args[0]) if args and args[0] else "//"
     if spec["name"] == "const":                       # een constante is gewoon het getal
         return fmt_arg(args[0] if args else spec["args"][0]["default"])
+    if spec["kind"] == "param":                       # parameter: [fb 0.5], [n 5*samplerate]
+        return " ".join([args[0] if args else "?"] + [fmt_arg(a) for a in args[1:2]])
     if spec["kind"] == "sub":                         # een subpatch: alleen zijn naam
         return next((a for a in args if isinstance(a, str)), None) or "sub"
     if spec["kind"] == "port":                        # [in 0], [out 1 mix]: nummer, en een naam als die er is
@@ -143,6 +146,7 @@ def parse_box_text(text, loopvars=()):
     return spec, args
 
 
+FREE_NOT = {"in", "out", "blk", "sub", "for", "return", "if", "param", "loop", "comment"}   # nooit een parameternaam
 PORT_WORDS = {"in": "inlet", "inlet": "inlet", "out": "outlet", "outlet": "outlet"}
 
 
@@ -197,7 +201,7 @@ def _parse_own(text, loopvars=()):
                 args.append({"expr": t})
                 continue
             if names and loopvars:
-                raise BoxTextError(f"'{t}' is geen getal (loopvariabele: {', '.join(loopvars)})")
+                raise BoxTextError(f"'{t}' is geen getal (namen hier: {', '.join(loopvars)})")
             raise BoxTextError(f"'{t}' is geen getal")
         args.append(v)
     m = max_args(spec)
@@ -485,6 +489,45 @@ class Canvas:
         self.sel, self.sel_links, self.edit, self.drag, self.msg = set(), set(), None, None, ""
         return True
 
+    def param_names(self):
+        """Alle parameternamen in de patch: parameterboxen ([fb 0.5]) en waarden van subpatch-boxen ([echo time_ms=6])."""
+        out = set()
+
+        def walk(g):
+            for n in g.nodes.values():
+                if TYPES[n["type"]]["kind"] == "param" and n["args"]:
+                    out.add(n["args"][0])
+                out.update((n.get("params") or {}).keys())
+                if n.get("sub") is not None:
+                    walk(n["sub"])
+        walk(self.root)
+        return out
+
+    def names(self, text="", free=False):
+        """Namen die hier als getal mogen: loopvariabelen, parameters en samplerate/blocksize. In een subpatch (of in de code
+        van [naam code], free) mag elke andere naam in `text` die geen node is ook: een parameter die de subpatch-box geeft
+        (ontbreekt de waarde, dan meldt de compiler dat)."""
+        lv = self.loop_vars()
+        known = self.param_names() | set(SYSTEM_CONSTS)
+        g = self.root
+        for u in self.path:
+            free = free or TYPES[g.nodes[u]["type"]]["kind"] == "sub"
+            g = g.nodes[u]["sub"]
+        if free and text:
+            body = re.sub(r'"[^"]*"', "", text)                         # tekst tussen aanhalingstekens telt niet
+            assigned = set(re.findall(r"(?<![\w.])([A-Za-z_]\w*)\s*=(?!=)", body))
+            for w in re.findall(r"(?<![\w.])([A-Za-z_]\w*)(?![\w.(])", body):
+                if w not in assigned and LOOKUP.get(w.lower()) is None and w not in FREE_NOT:
+                    known.add(w)
+        return lv + sorted(known - set(lv))
+
+    def text_of(self, uid):
+        n = self.graph.nodes[uid]
+        t = box_text(TYPES[n["type"]], n["args"])
+        if n.get("params"):                                # [echo time_ms=6 fb=0.5]
+            t += "".join(f" {k}={fmt_arg(v)}" for k, v in n["params"].items())
+        return t
+
     def loop_vars(self):
         """De loopvariabelen van de loop-boxen waar het geopende subpatch in zit."""
         out, g = [], self.root
@@ -610,9 +653,6 @@ class Canvas:
         return ev
 
     # ---- geometrie ----------------------------------------------------------
-    def text_of(self, uid):
-        n = self.graph.nodes[uid]
-        return box_text(TYPES[n["type"]], n["args"])
 
     def n_inputs(self, uid):
         n = self.graph.nodes[uid]
@@ -1935,14 +1975,15 @@ class Canvas:
             return True
         try:
             named = self._sub_text(text, ed)
-            spec, args = named[:2] if named else parse_box_text(text, self.loop_vars())
+            spec, args = named[:2] if named else parse_box_text(text, self.names(text))
         except (BoxTextError, TextError) as e:
             self.msg = str(e.args[0]) if isinstance(e, TextError) else str(e)
             return False
         self.msg = ""
-        sub = expr_graph(args[0], self.loop_vars()) if spec["kind"] == "expr" else None   # de nodes van een expressiebox
+        sub = expr_graph(args[0], self.names(args[0])) if spec["kind"] == "expr" else None   # de nodes van een expressiebox
         if named and named[2] is not None:
             sub = named[2]                                     # [naam code] of [naam]: de inhoud van de subpatch
+        new_params = named[3] if named and len(named) > 3 else {}
         if ed.uid is None:
             uid = self.graph.add_node(spec["name"], args, (ed.x, ed.y))
             if sub is not None:
@@ -1992,11 +2033,20 @@ class Canvas:
                 node["args"] = args
                 if self.graph.prune_links():                    # minder ingangen/uitgangen (mc.combine, mc.split)
                     self.events.append(("structure",))
-                elif mc_role(TYPES[node["type"]]) or spec["kind"] == "loop" or self.loop_vars():
+                elif mc_role(TYPES[node["type"]]) or spec["kind"] in ("loop", "param") or self.loop_vars() \
+                        or any(is_expr(a) for a in args):
                     self.events.append(("structure",))          # kanaalaantal, nummers of een loop wijzigen het programma
                 else:
                     self.events.append(("param", ed.uid))
         self.edit = None
+        if spec["kind"] == "sub":                              # waarden van de subpatch-box ([echo time_ms=6])
+            target = self.graph.nodes[uid if ed.uid is None else ed.uid]
+            if (target.get("params") or {}) != new_params:
+                if new_params:
+                    target["params"] = new_params
+                else:
+                    target.pop("params", None)
+                self.events.append(("structure",))
         if spec["kind"] == "port":
             number_ports(self.graph, deep=False)              # [in] zonder nummer: het eerste vrije
         self.settle({uid} if ed.uid is None else {ed.uid})   # een nieuwe of bredere box raakt geen andere box
@@ -2016,6 +2066,20 @@ class Canvas:
             subs.setdefault(sub_name(m), m)
         node = self.graph.nodes.get(ed.uid) if ed.uid is not None else None
         is_sub = node is not None and TYPES[node["type"]]["kind"] == "sub"
+        pairs = self._param_pairs(rest)
+        if pairs is not None:                                           # [echo time_ms=6 fb=0.5]
+            if word not in subs and not is_sub:
+                raise BoxTextError(f"'{word}' bestaat niet: maak eerst de subpatch (sub {word}, of {word} met code)")
+            same = is_sub and sub_name(node) == word
+            return LOOKUP["patcher"], [word], (None if same or word not in subs else subs[word]["sub"]), pairs
+        value = self._param_value(rest)
+        if value is not None:                                           # [fb 0.5]: een parameter
+            if word in subs:
+                raise BoxTextError(f"'{word}' is al een subpatch: kies een andere naam voor de parameter")
+            mine = node is not None and TYPES[node["type"]]["kind"] == "param" and node["args"][:1] == [word]
+            if not mine and any(TYPES[n["type"]]["kind"] == "param" and n["args"][:1] == [word] for n in self.graph.nodes.values()):
+                raise BoxTextError(f"parameter '{word}' bestaat hier al")
+            return PARAM, [word, value], None
         if not rest:
             if is_sub and sub_name(node) == word:
                 return LOOKUP["patcher"], list(node["args"]), None      # niets veranderd
@@ -2024,19 +2088,53 @@ class Canvas:
             if is_sub:
                 return LOOKUP["patcher"], [word], None                  # hernoemen
             try:
-                parse_box_text(text, self.loop_vars())
+                parse_box_text(text, self.names(text))
             except BoxTextError as e:                                   # onbekende naam: de gewone melding (met suggestie)
                 raise BoxTextError(f"{e}; een nieuwe subpatch: sub {word}")
             return None
         if word in subs:
             raise BoxTextError(f"'{word}' bestaat al: typ {word} voor nog een box van deze subpatch, of kies een andere naam")
         try:
-            sp = box_from_text(rest, self.loop_vars())[0] if ("(" in rest or "\n" in rest) else parse_box_text(rest, self.loop_vars())[0]
+            sp = box_from_text(rest, self.names(rest, True))[0] if ("(" in rest or "\n" in rest) else parse_box_text(rest, self.names(rest, True))[0]
         except (BoxTextError, TextError):
             sp = None
-        if sp is not None and sp["name"] == "const":
-            raise BoxTextError(f"{word} {rest}: een parameter (naam met een getal) kan nog niet")
-        return LOOKUP["patcher"], [word], code_subpatch(rest, self.loop_vars())
+        return LOOKUP["patcher"], [word], code_subpatch(rest, self.names(rest, True))
+
+    @staticmethod
+    def _param_value(rest):
+        """De waarde van [naam waarde] als het een parameter is (getallen, namen die geen node zijn, + - * / % en haakjes;
+        samplerate en blocksize mogen), anders None."""
+        t = re.sub(r"(?<=\d),(?=\d)", ".", rest.strip())                # decimale komma
+        if not t or "\n" in t:
+            return None
+        try:
+            tree = ast.parse(t, mode="eval")
+        except SyntaxError:
+            return None
+        ok = (ast.Expression, ast.Constant, ast.Name, ast.Load, ast.BinOp, ast.UnaryOp, ast.Add, ast.Sub, ast.Mult, ast.Div,
+              ast.Mod, ast.FloorDiv, ast.USub, ast.UAdd)
+        for x in ast.walk(tree):
+            if not isinstance(x, ok) or isinstance(x, ast.Constant) and not isinstance(x.value, (int, float)):
+                return None
+            if isinstance(x, ast.Name) and x.id not in SYSTEM_CONSTS and LOOKUP.get(x.id.lower()) is not None:
+                return None                                             # een node: code, geen parameter
+        try:
+            return float(t)
+        except ValueError:
+            return {"expr": t.replace(" ", "")}
+
+    def _param_pairs(self, rest):
+        """{naam: waarde} voor 'time_ms=6 fb=0.5' (de waarden van een subpatch-box), anders None."""
+        parts = re.split(r"([A-Za-z_]\w*)\s*=(?!=)", rest)
+        if len(parts) < 3 or parts[0].strip():
+            return None
+        out = {}
+        for k, v in zip(parts[1::2], parts[2::2]):
+            val = self._param_value(v)
+            if val is None or k in out:
+                return None
+            out[k] = val
+        return out
 
     @_action
     def set_args(self, uid, args, learn=None):

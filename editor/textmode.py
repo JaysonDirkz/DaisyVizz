@@ -19,7 +19,7 @@ import math
 import re
 
 from compiler import (COMMENT, EXPR, FLAT_BASE, LOOP, LOOP_MUL, MAX_LOOP, is_expr, port_name, LOOKUP, TYPES, Device, Graph, GraphError, arg_slots, copy_def, delay_late, flatten,
-                      mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, sub_name, walk_patchers, port_nr)
+                      mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, sub_name, walk_patchers, port_nr, PARAM, SYSTEM_CONSTS)
 
 # ---- namen ---------------------------------------------------------------------------------------------------------------
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -116,6 +116,13 @@ class Op(Node):
 class Assign(Node):
     def __init__(self, targets, expr, line=0):
         self.targets, self.expr, self.line = list(targets), expr, line
+
+
+class Param(Assign):
+    """param fb = 0.5: een parameterbox; de naam is overal (ook in subs) een vast getal."""
+    def __init__(self, name, expr, line=0):
+        super().__init__([name], expr, line)
+        self.name = name
 
 
 class Sink(Node):
@@ -381,6 +388,16 @@ class Parser:
             t = self.next()
             self.end_of_line()
             return Comment(t[1], line)
+        if self.peek()[0] == "name" and self.peek()[1] == "param" and self.peek(1)[0] == "name" \
+                and self.peek(2)[0] == "op" and self.peek(2)[1] == "=":
+            self.next()
+            name = self.next()[1]
+            if "." in name or name in KEYWORDS or name in PREFIXES or LOOKUP.get(name.lower()) is not None:
+                raise TextError(f"'{name}' kan geen naam van een parameter zijn", line)
+            self.next()
+            e = self.expr()
+            self.end_of_line()
+            return Param(name, e, line)
         if self.peek()[0] == "name" and self.peek()[1] == "return":
             self.next()
             exprs = []
@@ -612,6 +629,8 @@ def print_stmt(st, indent=""):
 
 
 def _print_stmt(st):
+    if isinstance(st, Param):
+        return f"param {st.name} = {print_expr(st.expr)}"
     if isinstance(st, Assign):
         return f"{', '.join(t or '' for t in st.targets).strip()} = {print_expr(st.expr)}"
     if isinstance(st, Sink):
@@ -668,6 +687,7 @@ class _Shared:
         b = _Builder(self, self.old_defs.get(name), sub=name)
         b.boxing = getattr(self, "boxing", True)
         b.block = d.body
+        b.loopvars = sub_params(d, getattr(self, "params", ()))
         for k, p in enumerate(d.params):
             uid = b.inlet(k, d.line)
             b.g.nodes[uid]["name"] = p
@@ -930,9 +950,14 @@ class _Builder:
         if len(args) > n_in:
             raise TextError(f"{name} heeft {n_in} ingang(en)", e.line)
         ins = [(a, None if a is None else self.value(a)) for a in args] + [(None, None)] * (n_in - len(args))
+        values = {}
         for k, v in e.named.items():
-            if k not in params:
-                raise TextError(f"{name} heeft geen ingang '{k}'", e.line)
+            if k not in params:                                # geen ingang: een parameter van deze subpatch-box
+                pv = self.value(v)
+                if pv[0] not in ("lit", "sym"):
+                    raise TextError(f"{name}: {k} is een parameter, die krijgt een vaste waarde", e.line)
+                values[k] = self.num(pv)
+                continue
             i = params.index(k)
             if ins[i][1] is not None:
                 raise TextError(f"ingang '{k}' staat er twee keer", e.line)
@@ -941,6 +966,10 @@ class _Builder:
         node = self.g.nodes[uid]
         node.setdefault("sub", Graph())
         copy_def(defg, node)
+        if values:
+            node["params"] = values
+        else:
+            node.pop("params", None)
         for i, (ex, v) in enumerate(ins):
             if v is None:
                 continue
@@ -1069,7 +1098,18 @@ class _Builder:
                 o = self.outlet_port(k, st.line, ex.name if isinstance(ex, Name) else None)
                 self.wires.append((v, o, 0, st.line))
             return
+        if isinstance(st, Param):
+            v = self.value(st.expr)
+            if v[0] not in ("lit", "sym"):
+                raise TextError(f"param {st.name}: een vaste waarde (getallen, andere parameters, samplerate, + - * /)", st.line)
+            if any(TYPES[n["type"]]["kind"] == "param" and n["args"][:1] == [st.name] for n in self.g.nodes.values()):
+                raise TextError(f"parameter '{st.name}' staat er twee keer", st.line)
+            self.make(PARAM, [st.name, self.num(v)], st.key, st.line)
+            return
         if isinstance(st, Assign):
+            for t in st.targets:
+                if t is not None and t in self.loopvars:
+                    raise TextError(f"'{t}' is een parameter of loopvariabele: die krijgt hier geen waarde", st.line)
             if len(st.targets) == 1:
                 t = st.targets[0]
                 v = self.value(st.expr)
@@ -1253,6 +1293,25 @@ def stmt_exprs(st):
     return []
 
 
+def sub_params(d, outer=()):
+    """De parameternamen in sub d: die van het hoofdpatch, plus elke naam die de sub leest zonder dat hij er een waarde
+    krijgt (geen ingang, geen naam = ..., geen loopvariabele, geen node): de subpatch-box geeft hem (echo(x, time_ms: 6))."""
+    known = set(d.params) | set(assigns(d.body)) | set(loop_vars_in(d.body))
+    out = list(outer)
+    for nm in reads(d.body):
+        if nm not in known and nm not in out and LOOKUP.get(nm.lower()) is None:
+            out.append(nm)
+    return out
+
+
+def loop_vars_in(stmts):
+    out = []
+    for st in stmts:
+        if isinstance(st, For):
+            out += [st.var] + loop_vars_in(st.body)
+    return out
+
+
 def reads(stmts):
     out = []
     for st in stmts:
@@ -1321,8 +1380,10 @@ def text_to_graph(text, old=None, old_keys=None, boxes=True):
             main.append(st)
     sh = _Shared(old, old_keys, defs)
     sh.boxing = boxes
+    sh.params = [st.name for st in main if isinstance(st, Param)] + list(SYSTEM_CONSTS)
     b = _Builder(sh, old)
     b.boxing = boxes
+    b.loopvars = list(sh.params)
     b.block = main
     for st in main:
         b.statement(st)
@@ -1553,7 +1614,7 @@ class _Gen:
 
     def _can_inline(self, u):
         n, sp = self.g.nodes[u], self.spec(u)
-        if sp.get("widget") or sp.get("viewer") or n.get("name") or sp["kind"] in ("port", "loop"):
+        if sp.get("widget") or sp.get("viewer") or n.get("name") or sp["kind"] in ("port", "loop", "param"):
             return False
         links = self.out.get(u, [])
         if len(links) != 1:
@@ -1724,7 +1785,8 @@ class _Gen:
         args = strs + ins + tail
         while args and args[-1] is None:
             args.pop()
-        c = Call(self.stem(u) if sp["kind"] == "sub" else text_name(sp), args)
+        c = Call(self.stem(u) if sp["kind"] == "sub" else text_name(sp), args,
+                 {k: arg_ast(v) for k, v in (n.get("params") or {}).items()} if sp["kind"] == "sub" else None)
         c.uid = u
         return c
 
@@ -1732,16 +1794,20 @@ class _Gen:
     def statements(self):
         g = self.g
         named = [u for u in g.nodes if u not in self.inline and self.spec(u)["kind"] not in ("port", "comment")]
+        for u in sorted(named, key=lambda u: (u not in self.pos, self.pos.get(u, 0), u)):   # parameters: hun eigen naam
+            if self.spec(u)["kind"] == "param":
+                self.names[u] = self._take(g.nodes[u]["args"][0])
         for u in sorted(named, key=lambda u: (u not in self.pos, self.pos.get(u, 0), u)):   # gekozen namen eerst vastleggen
             if g.nodes[u].get("name"):
                 self.name_of(u)
         for u in sorted(named, key=lambda u: (u not in self.pos, self.pos.get(u, 0), u)):    # loops: namen van wat erin gaat
             if self.spec(u)["kind"] == "loop":
                 self.name_of(u)
+        params = sorted(u for u in named if self.spec(u)["kind"] == "param")          # in de volgorde waarin ze gemaakt zijn
         consts = sorted(u for u in named if self.spec(u)["kind"] == "const")
-        ops = [u for u in self.order if u in set(named)]
-        rest = sorted(u for u in named if u not in set(consts) and u not in set(ops))   # mc.combine/split
-        seq = consts + ops
+        ops = [u for u in self.order if u in set(named) and u not in set(params)]
+        rest = sorted(u for u in named if u not in set(consts) and u not in set(ops) and u not in set(params))   # mc.combine/split
+        seq = params + consts + ops
         for u in rest:                                      # na de laatste regel waar een bron in staat
             srcs = self._sources(u)
             at = max((seq.index(s) for s in srcs if s in seq), default=len(consts) - 1)
@@ -1860,6 +1926,10 @@ class _Gen:
         n, sp = self.g.nodes[u], self.spec(u)
         if sp["kind"] == "loop":
             return self.loop_statement(u)
+        if sp["kind"] == "param":
+            st = Param(n["args"][0], arg_ast(n["args"][1] if len(n["args"]) > 1 else 0.0))
+            st.uid = u
+            return st
         used = bool(self.out.get(u)) or sp.get("widget") or sp.get("viewer") or n.get("name") or sp["kind"] == "const"
         e = self.expr(u)
         if not used and sp["name"] in SINKS and isinstance(e, Call) and e.args and e.args[0] is not None \
@@ -2019,7 +2089,7 @@ def graph_to_text(g):
         for a, b in zip(A, B):
             if isinstance(a, SubDef):
                 pair_stmts(a.body, b.body)
-            elif isinstance(a, Comment):
+            elif isinstance(a, (Comment, Param)):
                 if getattr(a, "uid", None) is not None:
                     keys[b.key] = a.uid
             elif isinstance(a, For):
@@ -2070,16 +2140,30 @@ def graph_shape(g):
         into.setdefault(l[1], []).append(l)
     memo = {}
 
+    const = LOOKUP["const"]["id"]
+
     def h(u, seen=()):
         if u in memo:
             return memo[u]
         if u in seen:
             return "lus"
-        n = f.nodes[u]
-        ins = sorted((l[2], f.outlet_of(l), l in late, l in f.block_delays, h(l[0], seen + (u,))) for l in into.get(u, ()))
-        memo[u] = repr((n["type"], n["args"], ins))
+        n, sp = f.nodes[u], TYPES[f.nodes[u]["type"]]
+        args, links = list(n["args"]), list(into.get(u, ()))
+        if mc_role(sp) is None and sp["kind"] != "const":   # een constante op een ingang = dat getal als argument
+            strs = [a for a in args if isinstance(a, str)]
+            nums = [a for a in args if not isinstance(a, str)]
+            slots = arg_slots(sp)
+            vals = [nums[j] if j < len(nums) and nums[j] is not None else sp["inputs"][i].get("default", 0)
+                    for j, i in enumerate(slots)]
+            for l in list(links):
+                if l[2] in slots and f.nodes[l[0]]["type"] == const and l not in late and l not in f.block_delays:
+                    vals[slots.index(l[2])] = f.nodes[l[0]]["args"][0] if f.nodes[l[0]]["args"] else 0.0
+                    links.remove(l)
+            args = strs + [float(v) for v in vals] + nums[len(slots):]
+        ins = sorted((l[2], f.outlet_of(l), l in late, l in f.block_delays, h(l[0], seen + (u,))) for l in links)
+        memo[u] = repr((n["type"], args, ins))
         return memo[u]
-    return sorted(h(u) for u in f.nodes)
+    return sorted(h(u) for u in f.nodes if f.nodes[u]["type"] != const)
 
 
 def text_changes(g, text, keys):

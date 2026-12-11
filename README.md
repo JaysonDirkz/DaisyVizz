@@ -101,6 +101,12 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   een expressiebox, ook met meerdere regels: lege plekken en `in(n)` worden de ingangen, regels zonder `=` en `out(n) =` de
   uitgangen). `[naam]` van een bestaande subpatch is nog een box met dezelfde inhoud; `[naam code]` met een naam die al bestaat
   geeft een melding. Een nodenaam (`[clip 0 1]`, `[delay ...]`) is altijd de node. `patcher naam` werkt nog.
+- **Parameters (vast bij het compileren):** `[fb 0.5]` of `[n 5 * samplerate]` is een parameter: een naam met een vaste
+  waarde (getallen, andere parameters, `samplerate`, `blocksize`, `+ - * / %`). De box heeft een uitgang zoals een constante, en
+  de naam mag overal waar een getal mag, ook in subpatches: `[* fb]`, `wrap(, , n)`, `for i 0 n`. Een subpatch kan namen
+  gebruiken die nergens een waarde krijgen (`[echo wrap(in(0), , time_ms) * fb]`); de box geeft ze: `[echo time_ms=6 fb=0.5]`.
+  Twee echo-boxen delen de inhoud, elk met eigen waarden; een waarde van de box wint van een parameter met dezelfde naam.
+  Ontbreekt een waarde, dan geeft compileren een fout. In de tekstmodus: `param fb = 0.5` en `echo(x, time_ms: 6, fb: 0.5)`.
 - **In- en uitgangen:** `[in 0]`, `[in 1 mix]`, `[out 0]`: het nummer bepaalt de in-/uitgang van de subpatch-box, niet de plek.
   Een gat (`[in 0]` en `[in 2]`) of twee keer hetzelfde nummer geeft een fout; zonder nummer krijgt hij het eerste vrije. Oude
   patches krijgen bij het laden nummers van links naar rechts (zoals hun volgorde was).

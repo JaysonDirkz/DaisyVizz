@@ -484,5 +484,33 @@ for f in sorted((ROOT.parent / "projects").glob("*/*.json")):
         continue
     boxed_roundtrip(txt, f"expressieboxen heen-en-terug: {f.parent.name}/{f.name}")
 
+# ---- parameters: param fb = 0.5; echo(x, time_ms: 6) ---------------------------------------------------------------------
+from compiler import flatten as _flat  # noqa: E402
+PSRC = ("param fb = 0.5\nparam n = fb * 4 + samplerate / 48000\n\nsub echo(in1) {\n    return wrap(in1, , time_ms) * fb\n}\n\n"
+        "dac(0) = adc(0) * n\ndac(1) = echo(adc(1), time_ms: n * 2)\ndac(2) = echo(adc(2), time_ms: 3)\n")
+pg = text_to_graph(PSRC).graph
+pn = {u: n for u, n in pg.nodes.items()}
+check("param: een parameterbox met naam en waarde", sorted(n["args"][0] for n in pn.values() if names(pg)[next(k for k, m in pg.nodes.items() if m is n)] == "param") == ["fb", "n"])
+check("param met rekenen: een uitdrukking", any(n["args"] == ["n", {"expr": "fb*4+samplerate/48000"}] for n in pn.values()))
+check("een parameter in een expressie: een argument (zoals een loopvariabele)", any(n["args"] == [{"expr": "n"}] for n in pn.values()))
+check("echo(x, time_ms: 6): de waarde hoort bij die subpatch-box", sorted(str(n.get("params")) for n in pn.values() if n.get("params"))
+      == ["{'time_ms': 3.0}", "{'time_ms': {'expr': 'n*2'}}"])
+pf, _ = _flat(pg)
+vals = sorted(n["args"][1] for n in pf.nodes.values() if names(pf).get(next(k for k, m in pf.nodes.items() if m is n)) == "wrap")
+check("bij het compileren uitgerekend: time_ms = n * 2 = 6 en 3", vals == [3.0, 6.0], vals)
+pt, pk = graph_to_text(pg)
+check("naar tekst: param-regels en echo(..., time_ms: ...)", "param fb = 0.5" in pt and "param n = fb * 4 + samplerate / 48000" in pt
+      and "echo(adc(1), time_ms: n * 2)" in pt, pt)
+check("param-regels in de volgorde waarin ze gemaakt zijn", pt.index("param fb") < pt.index("param n"), pt)
+roundtrip(pg, "parameters: heen-en-terug")
+boxed_roundtrip(PSRC, "parameters met expressieboxen: heen-en-terug")
+for txt, frag in [("param fb = adc(0)\n", "vaste waarde"), ("param fb = 1\nparam fb = 2\n", "twee keer"),
+                  ("param fb = 1\nfb = adc(0)\n", "parameter"), ("param clip = 1\n", "geen naam"),
+                  ("sub e(a) {\n    return a * k\n}\ndac(0) = e(adc(0), k: adc(1))\n", "vaste waarde")]:
+    e = err(txt)
+    check(f"param-fout: {frag}", e is not None and frag in str(e), e)
+me = str(err("sub e(a) {\n    return a * k\n}\ndac(0) = e(adc(0))\n"))
+check("sub gebruikt k, de box geeft hem niet: fout bij het compileren", me is not None and "e: 'k' heeft hier geen waarde" in me, me)
+
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

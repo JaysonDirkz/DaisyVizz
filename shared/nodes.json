@@ -1517,7 +1517,7 @@
      "optional": true
     }
    ],
-   "doc": "subpatch: een groep boxes met eigen ingangen ([in 0], [in 1], ...) en uitgangen ([out 0], ...). De box toont alleen de naam; [sub naam] maakt een lege, [naam code] een met de code als losse boxen, [naam] nog een box van een bestaande. Ctrl+klik opent hem, Ctrl+E maakt er een van de selectie. De MCU ziet gewoon alle boxes erin",
+   "doc": "subpatch: een groep boxes met eigen ingangen ([in 0], [in 1], ...) en uitgangen ([out 0], ...). De box toont alleen de naam; [sub naam] maakt een lege, [naam code] een met de code als losse boxen, [naam] nog een box van een bestaande, [naam k=v ...] een met eigen waarden voor parameters (zoals [echo time_ms=6]). Ctrl+klik opent hem, Ctrl+E maakt er een van de selectie. De MCU ziet gewoon alle boxes erin",
    "id": 74,
    "targets": [
     "pc"

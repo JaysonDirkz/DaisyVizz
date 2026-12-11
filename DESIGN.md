@@ -180,6 +180,12 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   `Canvas._sub_text` kiest tussen node, subpatch-instantie, hernoemen en nieuwe subpatch. In- en uitgangen hebben een nummer
   in hun args (`port_nr`); `ports_of` sorteert daarop, `number_ports` nummert oude patches (van links naar rechts) en
   `port_problem` meldt gaten en dubbele nummers (in `flatten`).
+  Parameters gebruiken hetzelfde mechanisme als loopvariabelen: een parameterbox (type `param`, id -4, args `[naam, waarde]`)
+  en `node["params"]` van een subpatch-box (`{naam: waarde}`) vullen `ctx.env` in `flatten()` (`params()` rekent de
+  parameterboxen van een graph uit, ook als ze elkaar gebruiken; `SYSTEM_CONSTS` = samplerate/blocksize). Een naam als getal
+  staat als `{"expr": "fb"}` in de args. Een parameterbox met een draad wordt een constante. De tekstmodus kent `Param`
+  (`param fb = 0.5`) en named args bij een subpatch-aanroep die geen ingang zijn (`echo(x, time_ms: 6)`); in een sub is elke
+  gelezen naam zonder waarde een parameter (`sub_params`). `graph_shape` telt een constante op een ingang als argument.
   De tekstmodus schrijft hem als gewone expressie (`inline_exprs`; de buitenste node houdt de uid van de box, zodat
   heen en terug de box zijn uid en plek houdt). Terug leest `_Builder.boxed` (met `boxes=True`, de editor) de grootste
   expressie vanaf elke waarde: wat er niet in mag (een naam, een bedieningsbox, een subpatch, `in(n)`, `blk(...)`) wordt
