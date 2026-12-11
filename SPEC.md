@@ -162,7 +162,7 @@ code editor
     - in de split volgt de code de nodes (zodra je niet in de code typt) en de nodes de code (na even niet typen)
     - een klik op een regel, of met de pijltjes naar een regel gaan, selecteert de boxes van die regel; geselecteerde boxes kleuren hun regelnummer blauw
 * regelnummers naast de tekst; de regel met een fout is rood
-* `@(x, y)` vooraan een regel (de editor zet hem in een kolom van vaste breedte; aan het einde mag ook): de plek van de box van die regel (bij `x = a * b` de *, bij `dac(0) = x` de dac);
+* `@(x, y)` vooraan of aan het einde van een regel (optioneel; de code editor zet hem er niet bij): de plek van de box van die regel (bij `x = a * b` de *, bij `dac(0) = x` de dac);
   pas je hem aan, dan komt de box daar en schuiven de andere boxes van de regel even ver mee. Ook achter commentaar,
   `param` en `for ... {`; niet achter `sub` en `return`
     - zolang de tekst een fout bevat, wacht het wisselen; de foute regel wordt rood gemarkeerd

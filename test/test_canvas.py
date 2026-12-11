@@ -1224,8 +1224,10 @@ cv.graph.connect(src, m1, 0); cv.graph.connect(m1, m2, 0); cv.graph.connect(m2, 
 cv.graph.block_delays.add((m1, m2, 0))
 before = graph_sig(cv.graph)
 cv.sel = {m1, m2}
-check("menu: meerdere boxes -> subpatch maken, verwijderen",
-      [w for w, _ in cv.menu_items(*cv.rect(m1)[:2])] == ["encapsulate", "delete"])
+mi_ = [w for w, _ in cv.menu_items(*cv.rect(m1)[:2])]
+check("menu: twee boxes -> subpatch maken, verwijderen, uitlijnen (niet verdelen)",
+      mi_[:2] == ["encapsulate", "delete"] and "align:links" in mi_ and "align:midden verticaal" in mi_
+      and not any(w.startswith("align:verdeel") for w in mi_), mi_)
 check("menu: subpatch maken via het menu", cv.menu_do("encapsulate"))
 P = next(iter(cv.sel))
 check("menu: subpatch -> uitklappen, openen, naam, verwijderen",
@@ -1244,6 +1246,14 @@ check("menu: gewone box", [w for w, _ in cv.menu_items(x0 + 5, y0 + 10)] == ["en
 check("menu: naam wijzigen opent het tekstveld", cv.menu_do("rename") and cv.edit is not None and cv.edit.uid == src)
 cv.cancel_edit() if hasattr(cv, "cancel_edit") else setattr(cv, "edit", None)
 check("menu: lege plek -> geen menu", cv.menu_items(2000, 2000) == [])
+cva = Canvas()
+ua = [make(cva, "+ 1", x, y) for x, y in ((40, 40), (160, 90), (300, 60))]
+cva.sel = set(ua)
+mi_ = [w for w, _ in cva.menu_items(*cva.rect(ua[0])[:2])]
+check("menu: drie boxes -> ook verdelen", "align:verdeel horizontaal" in mi_ and "align:verdeel verticaal" in mi_, mi_)
+check("menu: uitlijnen via het rechtsklikmenu", cva.menu_do("align:boven")
+      and len({cva.graph.nodes[u]["pos"][1] for u in ua}) == 1, [cva.graph.nodes[u]["pos"] for u in ua])
+check("menu: uitlijnen is een stap ongedaan maken", cva.undo() and len({cva.graph.nodes[u]["pos"][1] for u in ua}) == 3)
 cv.sel = {P}
 check("menu: subpatch openen", cv.menu_do("enter") and cv.path == [P]); cv.leave()
 # doorgeefdraad: inlet rechtstreeks naar outlet in het subpatch

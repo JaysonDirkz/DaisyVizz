@@ -85,9 +85,13 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Tekstveld**: cursor en selectie met de muis (ook na opnieuw klikken in het veld: het veld ligt in een eigen venstertje boven het canvas), Ctrl+A selecteert alles; het veld groeit mee met wat je typt en elke keer dat je opnieuw bewerkt werkt het weer.
 - **Menubalk** (Engelse namen): **File** (Open..., Load, Save, Save As...), **Edit** (Undo, Redo, New Box, Encapsulate,
   Align / Distribute), **View** (Nodes / Code / Split, Next View, Fit All, Back, Dark Mode, CPU per Box), **Device**
-  (Resend Patch, Store on Device Now, Auto-Store on Device, values/s, de overbelastingskeuze), **Help** en **Messages**.
-  Daaronder de poort met *Refresh* en *Connect*, de IO-balk en de status, en een regel met de bestandsnaam en *< Back (Esc)*.
-- **COM-poort**: precies een poort wordt automatisch gekozen en na 100 ms verbonden; bij meerdere kies je er een in het uitklapmenu, dat verbindt meteen. *Refresh* leest de poorten opnieuw.
+  (Refresh Ports, Resend Patch, Store on Device Now, Auto-Store on Device, values/s, de overbelastingskeuze), **Help** en
+  **Messages**. Rechts in de menubalk staan de bestandsnaam, de poort, *Connect* en de status. Daaronder een regel met de
+  IO-balk en de ruimte op de MCU, en een regel met *< Back (Esc)* (alleen in een subpatch), waar je bent en de laatste melding.
+- **Uitlijnen en verdelen:** rechtsklik op een groep geselecteerde boxes (of Edit > Align / Distribute). Sneltoetsen:
+  **Alt+pijltjes** = links, rechts, boven, onder uitlijnen; **Alt+H** / **Alt+V** = midden horizontaal / verticaal;
+  **Alt+Shift+H** / **Alt+Shift+V** = horizontaal / verticaal verdelen (vanaf drie boxes).
+- **COM-poort**: precies een poort wordt automatisch gekozen en na 100 ms verbonden; bij meerdere kies je er een in het uitklapmenu, dat verbindt meteen. *Device > Refresh Ports* leest de poorten opnieuw.
 - **File > Load** (het bestand in het veld *File*) vraagt eerst of een niet opgeslagen patch bewaard moet worden (zonder eerdere naam wordt het `patch.json`, of `patch-<tijd>.json` als die al bestaat).
 - **Projecten:** een patch staat in een projectmap: `delay/delay.json` met de map `delay/subpatchers/` ernaast. **File > Save As...**
   opent een bestandskiezer: kies een plek en typ een naam (`delay`), dan maakt de editor `delay/delay.json` en
@@ -98,7 +102,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   hij nog niet in de patch zit; de namen staan ook in de suggesties. Een patch houdt zijn eigen kopie. Is het bestand
   intussen veranderd (door een andere patch), dan wordt het niet overschreven: de box toont `echo *` met een gele rand, de
   uitleg en de melding bij opslaan en laden zeggen wat er is ("het bestand is nieuwer" of "allebei veranderd"), en rechtsklik
-  geeft *Opnieuw laden uit bestand* (Ctrl+Z zet terug) of *Opslaan naar bestand (overschrijven)*. Standen van knoppen en
+  geeft *Reload from File* (Ctrl+Z zet terug) of *Save to File (Overwrite)*. Standen van knoppen en
   MIDI-learn in een subpatch horen bij de box en tellen niet als verandering.
 - **File > Open...** opent een bestandskiezer om een patch te openen (net als Load, dus met de vraag om eerst op te slaan); werkt op elk systeem.
 - **Slepen:** sleep een `.json`-patch uit de Verkenner op het venster om hem te openen (net als Laden). Op Windows getest; op Linux en
@@ -145,8 +149,8 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   Laad je de graph uit de Daisy (bij verbinden), dan komt die patch terug in plaats van een platte graph, zonder iets opnieuw te sturen: de toestand op de Daisy blijft. De editor controleert eerst of de bewaarde patch precies het programma geeft dat draait; zo niet (bijv. gewijzigd en nog niet bewaard),
   dan komt de platte graph terug en staat de reden in de melding. Opslaan stuurt alleen de stukken meta die veranderd zijn.
 - **Messages:** *Messages* in de menubalk opent een lijst met alle meldingen van deze sessie (nieuwste bovenaan, met tijd; fouten rood, waarschuwingen oranje). Zolang het venster dicht is telt het de nieuwe fouten, bijv. *Messages (2)*. *Wissen* maakt de lijst leeg.
-- **Ruimte op de MCU:** naast de bestandsnaam staat wat het programma gebruikt van wat er op de MCU past: `boxes 12/1024   programma 340/4096 B   cellen 60/2048`. Een draad kost geen box maar 2 bytes programma. Vanaf 90% van een limiet wordt de regel oranje.
-- **IO-balk bovenin** (naast *Connect*): peilmeters voor alle 10 audio-ingangen en -uitgangen, lampjes voor MIDI in/uit, samplerate, blokgrootte en cpu-belasting, en het laatst ontvangen en het laatst verzonden MIDI-bericht (leesbaar en ruw, bijv. `CC 74 = 127, kanaal 1  [B0 4A 7F]`; groen als het net binnenkwam of wegging).
+- **Ruimte op de MCU:** naast de IO-balk staat wat het programma gebruikt van wat er op de MCU past: `boxes 12/1024   programma 340/4096 B   cellen 60/2048`. Een draad kost geen box maar 2 bytes programma. Vanaf 90% van een limiet wordt de regel oranje.
+- **IO-balk bovenin** (onder de menubalk): peilmeters voor alle 10 audio-ingangen en -uitgangen, lampjes voor MIDI in/uit, samplerate, blokgrootte en cpu-belasting, en het laatst ontvangen en het laatst verzonden MIDI-bericht (leesbaar en ruw, bijv. `CC 74 = 127, kanaal 1  [B0 4A 7F]`; groen als het net binnenkwam of wegging).
 - **Kleuren van in- en uitgangen:** audio-IO (`adc`, `dac`, `mc.adc`, `mc.dac`) is groen, MIDI-boxes zijn lila en een via MIDI-learn gekoppelde box is oranje met een dikkere rand. Waar een midi-box aan gekoppeld is staat al in zijn tekst (`midi.cc 2 74`; het kanaalargument is 0..15). Een via MIDI-learn
   gekoppelde bedieningsbox toont kanaal en nummer in de box zelf, in een strook onderin (bij een numbox rechts in de regel), bijv.
   `CC74 k3`, `N60 k1` (noot), `PB k2` (pitch bend), `AT k1` (aftertouch), `PC k1` (program change), `NRPN1000 k5`; k = kanaal 1..16
@@ -162,8 +166,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Uitleg bij in- en uitgangen:** houd de muis stil boven een ingang/uitgang voor naam, beschrijving, standaardwaarde, waar de draad vandaan komt en (bij uitgangen) de actuele waarde.
 - **Pinnen:** een ingang met een getal in de box heeft geen pin (`clip 0 1`: alleen `in`). Een draad op een ingang wist het getal ervan.
 - **Weergave (View, Ctrl+T):** nodes, code of split (code links, nodes rechts; sleep de grijze rand ertussen). De code editor
-  toont de hele patch als tekst (zie SPEC.md) met regelnummers en `@(x, y)` vooraan elke regel, in een kolom van vaste breedte: de plek van de box
-  van die regel. Pas je die aan, dan verschuift de box (de andere boxes van de regel schuiven mee). In de split volgen code en
+  toont de hele patch als tekst (zie SPEC.md) met regelnummers. Bestaande boxes houden hun plek, nieuwe krijgen er automatisch een. In de split volgen code en
   nodes elkaar; een klik op een regel selecteert zijn boxes, geselecteerde boxes kleuren hun regelnummer blauw. Ga je met de
   pijltjes, Home/End of PgUp/PgDn naar een andere regel, dan selecteert dat ook zijn boxes. Dear PyGui kan de cursor niet
   uitlezen: de editor houdt hem zelf bij (klik, toetsen, typen); na bijv. dubbelklikken kan hij er even naast zitten.

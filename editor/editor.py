@@ -20,7 +20,7 @@ Bediening
                     bedient toggle/trigger, slepen verplaatst ze; bij knob/numbox sleep je de box aan de kop/het driehoekje
   tekstveld         muis (cursor, selectie), Ctrl+A = alles selecteren; de box houdt zijn grootte
   Ctrl+T            weergave: nodes -> code -> split (code links, nodes rechts). De code editor toont de hele patch als
-                    C++-achtige tekst (textmode.py) met @(x, y) vooraan elke regel; in 'code' staan de bedieningsboxen in
+                    C++-achtige tekst (textmode.py); in 'code' staan de bedieningsboxen in
                     een paneel ernaast
 De vernieuwsnelheid van de getalboxen staat in het menu Device (values/s; hij gaat als SETTINGS naar de MCU).
 Bij het verbinden vraagt de editor, als er zowel in de MCU als hier een graph staat, welke je wilt houden. De graph
@@ -43,7 +43,7 @@ import dearpygui.dearpygui as dpg
 import canvas as canvas_mod
 import dropfiles
 import subfiles
-from canvas import (BOX_ROUND, IO_GAP_Y, IO_R, CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions, wire_shape)
+from canvas import (ALIGN_MENU, BOX_ROUND, IO_GAP_Y, IO_R, CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions, wire_shape)
 from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WIDGETS, arg_names, build_mc_table, flatten, pack_patch,
                       patch_offset, sub_name, to_raw, unpack_patch, walk_fids)
 from link import SerialLink, list_port_names, list_port_labels
@@ -81,6 +81,8 @@ HELP_KEYS = [
     ("Ctrl+Z / Ctrl+Y", "ongedaan maken / opnieuw (ook Ctrl+Shift+Z)"),
     ("Ctrl+A", "alles selecteren"),
     ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
+    ("Alt+pijltjes, Alt+H/V", "selectie uitlijnen: links, rechts, boven, onder; Alt+H midden horizontaal, Alt+V midden verticaal. "
+                              "Alt+Shift+H/V verdeelt (vanaf drie boxes). Ook via rechtsklik op een groep of Edit > Align / Distribute"),
     ("Delete", "selectie of geselecteerde draden verwijderen"),
     ("B / rechtsklik op een draad", "blokvertraging aan/uit: de draad levert de bron een blok (48 samples) later, blauw gestreept; "
                                     "een lus erdoor rekent per blok (veel sneller dan per sample) en de draad telt als een box"),
@@ -94,8 +96,7 @@ HELP_KEYS = [
     ("Ctrl+scrollwiel", "zoomen rond de muis"),
     ("F1", "dit hulpvenster"),
     ("Ctrl+T", "weergave wisselen: nodes, code of split (code links, nodes rechts; de rand ertussen kun je slepen). De code "
-               "editor is C++-achtig: osc1 = dsy.osc(440) * 0.5, dac(0) = osc1 (zie SPEC.md); @(x, y) vooraan een regel is de "
-               "plek van zijn box, die je kunt aanpassen. In split kiest een klik op een regel (of de pijltjes) zijn boxes, en geselecteerde "
+               "editor is C++-achtig: osc1 = dsy.osc(440) * 0.5, dac(0) = osc1 (zie SPEC.md). In split kiest een klik op een regel (of de pijltjes) zijn boxes, en geselecteerde "
                "boxes kleuren hun regelnummer. In 'code' staan de bedieningsboxen in een paneel ernaast"),
 ]
 CODE_DELAY = 0.3                      # seconden na de laatste toets in de code editor: dan lezen en (als het klopt) sturen
@@ -199,7 +200,7 @@ TOOL_GRAY = (175, 205, 230, 255)
 OK_GREEN, WARN_AMBER, ERR_RED = (90, 230, 130, 255), (255, 200, 80, 255), (255, 110, 110, 255)
 SEL_HL = (96, 156, 255, 255)         # regelnummer van een regel waarvan de boxes geselecteerd zijn
 VIEWPORT_TITLE = "Node-graph livecoding"
-IOBAR_W, IOBAR_H = 640, 44            # IO-balk bovenin: peilmeters, MIDI-lampjes, samplerate/cpu en het laatste MIDI-bericht
+IOBAR_W, IOBAR_H = 720, 22            # IO-balk bovenin: peilmeters, MIDI-lampjes, samplerate/cpu en het laatste MIDI-bericht
 BAR_DARK, BAR_OFF = (60, 64, 72, 255), (90, 96, 106, 255)
 MIDI_KINDS = {0x80: "noot uit", 0x90: "noot aan", 0xA0: "aftertouch", 0xB0: "CC", 0xC0: "program", 0xD0: "kanaaldruk", 0xE0: "pitch bend"}
 
@@ -245,9 +246,11 @@ KEY_ENTER, KEY_F2 = _key("mvKey_Return", "mvKey_Enter"), _key("mvKey_F2")
 KEY_T = _key("mvKey_T")
 KEY_HOME, KEY_END = _key("mvKey_Home"), _key("mvKey_End")
 KEY_PGUP, KEY_PGDN = _key("mvKey_Prior", "mvKey_PageUp"), _key("mvKey_Next", "mvKey_PageDown")
-ALIGN_LABELS = {"Align Left": "links", "Align Right": "rechts", "Align Top": "boven", "Align Bottom": "onder",
-                "Center Horizontally": "midden horizontaal", "Center Vertically": "midden verticaal",
-                "Distribute Horizontally": "verdeel horizontaal", "Distribute Vertically": "verdeel verticaal"}
+ALIGN_LABELS = {label: mode for mode, label, _key in ALIGN_MENU}
+KEY_H = _key("mvKey_H")
+ALIGN_KEYS = {(KEY_LEFT, False): "links", (KEY_RIGHT, False): "rechts", (KEY_UP, False): "boven", (KEY_DOWN, False): "onder",
+              (KEY_H, False): "midden horizontaal", (KEY_V, False): "midden verticaal",
+              (KEY_H, True): "verdeel horizontaal", (KEY_V, True): "verdeel verticaal"}   # (toets, Shift) met Alt
 KEY_ESCAPE = _key("mvKey_Escape")
 
 
@@ -390,8 +393,8 @@ class Editor:
                 dpg.add_button(label="Laden zonder opslaan", callback=lambda *_: self.load_answer("discard"))
                 dpg.add_button(label="Annuleren", callback=lambda *_: self.load_answer("cancel"))
         with dpg.window(tag="wire_menu", popup=True, show=False, no_title_bar=True, autosize=True):   # rechtsklik op een draad
-            dpg.add_button(tag="wire_menu_blk", label="blokvertraging aan (B)", callback=lambda *_: self.wire_menu_do("blk"))
-            dpg.add_button(label="draad verwijderen (Delete)", callback=lambda *_: self.wire_menu_do("del"))
+            dpg.add_button(tag="wire_menu_blk", label="Block Delay On (B)", callback=lambda *_: self.wire_menu_do("blk"))
+            dpg.add_button(label="Delete Wire (Delete)", callback=lambda *_: self.wire_menu_do("del"))
         with dpg.window(tag="box_menu", popup=True, show=False, no_title_bar=True, autosize=True):   # rechtsklik op een box
             pass
         # Openen: bestandskiezer (werkt op elk systeem; slepen werkt niet overal)
@@ -416,8 +419,9 @@ class Editor:
                     dpg.add_menu_item(label="New Box", shortcut="N", callback=lambda *_: self.new_box_at(None))
                     dpg.add_menu_item(label="Encapsulate", shortcut="Ctrl+E", callback=lambda *_: self.do_encapsulate())
                     with dpg.menu(label="Align / Distribute"):
-                        for label in ALIGN_LABELS:
-                            dpg.add_menu_item(label=label, callback=lambda s, a, u: self.on_align(s, u), user_data=label)
+                        for _mode, label, key in ALIGN_MENU:
+                            dpg.add_menu_item(label=label, shortcut=key, callback=lambda s, a, u: self.on_align(s, u),
+                                              user_data=label)
                 with dpg.menu(label="View"):
                     self.view_items = {v: dpg.add_menu_item(label=v.capitalize(), check=True, default_value=v == "nodes",
                                                             callback=lambda s, a, u: self.set_view(u), user_data=v)
@@ -433,6 +437,7 @@ class Editor:
                     self.prof_chk = dpg.add_menu_item(label="CPU per Box", check=True, default_value=False,
                                                       callback=lambda s, v: self.set_profile(bool(v)))
                 with dpg.menu(label="Device"):
+                    dpg.add_menu_item(label="Refresh Ports", callback=lambda *_: self.auto_select_port())
                     dpg.add_menu_item(label="Resend Patch", callback=lambda *_: self.mark_dirty(0.0))
                     dpg.add_menu_item(label="Store on Device Now", callback=lambda *_: self.save_now())
                     dpg.add_menu_item(label="Auto-Store on Device", check=True, default_value=True,
@@ -445,23 +450,33 @@ class Editor:
                 with dpg.menu(label="Help"):
                     dpg.add_menu_item(label="Keys and Mouse", shortcut="F1", callback=lambda *_: self.toggle_help())
                 self.log_btn = dpg.add_menu_item(label="Messages", callback=lambda *_: self.toggle_log())
-            with dpg.group(horizontal=True):
-                self.port_combo = dpg.add_combo(list_port_names(), width=190, callback=self.on_port_combo)
-                dpg.add_button(label="Refresh", callback=lambda *_: self.auto_select_port())
+                # rechts in de menubalk: het bestand, de poort en de verbinding (dat scheelt een regel)
+                dpg.add_spacer(width=16)
+                self.file_name = dpg.add_input_text(default_value="patch.json", width=180, hint="file")
+                with dpg.tooltip(self.file_name):
+                    dpg.add_text("het patchbestand (File > Load leest dit bestand, Save schrijft het)")
+                dpg.add_spacer(width=8)
+                self.port_combo = dpg.add_combo(list_port_names(), width=170, callback=self.on_port_combo)
                 self.connect_btn = dpg.add_button(label="Connect", callback=self.toggle_connect)
-                # IO-balk: peilmeters van de audio-in-/uitgangen, MIDI-lampjes, samplerate/blok/cpu en het laatste MIDI-bericht
-                # een drawlist kan zelf geen tooltip krijgen: zet hem in een group en hang de tooltip daaraan
+                self.status = dpg.add_text("o niet verbonden", color=ERR_RED)
+                try:                                       # in de menubalk hebben invoervelden geen kader: geef ze er een
+                    with dpg.theme() as field_theme:
+                        with dpg.theme_component(dpg.mvAll):
+                            dpg.add_theme_color(dpg.mvThemeCol_FrameBg, (58, 62, 72, 255))
+                            dpg.add_theme_color(dpg.mvThemeCol_FrameBgHovered, (72, 78, 92, 255))
+                            dpg.add_theme_color(dpg.mvThemeCol_Button, (58, 62, 72, 255))
+                    for item in (self.file_name, self.port_combo, self.connect_btn):
+                        dpg.bind_item_theme(item, field_theme)
+                except Exception:                          # noqa: BLE001 (dan het standaardthema)
+                    pass
+            # een regel: IO-balk (peilmeters, MIDI-lampjes, samplerate/blok/cpu, laatste MIDI-berichten), ruimte, MIDI-learn
+            # een drawlist kan zelf geen tooltip krijgen: zet hem in een group en hang de tooltip daaraan
+            with dpg.group(horizontal=True):
                 with dpg.group(tag="iobar_grp"):
                     dpg.add_drawlist(IOBAR_W, IOBAR_H, tag="iobar")
                 with dpg.tooltip("iobar_grp"):
                     dpg.add_text("audio in 0..9 en uit 0..9 (piek, rood = vol), MIDI in/uit,\n"
                                  "samplerate, blokgrootte, cpu en het laatst ontvangen en verzonden MIDI-bericht (kanaal 1..16)")
-                self.learn_text = dpg.add_text("", color=WARN_AMBER)
-                self.status = dpg.add_text("o niet verbonden", color=ERR_RED)
-            with dpg.group(horizontal=True):
-                dpg.add_text("File")
-                self.file_name = dpg.add_input_text(default_value="patch.json", width=200)
-                self.back_btn = dpg.add_button(label="< Back (Esc)", callback=lambda *_: self.do_leave())
                 with dpg.group(tag="room_grp"):
                     self.room_text = dpg.add_text("", color=TOOL_GRAY)
                 with dpg.tooltip("room_grp"):
@@ -469,13 +484,17 @@ class Editor:
                                  "boxes = uitgangscellen (een per box, bij mc-boxen een per kanaal),\n"
                                  "programma = bytes bytecode (elke draad kost 2 bytes),\n"
                                  "cellen = alle cellen (boxes, constanten, toestand).")
+                self.learn_text = dpg.add_text("", color=WARN_AMBER)
+            # een regel: terug uit een subpatch (alleen daar te zien), waar je bent, en de laatste melding
+            with dpg.group(horizontal=True):
+                self.back_btn = dpg.add_button(label="< Back (Esc)", show=False, callback=lambda *_: self.do_leave())
                 self.crumb = dpg.add_text("")
-            self.msg_item = dpg.add_text("")
+                self.msg_item = dpg.add_text("")
             with dpg.group(horizontal=True):
                 # de code editor (in de split links): regelnummers en het tekstveld (in 'code' rechts de bedieningsboxen)
                 with dpg.group(tag="text_area", horizontal=True, show=False):
                     with dpg.group():
-                        self.code_err = dpg.add_text("", color=ERR_RED)
+                        self.code_err = dpg.add_text("", color=ERR_RED, show=False)   # alleen bij een fout
                         with dpg.child_window(tag="code_win", width=-PANEL_W - 12, height=-1, border=False):
                             with dpg.group(horizontal=True):
                                 dpg.add_drawlist(GUTTER_W, 200, tag="gutter")
@@ -575,9 +594,15 @@ class Editor:
                 cv.toggle_block_delay()
             elif not was_editing and any(k is not None and dpg.is_key_pressed(k) for k in (KEY_ENTER, KEY_F2)):
                 cv.edit_selected()                           # Enter of F2: de geselecteerde box hernoemen / bewerken
+            alt = _any_down(KEYS_ALT)
+            if alt and not ctrl:                             # Alt+pijltjes, Alt+H/V (met Shift: verdelen): uitlijnen
+                for (key, sh), mode in ALIGN_KEYS.items():
+                    if key is not None and sh == shift and dpg.is_key_pressed(key):
+                        if not cv.align(mode) and cv.msg:
+                            self.set_msg(cv.msg, True)
             step = 10 if shift else 1
             for key, dx, dy in ((KEY_LEFT, -step, 0), (KEY_RIGHT, step, 0), (KEY_UP, 0, -step), (KEY_DOWN, 0, step)):
-                if key is not None and not ctrl and cv.sel and dpg.is_key_pressed(key):
+                if key is not None and not ctrl and not alt and cv.sel and dpg.is_key_pressed(key):
                     cv.nudge(dx, dy)
             if KEY_F1 is not None and dpg.is_key_pressed(KEY_F1):
                 self.toggle_help()
@@ -848,7 +873,7 @@ class Editor:
         link = h[1]
         self.cv.sel, self.cv.sel_links = set(), {link}
         self._menu_link = link
-        dpg.configure_item("wire_menu_blk", label="blokvertraging " + ("uit" if link in self.cv.graph.block_delays else "aan") + " (B)")
+        dpg.configure_item("wire_menu_blk", label=("Block Delay Off" if link in self.cv.graph.block_delays else "Block Delay On") + " (B)")
         dpg.configure_item("wire_menu", pos=dpg.get_mouse_pos(local=False), show=True)
 
     def box_menu(self, mx, my):
@@ -1076,15 +1101,15 @@ class Editor:
         dpg.delete_item("iobar", children_only=True)
         self.update_learn_text(now)
         if self.pong is None:
-            dpg.draw_text((2, 8), "niet verbonden", color=TOOL_GRAY, size=13, parent="iobar")
+            dpg.draw_text((2, 4), "niet verbonden", color=TOOL_GRAY, size=13, parent="iobar")
             return
         x = 0
-        BW, GAP, Y0, H = 5, 1, 4, 36
+        BW, GAP, Y0, H = 4, 1, 2, IOBAR_H - 4
         act = self.act
         fade = 0.5 ** ((now - act["t"]) / 0.25) if act else 0.0
         for label, key in (("in", "in"), ("uit", "out")):
-            dpg.draw_text((x, Y0 + 5), label, color=TOOL_GRAY, size=11, parent="iobar")
-            x += 16
+            dpg.draw_text((x, 5), label, color=TOOL_GRAY, size=11, parent="iobar")
+            x += 18
             for i in range(10):
                 lv = min(1.0, (act[key][i] if act else 0.0) * fade)
                 dpg.draw_rectangle((x, Y0), (x + BW, Y0 + H), color=BAR_DARK, fill=BAR_DARK, parent="iobar")
@@ -1092,22 +1117,24 @@ class Editor:
                     col = RED if lv >= 0.98 else (WARN_AMBER if lv > 0.7 else GREEN)
                     dpg.draw_rectangle((x, Y0 + H * (1 - lv)), (x + BW, Y0 + H), color=col, fill=col, parent="iobar")
                 x += BW + GAP
-            x += 6
-        for k, lab, yy in (("in", "MIDI in", 12), ("out", "MIDI uit", 30)):
+            x += 8
+        for k, lab, yy in (("in", "MIDI in", 6), ("out", "MIDI uit", 16)):   # twee lampjes onder elkaar
             on = now - self.midi_t[k] < 0.12
-            dpg.draw_circle((x + 5, yy), 4, color=BAR_OFF, fill=GREEN if on else BAR_OFF, parent="iobar")
-            dpg.draw_text((x + 12, yy - 7), lab, color=TOOL_GRAY, size=11, parent="iobar")
-        x += 62
+            dpg.draw_circle((x + 4, yy), 3, color=BAR_OFF, fill=GREEN if on else BAR_OFF, parent="iobar")
+            dpg.draw_text((x + 10, yy - 6), lab, color=TOOL_GRAY, size=10, parent="iobar")
+        x += 56
         hot = (self.cpu or 0) >= LOAD_WARN
-        dpg.draw_text((x, 1), self.info_text(), color=ERR_RED if hot else WHITE, size=13, parent="iobar")
-        for yy, lab, last, none in ((16, "MIDI in: ", self.last_midi, "nog niets ontvangen"),
-                                    (30, "MIDI uit: ", self.last_midi_out, "nog niets verzonden")):
+        info = self.info_text()
+        dpg.draw_text((x, 4), info, color=ERR_RED if hot else WHITE, size=13, parent="iobar")
+        x += 7 * len(info) + 14
+        for yy, lab, last, none in ((0, "MIDI in: ", self.last_midi, "nog niets ontvangen"),
+                                    (11, "MIDI uit: ", self.last_midi_out, "nog niets verzonden")):
             if last:
                 (st, d1, d2), t = last
                 fresh = now - t < 1.5
-                dpg.draw_text((x, yy), lab + format_midi(st, d1, d2), color=OK_GREEN if fresh else TOOL_GRAY, size=12, parent="iobar")
+                dpg.draw_text((x, yy), lab + format_midi(st, d1, d2), color=OK_GREEN if fresh else TOOL_GRAY, size=11, parent="iobar")
             else:
-                dpg.draw_text((x, yy), lab + none, color=TOOL_GRAY, size=12, parent="iobar")
+                dpg.draw_text((x, yy), lab + none, color=TOOL_GRAY, size=11, parent="iobar")
 
     def draw_slider(self, uid, rect, col, z, editing):
         """Verticale schuif: kop met de waarde, baan met een knop; de limieten staan aan de uiteinden van de baan."""
@@ -1874,6 +1901,7 @@ class Editor:
 
     def after_view_change(self):
         dpg.set_value(self.crumb, self.cv.breadcrumb() if self.cv.path else "")
+        dpg.configure_item(self.back_btn, show=bool(self.cv.path))
         self.fit_view()
 
     def do_copy(self):
@@ -1973,7 +2001,7 @@ class Editor:
     def refresh_text(self):
         """De tekst opnieuw uit de graph maken (na het wisselen, laden of ongedaan maken). False als dat niet kan."""
         try:
-            text, keys = graph_to_text(self.cv.root, places=True)
+            text, keys = graph_to_text(self.cv.root)
         except (TextError, GraphError) as e:
             self.set_msg(f"code editor: {e}", True)
             return False
@@ -1982,6 +2010,7 @@ class Editor:
         self.tm_lines, self._code_prev, self._gutter_key = line_boxes(text, keys), text, None
         self._split_sig = self._graph_sig()
         dpg.set_value(self.code_err, "")
+        dpg.configure_item(self.code_err, show=False)
         if any(n.get("sub") is not None for n in self.cv.root.nodes.values()) and text_changes(self.cv.root, text, keys):
             self.set_msg("let op: een lus door een subpatch zonder vertraging krijgt in de code een sample vertraging", True)
         self._panel_key = None
@@ -2012,9 +2041,11 @@ class Editor:
             lines = text.splitlines()
             src = lines[e.line - 1].strip() if e.line and e.line <= len(lines) else ""
             dpg.set_value(self.code_err, f"{e}" + (f"     >  {src}" if src else ""))
+            dpg.configure_item(self.code_err, show=True)
             return False
         self.tm_err = None
         dpg.set_value(self.code_err, "")
+        dpg.configure_item(self.code_err, show=False)
         before = cv._key(cv.root.to_dict())
         g, root = built.graph, cv.root
         cv._begin()

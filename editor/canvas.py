@@ -433,6 +433,14 @@ def _midpoint(pts):
     return pts[0]
 
 
+# uitlijnen en verdelen: (modus van Canvas.align, menutekst, sneltoets); verdelen kan pas vanaf drie boxes
+ALIGN_MENU = [("links", "Align Left", "Alt+Left"), ("rechts", "Align Right", "Alt+Right"),
+              ("boven", "Align Top", "Alt+Up"), ("onder", "Align Bottom", "Alt+Down"),
+              ("midden horizontaal", "Center Horizontally", "Alt+H"), ("midden verticaal", "Center Vertically", "Alt+V"),
+              ("verdeel horizontaal", "Distribute Horizontally", "Alt+Shift+H"),
+              ("verdeel verticaal", "Distribute Vertically", "Alt+Shift+V")]
+
+
 def _action(fn):
     """Een bewerking die als een geheel ongedaan gemaakt kan worden (Ctrl+Z)."""
     def wrapper(self, *a, **kw):
@@ -1866,18 +1874,20 @@ class Canvas:
         uid = h[1]
         if uid not in self.sel:
             self.sel, self.sel_links = {uid}, set()
-        enc, dele = ("encapsulate", "Subpatch maken (Ctrl+E)"), ("delete", "Verwijderen (Delete)")
-        if len(self.sel) > 1:
-            return [enc, dele]
+        enc, dele = ("encapsulate", "Encapsulate (Ctrl+E)"), ("delete", "Delete (Delete)")
+        if len(self.sel) > 1:                                       # een groep: ook uitlijnen en (vanaf drie) verdelen
+            n = sum(1 for u in self.sel if u in self.graph.nodes)
+            return [enc, dele] + [("align:" + mode, f"{label} ({key})") for mode, label, key in ALIGN_MENU
+                                  if n >= (3 if mode.startswith("verdeel") else 2)]
         if TYPES[self.graph.nodes[uid]["type"]]["kind"] == "sub":
             st = self.sub_status(uid)
-            files = [("sub_reload", "Opnieuw laden uit bestand"), ("sub_tofile", "Opslaan naar bestand (overschrijven)")] \
+            files = [("sub_reload", "Reload from File"), ("sub_tofile", "Save to File (Overwrite)")] \
                 if st in subfiles.OUT_OF_SYNC or st == "lokaal" else []
-            return [("explode", "Subpatch uitklappen"), ("enter", "Subpatch openen (Ctrl+klik)"),
-                    ("rename", "Naam wijzigen (Enter, F2)")] + files + [dele]
+            return [("explode", "Explode Subpatch"), ("enter", "Open Subpatch (Ctrl+Click)"),
+                    ("rename", "Rename (Enter, F2)")] + files + [dele]
         if TYPES[self.graph.nodes[uid]["type"]]["kind"] == "loop":
-            return [("enter", "Loop openen (Ctrl+klik)"), ("rename", "Kop wijzigen (Enter, F2)"), dele]
-        return [enc, ("rename", "Naam wijzigen (Enter, F2)"), dele]
+            return [("enter", "Open Loop (Ctrl+Click)"), ("rename", "Edit Header (Enter, F2)"), dele]
+        return [enc, ("rename", "Rename (Enter, F2)"), dele]
 
     def menu_do(self, what):
         """Voert een keuze uit menu_items uit op de selectie."""
@@ -1888,6 +1898,8 @@ class Canvas:
             return True
         if what == "explode":
             return self.explode()
+        if what.startswith("align:"):
+            return self.align(what[len("align:"):])
         if what == "enter":
             return len(self.sel) == 1 and self.enter(next(iter(self.sel)))
         if what == "rename":

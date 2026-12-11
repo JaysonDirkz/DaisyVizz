@@ -26,7 +26,7 @@ class FakeDPG(types.ModuleType):
     mvKey_Up, mvKey_Down, mvKey_Tab, mvKey_Return, mvKey_F2 = 265, 264, 258, 257, 291
     mvKey_Z, mvKey_Y, mvKey_A, mvKey_F, mvKey_F1, mvKey_Left, mvKey_Right = 90, 89, 65, 70, 290, 263, 262
     mvKey_LAlt, mvKey_RAlt = 342, 346
-    mvKey_T = 84
+    mvKey_T, mvKey_H = 84, 72
     mvKey_LControl, mvKey_RControl, mvKey_LShift, mvKey_RShift = 341, 345, 340, 344
     mvMouseButton_Left = 0
 
@@ -896,6 +896,24 @@ pressk(90, ctrl=True, shift=True)
 check("Ctrl+Shift+Z = opnieuw/ongedaan volgens redo-stapel", cvu.graph.nodes[1]["pos"] == (41, 50))
 edu.on_align(None, "Align Left")
 check("uitlijnen via het menu", len({cvu.graph.nodes[u]["pos"][0] for u in cvu.graph.nodes}) == 1)
+def altk(k, shift=False):
+    fake.pressed = {k}; fake.keys_down = {342} | ({340} if shift else set())
+    edu.handle_input(); fake.pressed, fake.keys_down = set(), set()
+pressk(90, ctrl=True)                                 # het links uitlijnen terug: anders liggen ze straks over elkaar
+cvu.sel = set(cvu.graph.nodes)
+ys_ = {u: cvu.graph.nodes[u]["pos"][1] for u in cvu.graph.nodes}
+altk(editor.KEY_UP)
+check("Alt+pijltje omhoog: boven uitlijnen (niet verschuiven)", len({cvu.graph.nodes[u]["pos"][1] for u in cvu.graph.nodes}) == 1
+      and min(ys_.values()) == cvu.graph.nodes[1]["pos"][1], [cvu.graph.nodes[u]["pos"] for u in cvu.graph.nodes])
+pressk(90, ctrl=True)
+check("Alt+pijltje: een stap ongedaan maken", {u: cvu.graph.nodes[u]["pos"][1] for u in cvu.graph.nodes} == ys_)
+altk(editor.KEY_V)
+check("Alt+V: midden verticaal", len({cvu.graph.nodes[u]["pos"][1] for u in cvu.graph.nodes}) == 1)
+pressk(90, ctrl=True)
+altk(editor.KEY_H, shift=True)
+xs_ = sorted(cvu.graph.nodes[u]["pos"][0] + cvu.rect(u)[2] / 2 for u in cvu.graph.nodes)
+check("Alt+Shift+H: horizontaal verdelen", len(cvu.graph.nodes) == 3 and cvu.undo_stack, xs_)
+pressk(90, ctrl=True)
 before = edu.zoom
 edu.fit_view(); frame_u = edu.draw
 check("alles in beeld verandert zoom/scroll", edu.pending_scroll is not None and 0.3 <= edu.zoom <= 1.5)
@@ -1238,7 +1256,7 @@ knob_uid = max(edt.cv.root.nodes)
 tkey(editor.KEY_T, ctrl=True)
 check("Ctrl+T: tekstmodus aan, het canvas weg", edt.text_mode and fake.config["text_area"].get("show") is True
       and fake.config["area"].get("show") is False)
-check("de tekst komt uit de graph", fake.values["code"].split("\n")[0].endswith("   knob1 = knob(0, 2)"), fake.values["code"])
+check("de tekst komt uit de graph", fake.values["code"].startswith("knob1 = knob(0, 2)"), fake.values["code"])
 type_code("knob1 = knob(0, 2)\nosc = dsy.osc(220) * knob1\ndac(0) = osc\n")
 names_ = sorted(_T[n["type"]]["name"] for n in edt.cv.root.nodes.values())
 check("tekst typen: na even wachten wordt het de graph (dsy.osc(220) * knob1: een expressiebox)",
@@ -1264,7 +1282,7 @@ edt.cv.set_graph(editor.Graph.from_dict({"version": 2, "nodes": [{"uid": 5, "typ
                                                                   {"uid": 6, "type": "dac", "args": [2], "pos": [0, 60]}],
                                           "links": [[5, 6, 0]]}))
 tframe()
-check("een andere patch laden in de tekstmodus: de tekst volgt", fake.values["code"] == "@(0, 0)      adc1 = adc(1)\n@(0, 60)     dac(2) = adc1\n", fake.values["code"])
+check("een andere patch laden in de tekstmodus: de tekst volgt", fake.values["code"] == "adc1 = adc(1)\ndac(2) = adc1\n", fake.values["code"])
 
 type_code("knob1 = knob(0, 2)\nosc = dsy.osc(220) * knob1\ndac(0) = osc\nn = num(osc)\n")
 tframe(3)
@@ -1295,15 +1313,11 @@ fake.keys_down, fake.pressed = set(CTRL), {editor.KEY_T}; eds.frame(); fake.keys
 check("Ctrl+T nog eens: split, nodes en code allebei te zien", eds.view == "split" and not eds.text_mode
       and fake.config["area"].get("show") is True and fake.config["text_area"].get("show") is True
       and fake.config["split_bar"].get("show") is True and fake.config["gui_panel"].get("show") is False)
-check("de code: een regel per box, met @(x, y)", fake.values["code"] == "@(40, 40)    adc1 = adc(0)\n@(40, 140)   dac(0) = adc1\n",
+check("de code: een regel per box, zonder @(x, y)", fake.values["code"] == "adc1 = adc(0)\ndac(0) = adc1\n",
       fake.values["code"])
 cvs._begin(); cvs.graph.nodes[d_u]["pos"] = (100, 200); cvs._end(); eds.frame()
-check("split: een box verschuiven in de nodes verandert de code",
-      fake.values["code"] == "@(40, 40)    adc1 = adc(0)\n@(100, 200)  dac(0) = adc1\n", fake.values["code"])
-fake.values["code"] = "@(40, 40)    adc1 = adc(0)\n@(300, 320)  dac(0) = adc1\n"; fake.callbacks["code"](); CLOCK[0] += editor.CODE_DELAY + 0.05
-eds.frame()
-check("split: @(x, y) aanpassen in de code verplaatst de box", tuple(cvs.graph.nodes[d_u]["pos"]) == (300, 320),
-      cvs.graph.nodes[d_u]["pos"])
+check("split: een box verschuiven in de nodes laat de code zoals hij is (geen plekken in de code)",
+      fake.values["code"] == "adc1 = adc(0)\ndac(0) = adc1\n", fake.values["code"])
 cvs.sel = set(); eds.frame()
 check("geen selectie: geen regel gekleurd", not eds._gutter_key[3])
 lh = eds._line_h()

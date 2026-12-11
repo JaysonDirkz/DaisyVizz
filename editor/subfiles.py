@@ -149,7 +149,7 @@ def save_one(root, folder, name):
 
 
 def load_one(root, folder, name, copy_def):
-    """Rechtsklik 'Opnieuw laden uit bestand': alle boxen met die naam krijgen de inhoud uit het bestand."""
+    """Rechtsklik 'Reload from File': alle boxen met die naam krijgen de inhoud uit het bestand."""
     fg = read(folder, name)
     if fg is None:
         return False

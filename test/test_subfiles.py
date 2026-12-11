@@ -78,7 +78,7 @@ check("A (niet veranderd): het bestand is nieuwer", A.sub_status(ea) == "nieuwer
 before = open(os.path.join(folder, "echo.json")).read()
 check("A opslaan overschrijft het nieuwere bestand niet", subfiles.save_all(A.root, folder) == {"echo": "nieuwer"}
       and open(os.path.join(folder, "echo.json")).read() == before)
-check("rechtsklik op A's echo: opnieuw laden en opslaan naar bestand", ("sub_reload", "Opnieuw laden uit bestand") in A.menu_items(*A.rect(ea)[:2]))
+check("rechtsklik op A's echo: opnieuw laden en opslaan naar bestand", ("sub_reload", "Reload from File") in A.menu_items(*A.rect(ea)[:2]))
 
 # A verandert ook: allebei veranderd
 A.enter(ea); make(A, "* 3", 300, 300); A.leave()
