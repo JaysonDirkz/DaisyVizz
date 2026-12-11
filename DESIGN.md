@@ -174,7 +174,7 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   expressie, `sub` de nodes erin met een inlet per lege plek en een outlet per uitgang (`textmode.expr_graph`, dezelfde tekst
   geeft dezelfde uid's). `flatten()` klapt hem open als een subpatch (zelfde nummering); hij deelt niets en je opent hem niet.
   Een box kan meerdere regels hebben (`_box_program`: regels zonder `=`, `naam = ...` en `out(k) = ...`); `expr_graph`
-  bouwt ze met een gedeelde teller voor de pinnen, `outN` staat in de env van de builder, `program_text` is de vaste
+  bouwt ze met een gedeelde teller voor de pinnen, gelezen `out(n)` wordt intern de naam `"out(n)"` in de env van de builder, `program_text` is de vaste
   schrijfwijze (args[0]).
   De tekstmodus schrijft hem als gewone expressie (`inline_exprs`; de buitenste node houdt de uid van de box, zodat
   heen en terug de box zijn uid en plek houdt). Terug leest `_Builder.boxed` (met `boxes=True`, de editor) de grootste

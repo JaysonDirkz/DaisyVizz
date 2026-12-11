@@ -2102,14 +2102,14 @@ def _box_sink(spec):
     return spec["name"] in SINKS and not spec["strs"] and spec["kind"] != "port"
 
 
-OUT_NAME = re.compile(r"out(\d+)$")
+OUT_NAME = re.compile(r"out\((\d+)\)$")       # out(n) gelezen in een box: intern een naam
 
 
 def _box_program(t, loopvars):
     """Leest de tekst van een box: een of meer regels, elk ("bare", None, e) (de volgende vrije uitgang), ("name", naam, e)
     (een naam in de box) of ("out", k, e) (out(k) = e). Een naam zonder haakjes in een argument wordt een aanroep met alle
-    ingangen open (change -> change()); andere namen mogen alleen als ze in de box een waarde krijgen (of outN: wat er
-    naar uitgang N gaat), of een loopvariabele zijn. Gooit TextError."""
+    ingangen open (change -> change()); andere namen mogen alleen als ze in de box een waarde krijgen, of een loopvariabele
+    zijn. out(n) rechts van = leest wat er naar uitgang n gaat. Gooit TextError."""
     p = Parser(t)
     prog = []
     while True:
@@ -2122,7 +2122,7 @@ def _box_program(t, loopvars):
         if p.at("="):
             p.next()
             v = p.expr()
-            if isinstance(e, Name) and "." not in e.name and not OUT_NAME.match(e.name):
+            if isinstance(e, Name) and "." not in e.name:
                 if e.name in KEYWORDS or e.name in PREFIXES or e.name in loopvars:
                     raise TextError(f"'{e.name}' kan geen naam zijn", line)
                 prog.append(("name", e.name, v))
@@ -2151,8 +2151,12 @@ def _box_program(t, loopvars):
         raise TextError(f"'{dup}' krijgt twee keer een waarde", 1)
 
     def calls(x):
-        if isinstance(x, Name) and (x.name in loopvars or x.name in names or OUT_NAME.match(x.name)):
+        if isinstance(x, Name) and (x.name in loopvars or x.name in names):
             return x
+        if isinstance(x, Call) and x.fn.lower() == "out":            # out(n) lezen: wat er naar uitgang n gaat
+            if len(x.args) != 1 or not isinstance(x.args[0], Num) or x.args[0].v != int(x.args[0].v) or x.args[0].v < 0 or x.named:
+                raise TextError("out(n): n is het nummer van de uitgang (0, 1, ...)", x.line)
+            return Name(f"out({int(x.args[0].v)})", x.line)
         if isinstance(x, Name) and x.name.lower() in FUNCS:
             return Call(x.name, [], {}, x.line)
         if isinstance(x, Name):
@@ -2293,7 +2297,7 @@ def expr_graph(text, loopvars=()):
     """De inhoud van een expressiebox: de nodes van de regels, een inlet per lege plek (van links naar rechts en van boven
     naar onder, ook de ingangen die aan het einde van een aanroep ontbreken) en de outlets: out(k) = x gaat naar uitgang k,
     een regel zonder = naar de volgende vrije uitgang(en) (alle uitgangen van zijn buitenste aanroep). Een naam (x = ...)
-    blijft in de box; outN leest wat er naar uitgang N gaat. Zelfde tekst -> zelfde graph (zelfde uid's), zodat de MCU zijn
+    blijft in de box; out(n) rechts van = leest wat er naar uitgang n gaat. Zelfde tekst -> zelfde graph (zelfde uid's), zodat de MCU zijn
     objecten houdt. Gooit TextError."""
     prog = _box_program(text.strip(), loopvars)
     count = [0]
@@ -2333,7 +2337,7 @@ def expr_graph(text, loopvars=()):
         if v[0] in ("lit", "sym"):
             v = ("node", b.make(LOOKUP["const"], [b.num(v)], None, line))
         elif v[0] == "pend":
-            raise TextError(f"'{v[1]}' heeft hier (nog) geen waarde: geef een naam een waarde voor je hem leest", line)
+            raise TextError(f"'{v[1]}' heeft hier (nog) geen waarde: geef het een waarde voor je het leest", line)
         elif v[0] not in ("node", "out"):
             raise TextError("geen geldige expressie voor een box", line)
         return v
@@ -2342,7 +2346,7 @@ def expr_graph(text, loopvars=()):
         if j in outs:
             raise TextError(f"uitgang {j} krijgt twee keer een waarde", line)
         outs[j] = v
-        b.env[f"out{j}"] = v
+        b.env[f"out({j})"] = v
     for kind, tg, e in prog:
         line = getattr(e, "line", 1)
         v = val(e)

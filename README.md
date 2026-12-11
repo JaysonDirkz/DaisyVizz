@@ -134,7 +134,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   bedieningsboxen, subpatches en `blk(...)` blijven eigen boxes).
 - **Meerdere regels in een box:** Enter geeft een nieuwe regel, Tab maakt de box af (ook voor een keuze uit de lijst).
   Elke regel zonder `=` is de volgende uitgang (`wrap(, , 100)` en `change()` op twee regels: twee uitgangen);
-  `out(1) = x` kiest de uitgang, `outN` leest hem, en `var1 = ...` is een naam die alleen in de box bestaat.
+  `out(1) = x` kiest de uitgang, `out(1)` rechts van `=` leest hem, en `var1 = ...` is een naam die alleen in de box bestaat.
 - Decimale komma mag (`0,5`). Namen zijn niet hoofdlettergevoelig; `add`, `mul`, `and`, `if` (voor `?`) enz. werken als alias.
 
 ## Multikanaals nodes (mc.*)

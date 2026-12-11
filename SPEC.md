@@ -14,6 +14,11 @@ specs
     - openen door ctrl+linkermuisklik op de box
     - dubbelklik op de box opent hem niet, maar bewerkt de naam
     - ESC sluit de subpatch
+    - nog te doen: een subpatch meteen in een box maken: `[naam code]` (de code mag meerdere regels hebben) is altijd een
+      subpatch; de code klapt in de subpatch uit tot losse boxen. Code zonder naam vooraan is een expressiebox
+    - nog te doen: van buiten toont de box alleen de naam van de subpatch (nu `patcher naam`)
+    - nog te doen: subpatches als bestand opslaan in een subpatch-map
+* nog te doen: "tekst editor" heet "code editor"
 * welke objecten (nodes)?
     * alle c++ operators:
         ook if, in de vorm van "if" en "?".
@@ -117,7 +122,7 @@ boxexpressies (boxes met meerdere nodes op een regel)
 * meerdere regels in een box (Enter = nieuwe regel, Tab maakt de box af):
     - een regel zonder `=` gaat naar de volgende vrije uitgang: `[wrap(, , 100)` / `change()]` heeft wrap op uitgang 1 en
       change op uitgang 2
-    - `out(0) = wrap(, , 100)` kiest de uitgang; `outN` leest wat er naar uitgang N gaat: `change(out0)`
+    - `out(0) = wrap(, , 100)` kiest de uitgang; `out(0)` rechts van `=` leest wat er naar uitgang 0 gaat: `change(out(0))`
     - `var1 = wrap(, , 100)` is een naam die alleen in de box bestaat (`out(0) = var1`, `change(var1)`)
     - de pinnen staan in de volgorde van de tekst: van links naar rechts, regel voor regel
     - in de tekstmodus worden het gewone regels; terug naar de nodes zijn het losse expressieboxen
