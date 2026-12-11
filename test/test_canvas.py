@@ -1340,7 +1340,8 @@ check("expressiebox compileert even groot als de tekstversie", len(D5().compile(
 check("expressiebox: opslaan en laden houdt de inhoud",
       Graph.from_dict(G5.to_dict()).to_dict() == G5.to_dict() and G5.nodes[ex].get("sub") is not None)
 txt5, keys5 = g2t(cv.graph)
-check("expressiebox naar tekst: een gewone expressie", txt5.strip() == "dac(0) = wrap(adc(0) + 5, change(adc(1)), 1)", txt5)
+check("expressiebox naar tekst: een gewone expressie, losse boxes een eigen regel",
+      txt5.strip() == "adc1 = adc(1)\nwrap1 = wrap(adc(0) + 5, change(adc1), 1)\ndac(0) = wrap1", txt5)
 check("expressiebox: tekst doet hetzelfde (geen waarschuwing)", not tchg(cv.graph, txt5, keys5))
 check("lege plekken: van links naar rechts, ook aan het einde", (lambda u: cv.pins(u) == [0, 1])(make(cv, "wrap(add(, 5), wrap(, 0, 10), 100)", 300, 0)))
 check("getal op een ingang zonder argument: een const erin", cv.pins(make(cv, "clip(0.5, 0, 1)", 300, 100)) == [])
@@ -1415,7 +1416,7 @@ cv.graph.connect(a1, m2, 0); cv.graph.connect(m2, d0, 0, 0); cv.graph.connect(m2
 for u in (m1, m3, m4):
     cv.graph.remove_node(u)
 txt6, keys6 = g2t(cv.graph)
-check("box met meerdere regels naar tekst: gewone regels", "wrap(adc(1), , 100)" in txt6 and "change(" in txt6, txt6)
+check("box met meerdere regels naar tekst: gewone regels", "wrap(adc1, , 100)" in txt6 and "change(" in txt6, txt6)
 check("... de tekst doet hetzelfde (geen waarschuwing)", not tchg(cv.graph, txt6, keys6))
 check("... terug: dezelfde vorm", graph_shape(t2g(txt6).graph) == graph_shape(cv.graph))
 check("box met meerdere uitgangen: opslaan en laden", Graph.from_dict(cv.graph.to_dict()).to_dict() == cv.graph.to_dict())

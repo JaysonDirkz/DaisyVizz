@@ -4,6 +4,7 @@ Hoofdeis: heen en weer schakelen verandert niets. Een graph -> tekst -> graph ge
 precies hetzelfde MCU-programma; de tekst daarvan is weer dezelfde tekst."""
 import json
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -332,7 +333,7 @@ check("commentaar: // wordt een commentaarbox (ook achter een regel)", sorted(co
 check("commentaar: gaat niet naar de MCU", program(cb.graph) == program(text_to_graph(
     "x = adc(0) * 0.5\ndac(0) = x\nsub a(v) {\n    return v * 2\n}\ndac(1) = a(adc(1))\n").graph))
 ct, ck = graph_to_text(cb.graph)
-check("commentaar: terug boven de regel eronder", ct.index("// half") < ct.index("x = adc(0)") < ct.index("// naar buiten")
+check("commentaar: terug boven de regel eronder", ct.index("// half") < ct.index("x = adc1 * 0.5") < ct.index("// naar buiten")
       < ct.index("dac(0) = x") and ct.rstrip().endswith("// slot") and "    // verdubbel" in ct, ct)
 roundtrip(cb.graph, "commentaar: heen-en-terug")
 cb2 = text_to_graph(ct.replace("dac(0) = x", "dac(0) = x * 2"), cb.graph, ck)
@@ -365,7 +366,7 @@ check("for: uitgerold tot 4 kopieen", sorted(names(lflat).values()).count("dsy.s
 check("for: het doorgeven is een keten van + (geen lus)", len(lflat.analyze().broken) == 0)
 check("for: compileert", not isinstance(program(lb.graph), str), program(lb.graph))
 lt = roundtrip(lb.graph, "for: heen-en-terug")
-check("for: de tekst heeft de loop terug", "for i in 0..4 {" in lt and "    mix = mix + adc(i) * i" in lt and lt.index("// kanaal") < lt.index("dac(i + 2)"), lt)
+check("for: de tekst heeft de loop terug", "for i in 0..4 {" in lt and "    mix = mix + mul1" in lt and lt.index("// kanaal") < lt.index("dac(i + 2)"), lt)
 lb2 = text_to_graph(LTXT.replace("0..4", "0..6"), lb.graph, lb.keys)
 check("for: een ander aantal houdt de boxes binnenin", set(lb2.graph.nodes) == set(lb.graph.nodes)
       and set(next(n for n in lb2.graph.nodes.values() if n.get("sub"))["sub"].nodes) == set(lbody.nodes)
@@ -426,8 +427,8 @@ def shape(g):
 
 
 def boxed_roundtrip(text, label):
-    """tekst -> expressieboxen -> tekst -> ...: zelfde vorm en regels als met losse boxes (de volgorde van de regels mag
-    anders), en daarna stabiel: zelfde tekst, uid's en plekken."""
+    """tekst -> expressieboxen -> tekst -> ...: zelfde vorm als met losse boxes, en daarna stabiel: zelfde tekst, uid's en
+    plekken. (De tekst verschilt van die van losse boxes: elke losse box is daar een eigen regel.)"""
     loose = text_to_graph(text).graph
     g = text_to_graph(text, boxes=True).graph
     t, keys = graph_to_text(g)
@@ -436,7 +437,7 @@ def boxed_roundtrip(text, label):
     t2, keys2 = graph_to_text(g2)
     g3 = text_to_graph(t2, g2, keys2, boxes=True).graph
     t3, _ = graph_to_text(g3)
-    ok = (shape(g) == shape(loose) and sorted(t.splitlines()) == sorted(tl.splitlines()) and t2 == t and t3 == t
+    ok = (shape(g) == shape(loose) and t2 == t and t3 == t
           and sorted(g3.nodes) == sorted(g2.nodes) and all(g3.nodes[u]["pos"] == g2.nodes[u]["pos"] for u in g2.nodes)
           and shape(g2) == shape(g))
     if not ok:
@@ -500,7 +501,7 @@ vals = sorted(n["args"][1] for n in pf.nodes.values() if names(pf).get(next(k fo
 check("bij het compileren uitgerekend: time_ms = n * 2 = 6 en 3", vals == [3.0, 6.0], vals)
 pt, pk = graph_to_text(pg)
 check("naar tekst: param-regels en echo(..., time_ms: ...)", "param fb = 0.5" in pt and "param n = fb * 4 + samplerate / 48000" in pt
-      and "echo(adc(1), time_ms: n * 2)" in pt, pt)
+      and "echo(adc2, time_ms: n * 2)" in pt, pt)
 check("param-regels in de volgorde waarin ze gemaakt zijn", pt.index("param fb") < pt.index("param n"), pt)
 roundtrip(pg, "parameters: heen-en-terug")
 boxed_roundtrip(PSRC, "parameters met expressieboxen: heen-en-terug")
@@ -517,6 +518,38 @@ check("param in een sub: bruikbaar in die sub", err(ps) is None, err(ps))
 roundtrip(text_to_graph(ps).graph, "param in een sub: heen-en-terug")
 check("param a = b, param b = 1: volgorde maakt niet uit", err("param a = b\nparam b = 1\ndac(0) = adc(0) * a\n") is None)
 check("param a = a: fout", err("param a = a\n") is not None)
+
+# @(x, y): de plek van de box van een regel
+from textmode import line_boxes  # noqa: E402
+ct = "// uitleg\nparam t = 3\nosc1 = dsy.osc(440) * 0.5\nsub e(x) {\n    return x * 0.5\n}\nq = e(osc1)\nfor i in 0..2 {\n    dac(i) = q\n}\n"
+cb = text_to_graph(ct)
+cx, ck = graph_to_text(cb.graph, places=True)
+cl = cx.split("\n")
+check("@(x, y) achter elke regel met een box (ook commentaar, param, for en in een sub)",
+      all("@(" in l for l in cl if l.strip() and not l.strip().startswith(("sub ", "return", "}"))), cx)
+check("zonder places: geen @", "@" not in graph_to_text(cb.graph)[0])
+moved = "\n".join(re.sub(r"@\(.*\)", "@(500, 300)", l) if l.startswith("osc1") else l for l in cl)
+mb = text_to_graph(moved, cb.graph, ck)
+mu = ck[next(k for k in ck if isinstance(k, tuple) and k and isinstance(k[0], tuple) and k[0][1] == "osc1")]
+check("@(x, y) aanpassen verplaatst de box", tuple(mb.graph.nodes[mu]["pos"]) == (500, 300), mb.graph.nodes[mu]["pos"])
+oline = {u for _sc, u in line_boxes(cx, ck).get(cl.index(next(l for l in cl if l.startswith("osc1"))) + 1, ())}
+check("de andere boxes van de regel schuiven mee, de rest blijft staan",
+      all(tuple(mb.graph.nodes[u]["pos"]) == tuple(cb.graph.nodes[u]["pos"]) for u in cb.graph.nodes if u not in oline)
+      and all(mb.graph.nodes[u]["pos"] != cb.graph.nodes[u]["pos"] for u in oline), oline)
+lp = text_to_graph("a = adc(0) * 2  @(10, 20)\ndac(0) = a  @(10, 90)  // uit\n", boxes=False).graph
+ps_ = sorted(tuple(n["pos"]) for n in lp.nodes.values() if TYPES[n["type"]]["name"] in ("*", "mul", "dac"))
+check("een regel met twee boxes: de laatste komt op @, de andere schuift mee", (10, 20) in ps_ and (10, 90) in ps_, ps_)
+cm = text_to_graph("// hallo  @(70, 80)\ndac(0) = adc(0)\n").graph
+check("@ achter commentaar: plek van de commentaarbox, niet in de tekst", any(n["args"] == ["hallo"] and tuple(n["pos"]) == (70, 80)
+                                                                            for n in cm.nodes.values()))
+fg = text_to_graph("for i in 0..2 {  @(33, 44)\n    dac(i) = adc(i)\n}\n").graph
+check("@ achter for: plek van de loop-box", any(tuple(n["pos"]) == (33, 44) for n in fg.nodes.values()))
+for txt, frag in [("dac(0) = @(1, 2) adc(0)\n", "einde van de regel"), ("dac(0) = adc(0)  @(1, 2) + 1\n", "einde van de regel")]:
+    e = err(txt)
+    check(f"@-fout: {frag}", e is not None and frag in str(e), e)
+lb = line_boxes(cx, ck)
+check("line_boxes: de regel van osc1 heeft zijn box", any(u == mu for _sc, u in lb.get(cl.index(next(l for l in cl if l.startswith("osc1"))) + 1, ())), lb)
+check("line_boxes: een regel in de sub hoort bij de sub", any(sc == ("sub", "e") for us in lb.values() for sc, _u in us), lb)
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

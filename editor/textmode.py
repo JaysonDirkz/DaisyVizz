@@ -223,6 +223,7 @@ def assign_keys(stmts, prefix=()):
 # ---- lezen: tekst -> syntaxboom ----------------------------------------------------------------------------------------------
 TOKEN = re.compile(r"""
     (?P<ws>[ \t\r]+) | (?P<comment>//[^\n]*) | (?P<nl>\n)
+  | (?P<pos>@[ \t]*\([ \t]*-?\d+(?:\.\d+)?[ \t]*,[ \t]*-?\d+(?:\.\d+)?[ \t]*\))
   | (?P<num>\d+(?:\.\d+)?(?:[eE][-+]?\d+)? | \.\d+(?:[eE][-+]?\d+)?)
   | (?P<str>"[^"\n]*")
   | (?P<name>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)
@@ -230,10 +231,27 @@ TOKEN = re.compile(r"""
 """, re.VERBOSE)
 
 
+POS_TAIL = re.compile(r"\s*@\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)\s*$")
+
+
+def _pos_of(val):
+    m = POS_TAIL.search(val)
+    return (float(m.group(1)), float(m.group(2))) if m else None
+
+
 def tokenize(text):
     """[(soort, tekst, regel)]; regeleindes binnen haakjes tellen niet."""
+    return tokenize_pos(text)[0]
+
+
+def tokenize_pos(text):
+    """(tokens, {regel van een opdracht: (x, y)}, {regel van commentaar: (x, y)}): @(x, y) aan het einde van een regel is
+    de plek van de box van die regel (zie graph_to_text); hij komt niet in de tokens."""
     out, line, depth, pos = [], 1, 0, 0
     start = 0                                          # waar de lopende opdracht begint in out
+    places, cplaces = {}, {}
+    cur = None                                         # de regel waar de lopende opdracht begint
+    after_pos = None                                   # na @(x, y) mag alleen nog commentaar of het einde van de regel
     while pos < len(text):
         m = TOKEN.match(text, pos)
         if not m:
@@ -242,7 +260,19 @@ def tokenize(text):
         kind, val = m.lastgroup, m.group()
         if kind == "ws":
             continue
+        if after_pos is not None and kind not in ("comment", "nl"):
+            raise TextError("@(x, y) hoort aan het einde van de regel", line)
+        if kind == "pos":
+            if cur is None or depth:
+                raise TextError("@(x, y) hoort aan het einde van een regel met een opdracht", line)
+            places[cur] = _pos_of(val)
+            after_pos = line
+            continue
         if kind == "comment":                          # commentaar achter een opdracht komt er als eigen regel boven
+            p = _pos_of(val)
+            if p is not None:
+                val = val[:POS_TAIL.search(val).start()]
+                cplaces[line] = p
             c = ("comment", val[2:].strip(), line)
             if len(out) > start:
                 out[start:start] = [c, ("nl", "\n", line)]
@@ -253,9 +283,11 @@ def tokenize(text):
             if depth == 0 and out and out[-1][0] != "nl":
                 out.append(("nl", "\n", line))
             if depth == 0:
-                start = len(out)
-            line += 1
+                start, cur = len(out), None
+            line, after_pos = line + 1, None
             continue
+        if len(out) == start and cur is None:
+            cur = line
         if kind == "op" and val in "([":
             depth += 1
         elif kind == "op" and val in ")]":
@@ -266,12 +298,12 @@ def tokenize(text):
     if out and out[-1][0] != "nl":
         out.append(("nl", "\n", line))
     out.append(("end", "", line))
-    return out
+    return out, places, cplaces
 
 
 class Parser:
     def __init__(self, text):
-        self.toks = tokenize(text)
+        self.toks, self.places, self.cplaces = tokenize_pos(text)
         self.i = 0
 
     def peek(self, k=0):
@@ -565,9 +597,29 @@ class Parser:
 
 
 def parse(text):
-    stmts = Parser(text).program()
+    p = Parser(text)
+    stmts = p.program()
     assign_keys(stmts)
+
+    def place(sts):
+        for st in sts:
+            st.pos = None if isinstance(st, SubDef) else (p.cplaces if isinstance(st, Comment) else p.places).get(st.line)
+            if isinstance(st, (SubDef, For)):
+                place(st.body)
+    place(stmts)
     return stmts
+
+
+def anchor_key(st):
+    """De sleutel van de box die @(x, y) van een regel plaatst: de box die de regel maakt (bij x = a * b de *, bij
+    dac(0) = x de dac); None als de regel er geen heeft."""
+    if isinstance(st, (Comment, Param, For)):
+        return st.key
+    if isinstance(st, (Assign, Bare)):
+        return (st.key, ())
+    if isinstance(st, Sink):
+        return (st.key, (0,))
+    return None
 
 
 # ---- schrijven: syntaxboom -> tekst --------------------------------------------------------------------------------------------
@@ -700,6 +752,7 @@ class _Shared:
         place_comments(g, b)
         if self.old_defs.get(name) is None:
             to_corner(g)
+        apply_places(g, b)
         self.stack.pop()
         self.built[name] = g
         return g
@@ -722,6 +775,7 @@ class _Builder:
         self.boxing = False                  # een expressie met meerdere nodes wordt een expressiebox (tekst -> nodes)
         self.loopvars = []                   # de loopvariabelen hier (in een loop-box)
         self.block = []                      # de regels van dit blok (om te zien welke namen een loop doorgeeft)
+        self.placed = []                     # (plek, anker-uid, uids van de regel): @(x, y) achter een regel
 
     # -- boxes
     def make(self, spec, args, key, line):
@@ -1077,6 +1131,22 @@ class _Builder:
 
     # -- regels
     def statement(self, st):
+        n0 = len(self.groups)
+        self._statement(st)
+        if getattr(st, "pos", None) is None:
+            return
+        if isinstance(st, Comment):
+            uids = [self.sh.keys.get(st.key)]
+        else:
+            uids = list(self.groups[n0]) if len(self.groups) > n0 else []
+        k = anchor_key(st)
+        anchor = self.sh.keys.get(k) if k is not None else None
+        if anchor not in uids:
+            anchor = uids[-1] if uids else None
+        if anchor is not None:
+            self.placed.append((st.pos, anchor, [u for u in uids if u is not None]))
+
+    def _statement(self, st):
         if isinstance(st, Comment):
             self.cur = None
             uid = self.make(COMMENT, [st.text] if st.text else [], st.key, st.line)
@@ -1192,6 +1262,7 @@ class _Builder:
         place_comments(body, child)
         if old_body is None:
             to_corner(body)
+        apply_places(body, child)
         self.cur = self.groups[-1]
         uid = self.make(LOOP, [st.var] + rng, st.key, st.line)
         self.g.nodes[uid]["sub"] = body
@@ -1392,8 +1463,23 @@ def text_to_graph(text, old=None, old_keys=None, boxes=True):
     g = b.finish()
     place_new(g, [u for u in b.new if TYPES[g.nodes[u]["type"]]["kind"] != "comment"])
     place_comments(g, b)
+    apply_places(g, b)
     flat_check(g)
     return Built(g, sh.keys, b.lines, b.new, [n for n in defs if n not in sh.built])
+
+
+def apply_places(g, b):
+    """@(x, y) achter een regel: de box van die regel komt daar, de andere boxes van de regel schuiven even ver mee."""
+    for (x, y), anchor, uids in b.placed:
+        if anchor not in g.nodes:
+            continue
+        ax, ay = g.nodes[anchor]["pos"]
+        dx, dy = x - ax, y - ay
+        if dx or dy:
+            for u in uids:
+                if u in g.nodes:
+                    px, py = g.nodes[u]["pos"]
+                    g.nodes[u]["pos"] = (px + dx, py + dy)
 
 
 def flat_check(g):
@@ -1622,6 +1708,9 @@ class _Gen:
         if len(links) != 1:
             return False
         link = links[0]
+        grp = n.get("_expr")                             # een losse box is een eigen regel: alleen nodes uit dezelfde
+        if grp is None or self.g.nodes[link[1]].get("_expr") != grp:   # expressiebox komen samen op een regel
+            return False
         if link in self.g.block_delays or link in self.broken:
             return False
         d, slot = link[1], link[2]
@@ -1953,7 +2042,8 @@ class _Gen:
 
 def inline_exprs(g):
     """Een kopie van g waarin elke expressiebox (ook in subpatches en loops) vervangen is door zijn nodes, met de draden
-    van en naar de box op de pinnen en uitgangen erin. Zo schrijft de tekstmodus een expressiebox als gewone expressie."""
+    van en naar de box op de pinnen en uitgangen erin. Zo schrijft de code editor een expressiebox als gewone expressie.
+    Elke node die uit een expressiebox komt krijgt "_expr": de uid van die box (alleen zulke nodes worden samen een regel)."""
     if not any(n.get("sub") is not None for n in g.nodes.values()):
         return g
     g = Graph.from_dict(g.to_dict())
@@ -1985,7 +2075,7 @@ def _inline_exprs(g):
             else:
                 new[v] = g._next_uid
                 g._next_uid += 1
-            g.nodes[new[v]] = {"type": sn["type"], "args": list(sn["args"]), "pos": tuple(n["pos"])}
+            g.nodes[new[v]] = {"type": sn["type"], "args": list(sn["args"]), "pos": tuple(n["pos"]), "_expr": u}
         if outer is not None and n.get("name"):
             g.nodes[u]["name"] = n["name"]                   # de naam uit de tekstmodus (x = ...)
 
@@ -2024,8 +2114,9 @@ def _inline_exprs(g):
                     g.fixed_delays.add((src[0], d, slot))
 
 
-def graph_to_text(g):
-    """(tekst, sleutel -> uid). Gooit TextError als de graph niet als tekst kan."""
+def graph_to_text(g, places=False):
+    """(tekst, sleutel -> uid). Gooit TextError als de graph niet als tekst kan. places: achter elke regel met een box
+    @(x, y), de plek van die box (zie anchor_key); de code editor toont dat."""
     g = inline_exprs(g)
     try:
         info, defs = _levels(g)
@@ -2110,7 +2201,61 @@ def graph_to_text(g):
             else:
                 pair(a.call, b.call)
     pair_stmts(stmts, back)
+    if places:
+        text = add_places(text, back, keys, g, {defname[id(sub)]: sub for _nm, sub, _n in defs})
     return text, keys
+
+
+def add_places(text, stmts, keys, g, subs):
+    """Zet @(x, y) achter de regels van `stmts` (geparst uit `text`): de plek van de box van elke regel."""
+    lines = text.split("\n")
+
+    def walk(sts, G):
+        for st in sts:
+            if isinstance(st, SubDef):
+                if st.name in subs:
+                    walk(st.body, subs[st.name])
+                continue
+            k = anchor_key(st)
+            u = keys.get(k) if k is not None else None
+            n = G.nodes.get(u) if u is not None else None
+            if n is not None and 0 < st.line <= len(lines):
+                x, y = n["pos"]
+                lines[st.line - 1] += f"  @({round(x)}, {round(y)})"
+            if isinstance(st, For) and n is not None and n.get("sub") is not None:
+                walk(st.body, n["sub"])
+    walk(stmts, g)
+    return "\n".join(lines)
+
+
+def line_boxes(text, keys):
+    """{regelnummer: [(scope, uid)]}: de boxes die elke regel maakt. scope None = het hoofdpatch, ("sub", naam) = in de sub
+    met die naam. De regels in een for-loop horen bij de loop-box. Een tekst die niet klopt geeft {}."""
+    try:
+        stmts = parse(text)
+    except TextError:
+        return {}
+    idx = {}
+    for k, u in keys.items():
+        sk = k[0] if isinstance(k, tuple) and k and isinstance(k[0], tuple) else k
+        idx.setdefault(sk, []).append(u)
+    out = {}
+
+    def walk(sts, scope, loop=None):
+        for st in sts:
+            if isinstance(st, SubDef):
+                walk(st.body, ("sub", st.name))
+                continue
+            if loop is not None:
+                us = [loop]
+            else:
+                us = list(idx.get(st.key, []))
+            if us:
+                out.setdefault(st.line, []).extend((scope, u) for u in us)
+            if isinstance(st, For):
+                walk(st.body, scope, loop if loop is not None else keys.get(st.key))
+    walk(stmts, None)
+    return out
 
 
 def main_key(k):

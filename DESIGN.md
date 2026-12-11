@@ -183,7 +183,7 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   Parameters gebruiken hetzelfde mechanisme als loopvariabelen: een parameterbox (type `param`, id -4, args `[naam, waarde]`)
   en `node["params"]` van een subpatch-box (`{naam: waarde}`) vullen `ctx.env` in `flatten()` (`params()` rekent de
   parameterboxen van een graph uit, ook als ze elkaar gebruiken; `SYSTEM_CONSTS` = samplerate/blocksize). Een naam als getal
-  staat als `{"expr": "fb"}` in de args. Een parameterbox met een draad wordt een constante. De tekstmodus kent `Param`
+  staat als `{"expr": "fb"}` in de args. Een parameterbox met een draad wordt een constante. De code editor kent `Param`
   (`param fb = 0.5`) en named args bij een subpatch-aanroep die geen ingang zijn (`echo(x, time_ms: 6)`); in een sub is elke
   gelezen naam zonder waarde een parameter (`sub_params`). `graph_shape` telt een constante op een ingang als argument.
   Subpatches als bestanden (`editor/subfiles.py`): een project is een map met `subpatchers/`; elke subpatch-box bewaart in
@@ -191,7 +191,7 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   `status` vergelijkt inhoud, bestand en synced: nieuw, ok, lokaal (wordt geschreven), nieuwer of beide (niet synchroon,
   wordt niet overschreven). `save_all` draait in `write_patch` voor het patchbestand geschreven wordt (synced staat er dan
   in); de editor ververst de status elke seconde voor het `*`-teken en de gele rand.
-  De tekstmodus schrijft hem als gewone expressie (`inline_exprs`; de buitenste node houdt de uid van de box, zodat
+  De code editor schrijft hem als gewone expressie (`inline_exprs`; de buitenste node houdt de uid van de box, zodat
   heen en terug de box zijn uid en plek houdt). Terug leest `_Builder.boxed` (met `boxes=True`, de editor) de grootste
   expressie vanaf elke waarde: wat er niet in mag (een naam, een bedieningsbox, een subpatch, `in(n)`, `blk(...)`) wordt
   een `_Ext`, een pin met een draad van buiten; met meer dan een node wordt het een expressiebox (`expr_graph` op de tekst
@@ -219,7 +219,7 @@ python3 test/test_patchstore.py   # de complete patch in de meta
 python3 test/test_subfiles.py     # projectmappen en subpatches als bestand
 python3 test/test_canvas.py       # canvas-logica
 python3 test/test_editor_smoke.py # editor zonder echte GUI
-python3 test/test_textmode.py     # tekstmodus: lezen, schrijven, heen-en-terug (zelfde uid's en MCU-programma)
+python3 test/test_textmode.py     # code editor: lezen, schrijven, heen-en-terug (zelfde uid's en MCU-programma)
 ```
 
 DaisySP staat in `$DAISYSP_DIR` of naast deze repository. Zonder `arm-none-eabi-g++` slaat de geheugentest zichzelf over; draai hem

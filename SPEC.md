@@ -36,7 +36,7 @@ specs
     - een parameterbox heeft een uitgang, net als een constante
     - een parameter zonder waarde is een fout ("echo: 'fb' heeft hier geen waarde")
     - hernoemen van een parameter (of van een waarde van een subpatch-box) hernoemt ook waar hij gebruikt wordt
-    - tekstmodus: `param fb = 0.5` in de main; een subpatch-aanroep geeft ze bij naam: `echo(x, time_ms: 6, fb: 0.5)`
+    - code editor: `param fb = 0.5` in de main; een subpatch-aanroep geeft ze bij naam: `echo(x, time_ms: 6, fb: 0.5)`
 * welke objecten (nodes)?
     * alle c++ operators:
         ook if, in de vorm van "if" en "?".
@@ -73,11 +73,11 @@ specs van de c++ core
 specs van de node editor:
 * ingevulde parameter haalt inputpinnen weg.
 * een box met één node schrijf je zoals nu: `[clip 0 1]`, `[+ 3]`
-* meerdere nodes op een regel in één box schrijf je zoals een expressie in de tekstmodus (uitgewerkt onder "boxexpressies"):
+* meerdere nodes op een regel in één box schrijf je zoals een expressie in de code editor (uitgewerkt onder "boxexpressies"):
     - `[wrap(adc(0) + 5, change(), )]` is in de tekst `wrap(adc(0) + 5, change(x), )`
     - `[wrap(add(, 5), wrap(, 0, 10), 100)]`
     - een ingang open laten met een lege plek: `[if(, , 5)]` laat in1 en in2 zien en in3 niet
-* schakelaar tussen node-patching mode vs text mode (uitgewerkt onder "tekstmodus")
+* schakelaar tussen node-patching mode vs text mode (uitgewerkt onder "code editor")
 * keuze uit: lightmode, darkmode, yellowmode, greenmode
 * node editor bruikbaar op windows, mac, linux
     - alleen op windows getest; op mac en linux is vooral het erin slepen van een patch (GLFW) nog niet getest
@@ -125,7 +125,7 @@ specs van de node editor:
 
 boxexpressies (boxes met meerdere nodes op een regel)
 * stand: werkt (expressiebox), ook tekst -> nodes met één box per expressie
-* zo'n box bevat een expressie in precies dezelfde notatie als de tekstmodus: C++-achtig, zonder ; op het einde
+* zo'n box bevat een expressie in precies dezelfde notatie als de code editor: C++-achtig, zonder ; op het einde
 * een open ingang is een pin:
     - een lege plek tussen komma's: `clip(, 0, 1)`
     - alles wat aan het einde niet is ingevuld: `wrap(adc(0) + 5)` heeft pinnen voor lo en hi
@@ -143,18 +143,28 @@ boxexpressies (boxes met meerdere nodes op een regel)
     - `out(0) = wrap(, , 100)` kiest de uitgang; `out(0)` rechts van `=` leest wat er naar uitgang 0 gaat: `change(out(0))`
     - `var1 = wrap(, , 100)` is een naam die alleen in de box bestaat (`out(0) = var1`, `change(var1)`)
     - de pinnen staan in de volgorde van de tekst: van links naar rechts, regel voor regel
-    - in de tekstmodus worden het gewone regels; terug naar de nodes zijn het losse expressieboxen
+    - in de code editor worden het gewone regels; terug naar de nodes zijn het losse expressieboxen
 * cpu per box telt de hele expressie op
 * van tekst naar nodes: elke expressie wordt één box; een naam uit een andere regel (`x`) wordt een draad naar de pin op die plek.
   Een nieuwe box begint bij: een naam die meer dan eens gebruikt wordt, dac/out, bedieningsboxen, subpatches, feedback, `f.band`,
   en een node met `blk(...)` op een ingang (een blokvertraging kan niet op een pin van een expressiebox).
   Een expressie met maar één node blijft een gewone box.
-* van nodes naar tekst: een box wordt zijn expressie, met op elke pin de naam of expressie van wat erop aangesloten is
-* oude patches laden zoals ze zijn (losse boxen); na een keer tekstmodus heen en terug worden losse boxen samengevoegd
+* van nodes naar tekst: elke losse box is een eigen regel (met een naam), een expressiebox een regel met zijn expressie;
+  op een pin staat de naam van wat erop aangesloten is
+* oude patches laden zoals ze zijn (losse boxen); ook na de code editor blijven losse boxen los (alleen een regel die je
+  zelf met meerdere nodes typt wordt een expressiebox)
 * een draad op een ingang die ook een getal heeft (oude patch): het getal vervalt (de draad won al)
 
-tekstmodus
+code editor
 * C++-achtige tekst; je kan op elk moment wisselen tussen de node- en de tekstversie
+* drie weergaven (keuze in de werkbalk, Ctrl+T wisselt nodes -> code -> split):
+    - nodes; code (de tekst met de bedieningsboxen ernaast); split: nodes links, code rechts, de rand ertussen sleepbaar
+    - in de split volgt de code de nodes (zodra je niet in de code typt) en de nodes de code (na even niet typen)
+    - een klik op een regel selecteert de boxes van die regel; geselecteerde boxes kleuren hun regelnummer blauw
+* regelnummers naast de tekst; de regel met een fout is rood
+* `@(x, y)` aan het einde van een regel: de plek van de box van die regel (bij `x = a * b` de *, bij `dac(0) = x` de dac);
+  pas je hem aan, dan komt de box daar en schuiven de andere boxes van de regel even ver mee. Ook achter commentaar,
+  `param` en `for ... {`; niet achter `sub` en `return`
     - zolang de tekst een fout bevat, wacht het wisselen; de foute regel wordt rood gemarkeerd
     - een geldige tekst gaat live naar de mcu, net als een wijziging in de nodes (na 50 ms, alleen het verschil)
     - GUI elementen (slider, knob, toggle, trigger, numbox, meter) staan in een paneel naast de tekst en blijven bedienbaar;

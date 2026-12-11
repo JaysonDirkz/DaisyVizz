@@ -41,6 +41,7 @@ class FakeDPG(types.ModuleType):
     def set_clipboard_text(self, t): self.clip = t
     def get_clipboard_text(self): return getattr(self, "clip", "")
     def is_mouse_button_down(self, b): return self.down
+    def is_mouse_button_clicked(self, b): return getattr(self, "mouse_clicked", False)
     def is_key_pressed(self, k): return k in self.pressed
     def is_key_down(self, k): return k in self.keys_down
     def is_item_hovered(self, i): return False if i == "edit_input" else self.hovered
@@ -1250,10 +1251,10 @@ before = sorted(edt.cv.root.nodes)
 type_code("knob1 = knob(0, 2)\ndac(0) = y\n")
 check("fout: melding met regelnummer, de graph blijft", str(fake.values[edt.code_err]).startswith("regel 2:")
       and sorted(edt.cv.root.nodes) == before, fake.values[edt.code_err])
-tkey(editor.KEY_T, ctrl=True)
-check("met een fout in de tekst blijft de tekstmodus aan", edt.text_mode and "fout in de tekst" in edt.note, edt.note)
+edt.set_view("nodes"); tframe()
+check("met een fout in de code blijft de code editor aan", edt.text_mode and "fout in de code" in edt.note, edt.note)
 type_code("knob1 = knob(0, 2)\ndac(0) = dsy.osc(330) * knob1\n")
-tkey(editor.KEY_T, ctrl=True)
+edt.set_view("nodes"); tframe()
 check("fout opgelost: terug naar de nodes", not edt.text_mode and fake.config["area"].get("show") is True)
 check("Ctrl+Z in de nodes draait de tekstwijziging terug", edt.cv.undo()
       and [n["args"][0] for n in edt.cv.root.nodes.values() if _T[n["type"]]["name"] == "expr"] == ["mul(dsy.osc(220), )"])
@@ -1263,7 +1264,7 @@ edt.cv.set_graph(editor.Graph.from_dict({"version": 2, "nodes": [{"uid": 5, "typ
                                                                   {"uid": 6, "type": "dac", "args": [2], "pos": [0, 60]}],
                                           "links": [[5, 6, 0]]}))
 tframe()
-check("een andere patch laden in de tekstmodus: de tekst volgt", fake.values["code"] == "dac(2) = adc(1)\n", fake.values["code"])
+check("een andere patch laden in de tekstmodus: de tekst volgt", fake.values["code"] == "adc1 = adc(1)  @(0, 0)\ndac(2) = adc1  @(0, 60)\n", fake.values["code"])
 
 type_code("knob1 = knob(0, 2)\nosc = dsy.osc(220) * knob1\ndac(0) = osc\nn = num(osc)\n")
 tframe(3)
@@ -1279,7 +1280,43 @@ check("// in de tekst: een commentaarbox in de nodes", any(_T[n["type"]]["name"]
 type_code("for i in 0..3 {\n    dac(i) = adc(i)\n}\n")
 check("for in de tekst: een loop-box in de nodes", any(_T[n["type"]]["name"] == "for" and n["args"] == ["i", 0.0, 3.0]
                                                        for n in edt.cv.root.nodes.values()))
-tkey(editor.KEY_T, ctrl=True)
+edt.set_view("nodes"); tframe()
+
+# weergaven: Ctrl+T gaat nodes -> code -> split -> nodes; in de split volgen code en nodes elkaar
+eds = editor.Editor(); eds.build(); eds.link = None
+cvs = eds.cv
+cvs.new_box(40, 40); cvs.commit_edit("adc 0")
+cvs.new_box(40, 140); cvs.commit_edit("dac 0")
+a_u, d_u = sorted(cvs.graph.nodes)
+cvs.graph.connect(a_u, d_u, 0)
+fake.keys_down, fake.pressed = set(CTRL), {editor.KEY_T}; eds.frame(); fake.keys_down, fake.pressed = set(), set()
+check("Ctrl+T: code", eds.view == "code" and eds.text_mode)
+fake.keys_down, fake.pressed = set(CTRL), {editor.KEY_T}; eds.frame(); fake.keys_down, fake.pressed = set(), set()
+check("Ctrl+T nog eens: split, nodes en code allebei te zien", eds.view == "split" and not eds.text_mode
+      and fake.config["area"].get("show") is True and fake.config["text_area"].get("show") is True
+      and fake.config["split_bar"].get("show") is True and fake.config["gui_panel"].get("show") is False)
+check("de code: een regel per box, met @(x, y)", fake.values["code"] == "adc1 = adc(0)  @(40, 40)\ndac(0) = adc1  @(40, 140)\n",
+      fake.values["code"])
+cvs._begin(); cvs.graph.nodes[d_u]["pos"] = (100, 200); cvs._end(); eds.frame()
+check("split: een box verschuiven in de nodes verandert de code",
+      fake.values["code"] == "adc1 = adc(0)  @(40, 40)\ndac(0) = adc1  @(100, 200)\n", fake.values["code"])
+fake.values["code"] = "adc1 = adc(0)  @(40, 40)\ndac(0) = adc1  @(300, 320)\n"; fake.callbacks["code"](); CLOCK[0] += editor.CODE_DELAY + 0.05
+eds.frame()
+check("split: @(x, y) aanpassen in de code verplaatst de box", tuple(cvs.graph.nodes[d_u]["pos"]) == (300, 320),
+      cvs.graph.nodes[d_u]["pos"])
+cvs.sel = set(); eds.frame()
+check("geen selectie: geen regel gekleurd", not eds._gutter_key[3])
+lh = eds._line_h()
+fake.pos = [500, editor.CODE_PAD_Y + lh * 1.5]
+fake.mouse_clicked = True; eds.frame(); fake.mouse_clicked = False
+check("split: klik op een regel selecteert zijn boxes", d_u in cvs.sel, cvs.sel)
+eds.frame()
+check("split: geselecteerde boxes kleuren hun regelnummer", eds._gutter_key[3] == frozenset({2}), eds._gutter_key)
+check("split: losse boxes in de nodes blijven losse boxes na een wijziging in de code", sorted(cvs.graph.nodes) == [a_u, d_u]
+      and cvs.sel == {d_u}, (cvs.graph.nodes, cvs.sel))
+fake.keys_down, fake.pressed = set(CTRL), {editor.KEY_T}; eds.frame(); fake.keys_down, fake.pressed = set(), set()
+check("Ctrl+T vanuit split: terug naar de nodes", eds.view == "nodes" and fake.config["text_area"].get("show") is False
+      and fake.config["area"].get("width") == -1)
 
 # darkmode-schakelaar: canvaskleuren wisselen en de keuze wordt onthouden
 check("standaard licht, typcursor zwart", editor.BG == editor.PALETTES["licht"]["BG"] and editor.CURSOR == (0, 0, 0, 255))

@@ -121,7 +121,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   de naam mag overal waar een getal mag, ook in subpatches: `[* fb]`, `wrap(, , n)`, `for i 0 n`. Een subpatch kan namen
   gebruiken die nergens een waarde krijgen (`[echo wrap(in(0), , time_ms) * fb]`); de box geeft ze: `[echo time_ms=6 fb=0.5]`.
   Twee echo-boxen delen de inhoud, elk met eigen waarden; een waarde van de box wint van een parameter met dezelfde naam.
-  Ontbreekt een waarde, dan geeft compileren een fout. In de tekstmodus: `param fb = 0.5` en `echo(x, time_ms: 6, fb: 0.5)`.
+  Ontbreekt een waarde, dan geeft compileren een fout. In de code editor: `param fb = 0.5` en `echo(x, time_ms: 6, fb: 0.5)`.
   **Hernoemen** (`[fb 0.5]` wordt `[gain 0.5]`, of `[echo time_ms=6]` wordt `[echo tm=6]`) hernoemt ook waar de naam gebruikt
   wordt: in boxes, expressieboxen, loopgrenzen en subpatches. Geeft een andere box van een gedeelde subpatch zelf een waarde
   met die naam, dan blijft de inhoud gelijk en krijgt de box die de parameter van buiten gebruikte `fb=gain` (of `tm=time_ms`).
@@ -157,12 +157,19 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   **Shift+L** koppelt de geselecteerde boxen los. De koppeling gaat mee in het patchbestand, het klembord en de Daisy.
 - **Uitleg bij in- en uitgangen:** houd de muis stil boven een ingang/uitgang voor naam, beschrijving, standaardwaarde, waar de draad vandaan komt en (bij uitgangen) de actuele waarde.
 - **Pinnen:** een ingang met een getal in de box heeft geen pin (`clip 0 1`: alleen `in`). Een draad op een ingang wist het getal ervan.
-- **Expressiebox (meerdere nodes in een box):** met haakjes typ je zoals in de tekstmodus, bijv. `wrap(adc(0) + 5, change(), 1)`.
+- **Weergave (Ctrl+T):** nodes, code of split (nodes links, code rechts; sleep de grijze rand ertussen). De code editor
+  toont de hele patch als tekst (zie SPEC.md) met regelnummers en `@(x, y)` achter elke regel: de plek van de box van die
+  regel. Pas je die aan, dan verschuift de box (de andere boxes van de regel schuiven mee). In de split volgen code en
+  nodes elkaar; een klik op een regel selecteert zijn boxes, geselecteerde boxes kleuren hun regelnummer blauw. Beperking:
+  Dear PyGui kan de cursor in het tekstveld niet uitlezen; de code schuift mee met de regel waar je typt, niet met
+  pijltjestoetsen.
+- **Expressiebox (meerdere nodes in een box):** met haakjes typ je zoals in de code editor, bijv. `wrap(adc(0) + 5, change(), 1)`.
   Elke lege plek is een pin (van links naar rechts), ook de ingangen die aan het einde van een aanroep ontbreken; een naam zonder
   haakjes (`change`) heeft al zijn ingangen open. De box heeft de uitgang(en) van de buitenste aanroep (`dsy.svf(adc(0))`: alle
   uitgangen van svf). Niet in een expressiebox: bedieningsboxen, dac/midi-uitgangen, subpatches, loops, mc-boxen en namen van draden.
   cpu per box telt de hele expressie. Is het maar een node (`clip(, 0, 1)`), dan wordt het een gewone box in de gewone notatie
-  (behalve met een lege plek: `if(, , 5)`). In de tekstmodus staat een expressiebox als gewone expressie; terug naar de nodes
+  (behalve met een lege plek: `if(, , 5)`). In de code editor staat een expressiebox als gewone expressie en elke losse box
+  op een eigen regel (losse boxes blijven dus los); terug naar de nodes
   wordt elke expressie met meer dan een node weer een expressiebox (een naam uit een andere regel wordt een draad op een pin;
   bedieningsboxen, subpatches en `blk(...)` blijven eigen boxes).
 - **Meerdere regels in een box:** Enter geeft een nieuwe regel, Tab maakt de box af (ook voor een keuze uit de lijst).
