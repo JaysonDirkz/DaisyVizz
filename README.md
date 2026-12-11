@@ -28,6 +28,21 @@ DaisyVizz heeft zelf geen submodules: je project levert libDaisy (en eventueel D
 3. `cd editor && python editor.py`: staat er precies een COM-poort, dan kiest de editor die en verbindt hij na 100 ms; bij meerdere poorten kies je er een in het uitklapmenu (dat verbindt meteen)
 4. Bouwen zoals in Pure Data (zie Bediening); elke wijziging gaat na 50 ms live naar de MCU.
 
+### Als losse app (zonder Python)
+De editor is ook als app te bouwen met PyInstaller (`packaging/daisyvizz.spec`); de app neemt `shared/nodes.json` mee
+(`protocol.py` zoekt die in `sys._MEIPASS` als de app gebundeld is).
+- **Zelf bouwen**, voor het systeem waarop je bouwt: `pip install pyinstaller dearpygui pyserial` en dan
+  `python packaging/build_app.py` (Windows: `py -3 packaging/build_app.py`). Uitkomst in `dist/`: `DaisyVizz.exe` (Windows, een enkel
+  bestand), `DaisyVizz.app` (macOS) of `DaisyVizz` (Linux, een enkel bestand), plus een zip daarvan.
+- **Alle systemen**: PyInstaller kan niet cross-compileren, daarom bouwt de GitHub-workflow `.github/workflows/editor-apps.yml`
+  Windows, macOS (Apple silicon en Intel) en Linux. Start hem met de hand (Actions -> *Editor apps* -> *Run workflow*; de zips staan
+  dan als artifact bij de run) of push een tag `editor-v*` (bijv. `editor-v1.0`): dan komen de zips bij een release van die tag.
+- **macOS**: de app is niet ondertekend. De eerste keer: rechtsklik -> *Open*, of `xattr -dr com.apple.quarantine DaisyVizz.app`.
+- **Linux**: na uitpakken `chmod +x DaisyVizz` als de zip-tool het uitvoerbaar-bit kwijtraakt; voor de seriele poort moet je
+  meestal in de groep `dialout` (of `uucp`) zitten. Gebouwd op Ubuntu 22.04; werkt op distributies met dezelfde of nieuwere glibc.
+- Alleen de Windows-app is getest (opent, verbindt met de Daisy). De Mac- en Linux-apps zijn nog niet op zo'n systeem gestart; vooral het erin
+  slepen van een patch (`dropfiles.py`) is daar nog niet getest. De voorkeuren staan ook voor de app in `~/.daisyvizz.json`.
+
 ## Bediening
 Nieuw: **Ctrl+Z / Ctrl+Y** (ongedaan maken, 100 stappen; een schuifstand telt niet mee), **Ctrl+A**, pijltjestoetsen (Shift = 10), uitlijnen en verdelen (menu), **F** = alles in beeld, uitleg bij een box na 0,7 s stilhouden, **F1** = hulpvenster met sneltoetsen en alle nodes doorzoekbaar,
 een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen los van zijn draden. De statusregel toont verbonden/niet verbonden, de belasting van de MCU en overruns; foutmeldingen blijven rood staan tot de fout weg is. Kleuren volgen Cycling '74 Max (licht patcher-vlak, lichte boxen, donkere draden, blauwe selectie, zwarte typcursor). In **View** kies je de kleurmodus van het canvas: **Light**, **Dark** (donker, typcursor licht), **Yellow** (crèmekleurig papier, donkerbruine tekst) of **Green** (zwart met groene tekst, zoals een oude terminal); de editor onthoudt die keuze in `~/.daisyvizz.json`.

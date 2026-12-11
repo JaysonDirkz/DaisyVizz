@@ -2750,4 +2750,6 @@ class Editor:
 
 
 if __name__ == "__main__":
+    if getattr(sys, "frozen", False) and os.getcwd() in ("/", ""):
+        os.chdir(os.path.expanduser("~"))   # een macOS-app start in "/": dan openen de bestandsvensters in de thuismap
     Editor().run()

@@ -1,0 +1,28 @@
+# PyInstaller-spec voor de DaisyVizz-editor: een app die start zonder Python te installeren.
+# Bouwen: py -3 packaging/build_app.py (of: pyinstaller packaging/daisyvizz.spec vanuit de DaisyVizz-map).
+# PyInstaller bouwt alleen voor het systeem waarop het draait; Mac en Linux bouwt .github/workflows/editor-apps.yml.
+#   Windows / Linux: een enkel bestand (dist/DaisyVizz.exe, dist/DaisyVizz)
+#   macOS:           dist/DaisyVizz.app (een map-app; een enkel bestand in een .app raadt PyInstaller af)
+import os
+import sys
+
+ROOT = os.path.dirname(SPECPATH)                    # de DaisyVizz-map
+EDITOR = os.path.join(ROOT, "editor")
+NAME = "DaisyVizz"
+
+a = Analysis(
+    [os.path.join(EDITOR, "editor.py")],
+    pathex=[EDITOR],                                # canvas.py, compiler.py, ... importeren elkaar zonder pakketnaam
+    datas=[(os.path.join(ROOT, "shared", "nodes.json"), "shared")],   # protocol.py zoekt sys._MEIPASS/shared/nodes.json
+    hiddenimports=["canvas", "compiler", "textmode", "router", "subfiles", "dropfiles", "link", "protocol"],
+    excludes=["tkinter", "numpy", "matplotlib", "PIL"],
+)
+pyz = PYZ(a.pure)
+
+if sys.platform == "darwin":
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=NAME, console=False, upx=False)
+    coll = COLLECT(exe, a.binaries, a.datas, name=NAME, upx=False)
+    app = BUNDLE(coll, name=NAME + ".app", bundle_identifier="nl.dirkxonic.daisyvizz",
+                 info_plist={"NSHighResolutionCapable": True})
+else:
+    exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name=NAME, console=False, upx=False)
