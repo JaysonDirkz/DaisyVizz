@@ -1,4 +1,4 @@
-"""Tests voor de tekstmodus (editor/textmode.py), zonder GUI. Draaien: python3 -I test/test_textmode.py
+"""Tests voor de code editor (editor/textmode.py), zonder GUI. Draaien: python3 -I test/test_textmode.py
 
 Hoofdeis: heen en weer schakelen verandert niets. Een graph -> tekst -> graph geeft dezelfde uid's, draden en argumenten en
 precies hetzelfde MCU-programma; de tekst daarvan is weer dezelfde tekst."""

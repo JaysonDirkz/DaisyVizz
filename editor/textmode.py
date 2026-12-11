@@ -1,4 +1,4 @@
-"""Tekstmodus: de graph als C++-achtige tekst, en terug (zie SPEC.md, "tekstmodus"). Geen GUI-afhankelijkheden.
+"""Code editor: de graph als C++-achtige tekst, en terug (zie SPEC.md, "code editor"). Geen GUI-afhankelijkheden.
 
     osc1 = dsy.osc(440) * 0.5          een regel per naam of uitgang, zonder ; op het einde
     low, , band = dsy.svf(adc(0), 440)  meerdere uitgangen op volgorde (leeg = overslaan), of f = dsy.svf(...) en f.band
@@ -2092,7 +2092,7 @@ def _inline_exprs(g):
                 g._next_uid += 1
             g.nodes[new[v]] = {"type": sn["type"], "args": list(sn["args"]), "pos": tuple(n["pos"]), "_expr": u}
         if outer is not None and n.get("name"):
-            g.nodes[u]["name"] = n["name"]                   # de naam uit de tekstmodus (x = ...)
+            g.nodes[u]["name"] = n["name"]                   # de naam uit de code editor (x = ...)
 
         def inner(s_, o, seen):
             """(box, uitgang, vertraagd) in g voor bron s_ (uitgang o) in de expressie, of None (een open pin)."""

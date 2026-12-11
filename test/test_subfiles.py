@@ -117,12 +117,12 @@ inner = next(iter(B2.graph.nodes[kb]["sub"].nodes.values()))
 inner["val"] = 0.7
 check("stand van een knob in de subpatch telt niet als verandering", B2.sub_status(kb) == "ok", B2.sub_status(kb))
 
-# synced blijft over opslaan/laden en tekstmodus
+# synced blijft over opslaan/laden en code editor
 d = Graph.from_dict(json.loads(json.dumps(A.root.to_dict())))
 check("synced blijft in het patchbestand", next(n for n in d.nodes.values() if n.get("sub") is not None).get("synced"))
 txt, keys = textmode.graph_to_text(A.root)
 g2 = textmode.text_to_graph(txt, A.root, keys).graph
-check("synced blijft na de tekstmodus", g2.nodes[ea].get("synced") == A.graph.nodes[ea].get("synced"))
+check("synced blijft na de code editor", g2.nodes[ea].get("synced") == A.graph.nodes[ea].get("synced"))
 flatten(Graph.from_dict(A.root.to_dict()))
 check("de patch compileert nog", True)
 

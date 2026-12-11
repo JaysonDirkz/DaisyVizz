@@ -3,7 +3,7 @@
 specs
 * node editor die een audio mcu live configureerd
 * midi learn mogelijk op GUI objecten
-    * note on/offs op toggles en trigger,
+    * note on/offs op toggles en trigger:
     * voor sliders, potmeters en numboxes:
         - cc normaal en cc nrpn
         - note velocity
@@ -23,7 +23,6 @@ specs
       twee keer hetzelfde nummer is een fout
     - een patch staat in een projectmap (`naam/naam.json`); subpatches staan als bestand in `naam/subpatchers/`
       (automatisch bij opslaan; een patch houdt een eigen kopie, en laat zien als hij niet synchroon is met het bestand)
-* nog te doen: "tekst editor" heet "code editor"
 * parameters (alleen lezen, vast bij het compileren: een andere waarde = opnieuw compileren)
     - in de main patcher: `[time_ms 6]`, `[fb 0.5]`, ook met rekenen: `[n 5 * samplerate]`; net als een constante, maar overal
       bruikbaar met de naam (ook in subpatchers), overal waar een getal mag: `[* fb]`, `wrap(, , time_ms)`, `for i 0 n`
@@ -42,6 +41,18 @@ specs
         ook if, in de vorm van "if" en "?".
     * alle objecten uit de DaisySP library
         - gaan altijd voor met dsy., bijvoorbeeld: dsy.looper, dsy.ladder
+    * overige objecten:
+        - phaseout = [phasor phaseIn resetIn] //phaseout van 0 (inclusief) tot 1 (exclusief), phase reset naar 0 wanner restIn > 0
+        - count = [counter amount, min, max, resetin] //count van min (inclusief) tot max(exclusief), count reset naar min wanneer resetin > 0
+        - change
+        - delta
+        - min
+        - max
+        - clip
+        - wrap
+        - fold
+        - outVal, bufsize = [lookup 4 5 8 3], een buffer waarbij in dit voorbeeld, idx[0] = 4, idx[1] = 5, idx[2] = 8, etc..., met als input idx.
+        - outVal, bufsize = [bank <buffernaam> <buffersize>], een buffer waarbij elke index zn eigen inputpin krijgt. Te lezen met [read <buffernaam>]
     * GUI bedienings objecten:
         * slider
         * potmeter
@@ -51,6 +62,19 @@ specs
     * GUI weergave objecten
         * number box
         * VU meter verticaal (gewoon een simpele balk zonder getallen)
+    * MIDI IO:
+        - gateout, pitchout, velout = [midi.note ch]
+        - midi.cc
+        - midi.nrpn
+        - midi.pitchbend
+        - midi.sysex
+        - midi.noteout
+        - midi.ccout
+        - [midi.nrpnout ch 14b-nr 14b-val]
+        - midi.sysexout: voorbeelden:
+            - [midi.sysexout("text", )], vormt "text<waarde in1 omgezet naar asci>"
+            - [midi.sysexout("text", , "text2", , )], vormt "text<asci in1>text2<asci in2><asci in3>"
+            - [midi.sysexout <buffernaam>], heeft als inputpint een gate die bepaald of er verzonden word
 * audio IO limiet van 24 in 24 uit
     - nu: 10 in en 10 uit (de DXC Mother), vast bij het bouwen via `io.adc`/`io.dac` in `nodes.json`
     - nog te doen: tot 24 in en 24 uit kunnen kiezen
@@ -77,7 +101,7 @@ specs van de node editor:
     - `[wrap(adc(0) + 5, change(), )]` is in de tekst `wrap(adc(0) + 5, change(x), )`
     - `[wrap(add(, 5), wrap(, 0, 10), 100)]`
     - een ingang open laten met een lege plek: `[if(, , 5)]` laat in1 en in2 zien en in3 niet
-* schakelaar tussen node-patching mode vs text mode (uitgewerkt onder "code editor")
+* schakelaar tussen nodes en de code editor (uitgewerkt onder "code editor")
 * keuze uit: lightmode, darkmode, yellowmode, greenmode
 * node editor bruikbaar op windows, mac, linux
     - alleen op windows getest; op mac en linux is vooral het erin slepen van een patch (GLFW) nog niet getest

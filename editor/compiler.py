@@ -31,7 +31,7 @@ for _n in SPEC["nodes"]:
 # commentaarbox: bestaat alleen in de editor (niet in nodes.json: dan veranderen de type-id's van de MCU niet)
 COMMENT = dict(next(iter(SPEC["nodes"])), id=-1, cname="COMMENT", name="comment", aliases=["//"], legacy=[], kind="comment",
                inputs=[], outs=[], args=[], strs=[{"name": "tekst", "optional": True}], nums=[], imm=None, state=0, immlen=0,
-               targets=["pc"], doc="commentaar: tekst op het canvas (// tekst); gaat niet naar de MCU. In de tekstmodus een // regel",
+               targets=["pc"], doc="commentaar: tekst op het canvas (// tekst); gaat niet naar de MCU. In de code editor een // regel",
                out="")
 for _k in ("widget", "viewer", "dsp", "mc", "hidden_inputs", "internal", "arg"):
     COMMENT.pop(_k, None)
@@ -44,11 +44,11 @@ LOOP = dict(COMMENT, id=-2, cname="LOOP", name="for", aliases=["loop"], kind="lo
                 "(dac i+2); een inlet en outlet met dezelfde naam geven hun waarde door aan de volgende kopie (mix = mix + ...)")
 TYPES[LOOP["id"]] = LOOP
 LOOKUP["for"] = LOOKUP["loop"] = LOOP
-# expressiebox: meerdere nodes op een regel in een box, in de notatie van de tekstmodus (wrap(adc(0) + 5, change(), )). Bestaat
+# expressiebox: meerdere nodes op een regel in een box, in de notatie van de code editor (wrap(adc(0) + 5, change(), )). Bestaat
 # alleen in de editor: het tekstargument is de expressie, `sub` de nodes erin met een inlet per lege plek en een outlet per
 # uitgang. De compiler klapt hem open zoals een subpatch; hij deelt niets met andere boxes en je opent hem niet.
 EXPR = dict(COMMENT, id=-3, cname="EXPR", name="expr", aliases=[], kind="expr", strs=[{"name": "expressie"}],
-            doc="expressiebox: meerdere nodes op een regel, zoals in de tekstmodus: wrap(adc(0) + 5, change(), ). Een lege plek is een pin")
+            doc="expressiebox: meerdere nodes op een regel, zoals in de code editor: wrap(adc(0) + 5, change(), ). Een lege plek is een pin")
 TYPES[EXPR["id"]] = EXPR
 LOOKUP["expr"] = EXPR                              # alleen om een opgeslagen patch te laden; typen gaat met haakjes
 PARAM = dict(COMMENT, id=-4, cname="PARAM", name="param", aliases=[], kind="param", strs=[{"name": "naam"}],
@@ -118,7 +118,7 @@ def arg_value(a, env=None):
 
 
 def port_name(g, u):
-    """De naam van een inlet/outlet (tekstargument, of de naam uit de tekstmodus)."""
+    """De naam van een inlet/outlet (tekstargument, of de naam uit de code editor)."""
     n = g.nodes[u]
     return next((a for a in n["args"] if isinstance(a, str)), None) or n.get("name")
 BIND = next(n for n in SPEC["nodes"] if n["name"] == "midi.bind")
@@ -756,7 +756,7 @@ class Graph:
                 else:
                     broken.add(max(cand)[1])
         active = [l for _, l in indexed if l not in broken and l not in cut]
-        # een vaste vertraging (uit de MCU of uit de tekstmodus) blijft vertraagd, ook als hij geen lus breekt: de lezer moet
+        # een vaste vertraging (uit de MCU of uit de code editor) blijft vertraagd, ook als hij geen lus breekt: de lezer moet
         # dan voor de bron komen. Lukt dat niet (twee vaste draden die elkaar tegenspreken), dan alleen de gewone volgorde.
         rev = [(l[1], l[0], l[2]) for _, l in indexed
                if l in broken and l in self.fixed_delays and l[0] != l[1] and not delay_late(self, l)]
@@ -844,7 +844,7 @@ class Graph:
                            **({"val": n["val"]} if n.get("val") is not None else {}),
                            **{k: n[k] for k in ("w", "h") if n.get(k) is not None},
                            **({"learn": dict(n["learn"])} if n.get("learn") else {}),
-                           **({"name": n["name"]} if n.get("name") else {}),        # naam in de tekstmodus
+                           **({"name": n["name"]} if n.get("name") else {}),        # naam in de code editor
                            **({"params": dict(n["params"])} if n.get("params") else {}),   # [echo time_ms=6]
                            **({"synced": n["synced"]} if n.get("synced") else {}),  # versie die hij met zijn bestand deelt
                            **({"sub": n["sub"].to_dict()} if n.get("sub") is not None else {}))
@@ -870,7 +870,7 @@ class Graph:
                     g.nodes[uid][k] = float(n[k])
             if isinstance(n.get("learn"), dict):              # MIDI-learn: aan welk bericht de box gekoppeld is
                 g.nodes[uid]["learn"] = dict(n["learn"])
-            if isinstance(n.get("name"), str) and n["name"]:  # naam in de tekstmodus
+            if isinstance(n.get("name"), str) and n["name"]:  # naam in de code editor
                 g.nodes[uid]["name"] = n["name"]
             if isinstance(n.get("params"), dict) and n["params"]:   # parameters van een subpatch-box
                 g.nodes[uid]["params"] = dict(n["params"])

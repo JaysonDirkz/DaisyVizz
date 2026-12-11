@@ -1227,7 +1227,7 @@ key(editor.KEY_ESCAPE)
 ed.box_menu(5000, 5000)
 check("rechtsklik op een lege plek: geen menu", fake.config["box_menu"]["show"] is False)
 
-# ---- tekstmodus: Ctrl+T, live lezen en sturen, fouten met regelnummer, terug naar de nodes ----------------------------
+# ---- code editor: Ctrl+T, live lezen en sturen, fouten met regelnummer, terug naar de nodes ----------------------------
 from compiler import TYPES as _T  # noqa: E402
 edt = editor.Editor(); edt.build(); edt.link = None
 
@@ -1254,7 +1254,7 @@ def type_code(text):
 edt.cv.new_box(40, 40); edt.cv.commit_edit("knob 0 2")
 knob_uid = max(edt.cv.root.nodes)
 tkey(editor.KEY_T, ctrl=True)
-check("Ctrl+T: tekstmodus aan, het canvas weg", edt.text_mode and fake.config["text_area"].get("show") is True
+check("Ctrl+T: code editor aan, het canvas weg", edt.text_mode and fake.config["text_area"].get("show") is True
       and fake.config["area"].get("show") is False)
 check("de tekst komt uit de graph", fake.values["code"].startswith("knob1 = knob(0, 2)"), fake.values["code"])
 type_code("knob1 = knob(0, 2)\nosc = dsy.osc(220) * knob1\ndac(0) = osc\n")
@@ -1282,7 +1282,7 @@ edt.cv.set_graph(editor.Graph.from_dict({"version": 2, "nodes": [{"uid": 5, "typ
                                                                   {"uid": 6, "type": "dac", "args": [2], "pos": [0, 60]}],
                                           "links": [[5, 6, 0]]}))
 tframe()
-check("een andere patch laden in de tekstmodus: de tekst volgt", fake.values["code"] == "adc1 = adc(1)\ndac(2) = adc1\n", fake.values["code"])
+check("een andere patch laden in de code editor: de tekst volgt", fake.values["code"] == "adc1 = adc(1)\ndac(2) = adc1\n", fake.values["code"])
 
 type_code("knob1 = knob(0, 2)\nosc = dsy.osc(220) * knob1\ndac(0) = osc\nn = num(osc)\n")
 tframe(3)
@@ -1371,7 +1371,7 @@ check("terug naar licht", editor.BG == editor.PALETTES["licht"]["BG"] and editor
 editor.PREFS_PATH = os.path.join(tempfile.mkdtemp(), "nee", "prefs.json")   # map bestaat niet: niet bewaren, geen fout
 edk2.set_dark(False)
 check("voorkeuren niet te schrijven: geen fout", editor.load_prefs() == {})
-# ---- parameters in de editor: hernoemen, opslaan, tekstmodus, uitklappen, undo ------------------------------------------
+# ---- parameters in de editor: hernoemen, opslaan, code editor, uitklappen, undo ------------------------------------------
 ed = editor.Editor(); ed.build(); ed.link = FakeLink(); ed.link.events.put(("pong", PONG)); ed.poll_events(); cv = ed.cv
 ed.set_autosave(True)
 

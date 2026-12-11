@@ -109,7 +109,7 @@ def box_text(spec, args):
         nr = port_nr({"args": args})
         name = next((a for a in args if isinstance(a, str)), None)
         return " ".join(["in" if spec["name"] == "inlet" else "out"] + ([str(nr)] if nr is not None else []) + ([name] if name else []))
-    if any(a is None for a in args):                  # een lege plek (uit de tekstmodus) kan alleen in de tekstnotatie
+    if any(a is None for a in args):                  # een lege plek (uit de code editor) kan alleen in de tekstnotatie
         return box_to_text(spec, args)
     return " ".join([display_name(spec)] + [fmt_arg(v) for v in args])
 
@@ -125,7 +125,7 @@ def box_height(text):
 
 
 def parse_box_text(text, loopvars=()):
-    """'clip 0 0.5' -> (node-spec, [0.0, 0.5]). Met haakjes is het de notatie van de tekstmodus (clip(, 0, 0.5), zie
+    """'clip 0 0.5' -> (node-spec, [0.0, 0.5]). Met haakjes is het de notatie van de code editor (clip(, 0, 0.5), zie
     textmode.box_from_text), bedoeld voor boxes met meerdere nodes op een regel. Gooit BoxTextError met een leesbare
     melding. loopvars: de loopvariabelen op deze plek (in een loop-box): dan mag een getal ook een uitdrukking zijn (dac i+2)."""
     st = text.strip()
