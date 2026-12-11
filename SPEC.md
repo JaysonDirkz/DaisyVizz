@@ -29,6 +29,8 @@ specs
         * number box
         * VU meter verticaal (gewoon een simpele balk zonder getallen)
 * audio IO limiet van 24 in 24 uit
+    - nu: 10 in en 10 uit (de DXC Mother), vast bij het bouwen via `io.adc`/`io.dac` in `nodes.json`
+    - nog te doen: tot 24 in en 24 uit kunnen kiezen
 * feedback mogelijk zonder extra object:
     * patchkabel wel een duidelijke afwijkend kleur geven.
 
@@ -39,6 +41,7 @@ specs van de c++ core
 * zo veel mogelijk objecten kunnen gebruik
 * midi IO
 * aantal audio kanalen configureerbaar
+    - nu alleen bij het bouwen (`nodes.json` aanpassen, `ng_types.h` opnieuw maken); nog te doen: instelbaar zonder dat
 * bruikbaar op verschillende mcu's, sbc's of andere software zonder specifiek ondersteuning hiervoor moeten inbouwen en een makkelijk c++ interface is dan fijn. Dat houdt in, makkelijke connectie op:
     - audio callback
     - nvs geheugen
@@ -46,11 +49,15 @@ specs van de c++ core
 
 specs van de node editor:
 * ingevulde parameter haalt inputpinnen weg.
-* mogelijkheid om objecten aan elkaar te knopen in een objectbox, bijv.: [+ wrap] of [? ==5]
-* mogelijk om parameter over te slaan met ".", bijv.: [? . . 5], dit laat in1 en in2 zien en in3 niet.
+* een box met één node schrijf je zoals nu: `[clip 0 1]`, `[+ 3]`
+* meerdere nodes op een regel in één box schrijf je zoals een expressie in de tekstmodus (uitgewerkt onder "boxexpressies"):
+    - `[wrap(adc(0) + 5, change(), )]` is in de tekst `wrap(adc(0) + 5, change(x), )`
+    - `[wrap(add(, 5), wrap(, 0, 10), 100)]`
+    - een ingang open laten met een lege plek: `[if(, , 5)]` laat in1 en in2 zien en in3 niet
 * schakelaar tussen node-patching mode vs text mode (uitgewerkt onder "tekstmodus")
 * keuze uit: lightmode, darkmode, yellowmode, greenmode
 * node editor bruikbaar op windows, mac, linux
+    - alleen op windows getest; op mac en linux is vooral het erin slepen van een patch (GLFW) nog niet getest
 * node editor bevat:
     - globale signaalweergave van:
         - alle audio kanalen
@@ -92,6 +99,28 @@ specs van de node editor:
 * objecten snappen naar een uitlijning van uitgelijnde IO punten
 * weergave hoeveel object en verbindingen je nog kan plaatsen
 * ESC deselecteerd de selectie
+
+boxexpressies (boxes met meerdere nodes op een regel)
+* stand: meerdere nodes in één box werkt (expressiebox); nog te doen: tekst -> nodes één box per expressie
+  (nu worden het na de tekstmodus losse boxen)
+* zo'n box bevat een expressie in precies dezelfde notatie als de tekstmodus: C++-achtig, zonder ; op het einde
+* een open ingang is een pin:
+    - een lege plek tussen komma's: `clip(, 0, 1)`
+    - alles wat aan het einde niet is ingevuld: `wrap(adc(0) + 5)` heeft pinnen voor lo en hi
+    - een naam zonder haakjes is het object met al zijn ingangen open: `change` = `change()`, `+` = `add()`
+* een operator met een open kant schrijf je als functie: `add(, 5)`, `mul(, 0.5)` (zoals de tekst nu al doet)
+* een getal is een argument in de box, geen pin; een box met alleen een getal is een constante
+* geen namen van draden in een box: een draad komt altijd op een pin
+* de pinnen staan van links naar rechts in de volgorde van de tekst
+* in een box mogen operators en objecten (bij meer uitgangen: de eerste, zoals in de tekst), ook adc;
+  niet: bedieningsboxen, dac/out, subpatches, loops, commentaar
+* de box heeft de uitgang(en) van de buitenste aanroep
+* cpu per box telt de hele expressie op
+* van tekst naar nodes: elke expressie wordt één box; een naam uit een andere regel (`x`) wordt een draad naar de pin op die plek.
+  Een nieuwe box begint bij: een naam die meer dan eens gebruikt wordt, dac/out, bedieningsboxen, subpatches, feedback, `f.band`
+* van nodes naar tekst: een box wordt zijn expressie, met op elke pin de naam of expressie van wat erop aangesloten is
+* oude patches laden zoals ze zijn (losse boxen); na een keer tekstmodus heen en terug worden losse boxen samengevoegd
+* een draad op een ingang die ook een getal heeft (oude patch): het getal vervalt (de draad won al)
 
 tekstmodus
 * C++-achtige tekst; je kan op elk moment wisselen tussen de node- en de tekstversie

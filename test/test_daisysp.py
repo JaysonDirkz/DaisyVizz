@@ -377,7 +377,7 @@ def test_save_adopt(h):
     by = {}
     for n in g2.nodes.values():
         by.setdefault(TYPES[n["type"]]["name"], []).append(n["args"])
-    ok("adopt: osc/svf/looper komen terug met argumenten", by.get("dsy.osc") == [[220.0, 0.5, 2.0]] and by.get("dsy.svf") == [[800.0, f32(0.3)]] and by.get("dsy.looper") == [["b0", 0.0, 1.0]], str(by))
+    ok("adopt: osc/svf/looper komen terug met argumenten", by.get("dsy.osc") == [[220.0, 0.5, 2.0]] and by.get("dsy.svf") == [[800.0, f32(0.3)]] and by.get("dsy.looper") == [["b0", None, 1.0]], str(by))
     ok("adopt: slots en buffer overgenomen", sorted(map(repr, dev2._s.dsp.values())) == sorted(map(repr, dev._s.dsp.values())), str((dev2._s.dsp, dev._s.dsp)))
     c2 = dev2.compile(g2)
     ok("adopt + hercompileren: hetzelfde programma", c2.program == c.program, (c.program.hex(), c2.program.hex()))

@@ -170,6 +170,10 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   Net zo de loop-box (`for i 0 8`, type `for`, id -2): `flatten()` rolt hem uit tot een kopie per waarde; kopie k van loop-box
   f krijgt basis `f * 1000 + k` (`LOOP_MUL`), een box erin dus `(f * 1000 + k + 1) * 100000 + uid`. Een argument dat van een
   loopvariabele afhangt staat als `{"expr": "i+2"}` in de patch; `flatten()` rekent het per kopie uit (`eval_expr`).
+  En de expressiebox (meerdere nodes op een regel, `wrap(adc(0) + 5, change())`, type `expr`, id -3): het tekstargument is de
+  expressie, `sub` de nodes erin met een inlet per lege plek en een outlet per uitgang (`textmode.expr_graph`, dezelfde tekst
+  geeft dezelfde uid's). `flatten()` klapt hem open als een subpatch (zelfde nummering); hij deelt niets en je opent hem niet.
+  De tekstmodus schrijft hem als gewone expressie (`inline_exprs`).
 - **Interne nodes** (`"internal": true`, nu alleen `midi.bind`) maakt de compiler zelf; ze zijn niet te typen en staan niet in de hulp of `NODES.md`.
   `midi.bind` (MIDI-learn op een bedieningsbox) staat vooraan in het programma en schrijft via een ingang-pointer in de cel van de box;
   zijn eigen cel onthoudt de laatst geziene MIDI-waarde + 1, zodat alleen een nieuw bericht de box zet. De MCU houdt daarvoor per kanaal

@@ -43,6 +43,13 @@ LOOP = dict(COMMENT, id=-2, cname="LOOP", name="for", aliases=["loop"], kind="lo
                 "(dac i+2); een inlet en outlet met dezelfde naam geven hun waarde door aan de volgende kopie (mix = mix + ...)")
 TYPES[LOOP["id"]] = LOOP
 LOOKUP["for"] = LOOKUP["loop"] = LOOP
+# expressiebox: meerdere nodes op een regel in een box, in de notatie van de tekstmodus (wrap(adc(0) + 5, change(), )). Bestaat
+# alleen in de editor: het tekstargument is de expressie, `sub` de nodes erin met een inlet per lege plek en een outlet per
+# uitgang. De compiler klapt hem open zoals een subpatch; hij deelt niets met andere boxes en je opent hem niet.
+EXPR = dict(COMMENT, id=-3, cname="EXPR", name="expr", aliases=[], kind="expr", strs=[{"name": "expressie"}],
+            doc="expressiebox: meerdere nodes op een regel, zoals in de tekstmodus: wrap(adc(0) + 5, change(), ). Een lege plek is een pin")
+TYPES[EXPR["id"]] = EXPR
+LOOKUP["expr"] = EXPR                              # alleen om een opgeslagen patch te laden; typen gaat met haakjes
 MAX_LOOP = 256                                     # hoogstens zoveel kopieen per loop-box
 LOOP_MUL = 1000                                    # nummering van de kopieen in de platte graph
 
@@ -178,8 +185,8 @@ def midi_bind(node, spec):
 
 def slider_limits(node, spec):
     args = node["args"]
-    return (args[0] if len(args) > 0 else spec["inputs"][0]["default"],
-            args[1] if len(args) > 1 else spec["inputs"][1]["default"])
+    return (args[0] if len(args) > 0 and args[0] is not None else spec["inputs"][0]["default"],
+            args[1] if len(args) > 1 and args[1] is not None else spec["inputs"][1]["default"])
 
 
 def widget_limits(node, spec):
@@ -189,9 +196,9 @@ def widget_limits(node, spec):
         return slider_limits(node, spec)
     if widget == "numbox":
         args = node["args"]
-        if not args:
+        if not args or args[0] is None:
             return None
-        return (args[0], args[1]) if len(args) > 1 else (args[0], float("inf"))
+        return (args[0], args[1]) if len(args) > 1 and args[1] is not None else (args[0], float("inf"))
     return None
 
 
@@ -206,7 +213,7 @@ def is_dsp(spec) -> bool:
 CTRL_SOURCES = {"slider", "knob", "toggle", "numbox", "samplerate", "blocksize",
                 "midi.cc", "midi.pitch", "midi.vel", "midi.gate", "midi.bend", "midi.nrpn"}
 CTRL_PURE = {"+", "-", "*", "/", "%", "neg", "abs", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "!", "&", "|", "^", "~",
-             "<<", ">>", "?:", "min", "max", "clip", "wrap", "fold", "map", "sin", "mtof",
+             "<<", ">>", "?", "min", "max", "clip", "wrap", "fold", "map", "sin", "mtof",
              "s2ms", "ms2s", "ms2hz", "hz2ms", "s2hz", "hz2s", "num", "buffer"}
 
 
@@ -311,17 +318,53 @@ def ports_of(sub, kind):
 def n_inputs_of(node, spec) -> int:
     if spec.get("hidden_inputs"):
         return 0
-    if spec["kind"] in ("sub", "loop"):
+    if spec["kind"] in ("sub", "loop", "expr"):
         return len(ports_of(node["sub"], "inlet"))
     if mc_role(spec) == "combine":
         return int(node["args"][0]) if node["args"] else int(spec["args"][0]["default"])
     return len(spec["inputs"])
 
 
+def filled_inputs(node, spec) -> set:
+    """De ingangen met een getal in de box (een argument): die hebben geen pin. Een lege plek (None) is een pin."""
+    if spec["kind"] in ("sub", "loop", "expr", "comment", "port") or mc_role(spec) or spec.get("hidden_inputs"):
+        return set()
+    nums = [a for a in node["args"] if not isinstance(a, str)]
+    return {i for k, i in enumerate(arg_slots(spec)) if k < len(nums) and nums[k] is not None}
+
+
+def visible_inputs(node, spec) -> list:
+    """De ingangen die een pin hebben, van links naar rechts (de nummers blijven die van alle ingangen)."""
+    filled = filled_inputs(node, spec)
+    return [i for i in range(n_inputs_of(node, spec)) if i not in filled]
+
+
+def clear_arg(node, slot) -> None:
+    """Een draad op ingang `slot`: een getal in de box voor die ingang wordt een lege plek (de draad wint)."""
+    spec = TYPES[node["type"]]
+    if slot not in filled_inputs(node, spec):
+        return
+    k = arg_slots(spec).index(slot)
+    j = [i for i, a in enumerate(node["args"]) if not isinstance(a, str)][k]
+    node["args"][j] = None
+    if not spec["imm"] and not spec["nums"]:
+        while node["args"] and node["args"][-1] is None:   # lege plekken aan het einde hoeven niet
+            node["args"].pop()
+
+
+def drop_wired_args(g) -> None:
+    """Oude patch: een draad op een ingang met een getal. De draad won al; het getal wordt een lege plek."""
+    for _s, d, slot in g.links:
+        clear_arg(g.nodes[d], slot)
+    for n in g.nodes.values():
+        if n.get("sub") is not None:
+            drop_wired_args(n["sub"])
+
+
 def n_outlets_of(node, spec) -> int:
     if spec.get("viewer") or spec["name"] == "outlet" or spec["kind"] == "comment":
         return 0
-    if spec["kind"] in ("sub", "loop"):
+    if spec["kind"] in ("sub", "loop", "expr"):
         return len(ports_of(node["sub"], "outlet"))
     if mc_role(spec) == "split":
         return len(node["args"]) + 1                 # een uitgang per groep plus een voor de rest
@@ -541,7 +584,7 @@ class Graph:
             uid = self._next_uid
         self._next_uid = max(self._next_uid, uid + 1)
         self.nodes[uid] = {"type": spec["id"], "args": list(args or []), "pos": tuple(pos)}
-        if spec["kind"] in ("sub", "loop"):
+        if spec["kind"] in ("sub", "loop", "expr"):
             self.nodes[uid]["sub"] = Graph()
         return uid
 
@@ -575,6 +618,7 @@ class Graph:
         self.block_delays = {l for l in self.block_delays if not (l[1] == dst and l[2] == slot)}
         self.links = [l for l in self.links if not (l[1] == dst and l[2] == slot)]  # een draad per ingang
         self.links.append((src, dst, slot))
+        clear_arg(self.nodes[dst], slot)                     # een ingang met een draad heeft geen getal in de box
         self._sync_outlets()
         if outlet:
             self.outlets[(src, dst, slot)] = outlet
@@ -586,9 +630,10 @@ class Graph:
         self._sync_outlets()
 
     def prune_links(self) -> bool:
-        """Draden naar ingangen of van uitgangen die (na een andere argumentenlijst) niet meer bestaan vervallen."""
+        """Draden naar ingangen of van uitgangen die (na een andere argumentenlijst) niet meer bestaan vervallen; een ingang
+        met een getal in de box heeft geen pin, dus ook geen draad."""
         keep = [l for l in self.links
-                if l[2] < n_inputs_of(self.nodes[l[1]], TYPES[self.nodes[l[1]]["type"]])
+                if l[2] in visible_inputs(self.nodes[l[1]], TYPES[self.nodes[l[1]]["type"]])
                 and self.outlet_of(l) < n_outlets_of(self.nodes[l[0]], TYPES[self.nodes[l[0]]["type"]])]
         changed = len(keep) != len(self.links)
         self.links = keep
@@ -602,8 +647,8 @@ class Graph:
         src, dst, _slot = link
         for u in (src, dst):
             sp = TYPES[self.nodes[u]["type"]]
-            if sp["kind"] in ("sub", "port", "virtual") or mc_role(sp) == "chan" or n_outs(sp) > 1:
-                return "blokvertraging kan alleen op een draad tussen twee gewone boxen (geen subpatch, mc of box met meer uitgangen)"
+            if sp["kind"] in ("sub", "port", "virtual", "expr") or mc_role(sp) == "chan" or n_outs(sp) > 1:
+                return "blokvertraging kan alleen op een draad tussen twee gewone boxen (geen subpatch, expressiebox, mc of box met meer uitgangen)"
         return ""
 
     def toggle_block_delay(self, link) -> str:
@@ -710,7 +755,7 @@ class Graph:
         raws = [to_raw(inp["default"]) for inp in spec["inputs"]]
         k = 0
         for i in arg_slots(spec):
-            if k < len(args):
+            if k < len(args) and args[k] is not None:          # None: een lege plek (open ingang, standaardwaarde)
                 raws[i] = to_raw(args[k])
             k += 1
         imm = None
@@ -768,6 +813,7 @@ class Graph:
             g.connect(s, d, slot, outs.get((s, d, slot), 0))
         g.fixed_delays = {tuple(l) for l in data.get("fixed_delays", []) if tuple(l) in set(g.links)}
         g.block_delays = {tuple(l) for l in data.get("block_delays", []) if tuple(l) in set(g.links)}
+        drop_wired_args(g)
         return g
 
 
@@ -780,7 +826,7 @@ def flatten(root: "Graph", prov=None):
     Geeft (platte graph, {nummer van een box in een subpatch: nummer van de patcher-box op het hoogste niveau}).
     Een draad met een vaste vertraging blijft vertraagd, ook als hij via een inlet of outlet loopt.
     prov (een dict): vult platte draad -> [(id(graph), draad), ...]: de draden in de (sub)graphs waar hij uit bestaat."""
-    if not any(TYPES[n["type"]]["kind"] in ("sub", "comment", "loop") for n in root.nodes.values()):
+    if not any(TYPES[n["type"]]["kind"] in ("sub", "comment", "loop", "expr") for n in root.nodes.values()):
         if prov is not None:
             for l in root.links:
                 prov[l] = [(id(root), l)]
@@ -807,7 +853,7 @@ def flatten(root: "Graph", prov=None):
         for u, n in ctx.g.nodes.items():
             kind = TYPES[n["type"]]["kind"]
             top = ctx.top if ctx.top is not None else u
-            if kind == "sub":
+            if kind in ("sub", "expr"):                        # een expressiebox klapt open als een subpatch
                 ctx.children[u] = Ctx(n["sub"], fid(ctx, u), ctx, u, top, ctx.env)
                 build(ctx.children[u])
             elif kind == "loop":                               # uitrollen: een kopie per waarde van de loopvariabele
@@ -841,7 +887,7 @@ def flatten(root: "Graph", prov=None):
         """De echte box (en uitgang) die uiteindelijk de waarde levert, door inlets en patcher-uitgangen heen, en de draden
         waar dat langs ging: (box, uitgang, [(ctx, draad), ...])."""
         sp = TYPES[ctx.g.nodes[u]["type"]]
-        if sp["kind"] not in ("sub", "port", "loop"):
+        if sp["kind"] not in ("sub", "port", "loop", "expr"):
             return (fid(ctx, u), out, [])
         if (id(ctx), u, out) in seen:
             return None
@@ -856,7 +902,7 @@ def flatten(root: "Graph", prov=None):
             link = next((l for l in ctx.parent.g.links if l[1] == ctx.puid and l[2] == k), None)
             r = resolve(ctx.parent, link[0], ctx.parent.g.outlet_of(link), seen) if link else None
             return r and (r[0], r[1], r[2] + [(ctx.parent, link)])
-        if sp["kind"] == "sub":
+        if sp["kind"] in ("sub", "expr"):
             child, outs = ctx.children[u], ports_of(ctx.children[u].g, "outlet")
             if out >= len(outs):
                 return None
@@ -884,7 +930,7 @@ def flatten(root: "Graph", prov=None):
     def wire(ctx):
         for link in ctx.g.links:
             s, d, slot = link
-            if TYPES[ctx.g.nodes[d]["type"]]["kind"] in ("sub", "port", "loop"):
+            if TYPES[ctx.g.nodes[d]["type"]]["kind"] in ("sub", "port", "loop", "expr"):
                 continue
             src = resolve(ctx, s, ctx.g.outlet_of(link), set())
             if src is None:
@@ -1967,11 +2013,11 @@ class Device:
             while args and (args[-1] is None or args[-1] == defaults[len(args) - 1]):
                 args.pop()
             out = []
-            for k, a in enumerate(args):
-                if a is None:
-                    out.append(from_raw(defaults[k]) if k < len(arg_slots(spec)) else defaults[k])
+            for k, a in enumerate(args):              # een ingang met de standaardwaarde wordt een lege plek (een pin)
+                if k < len(arg_slots(spec)):
+                    out.append(None if a is None or a == defaults[k] else from_raw(a))
                 else:
-                    out.append(from_raw(a) if k < len(arg_slots(spec)) else a)
+                    out.append(defaults[k] if a is None else a)
             if is_dsp(spec):                         # DaisySP: [adres u24][buffer-id?]; de buffernaam wordt b<id>
                 out = ([f"b{ins['raw'][3]}"] if spec["strs"] else []) + out
             elif spec["immlen"]:                     # buffers: de namen zijn niet op de MCU bewaard, b<id> neemt hun plaats in

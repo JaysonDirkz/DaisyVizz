@@ -546,10 +546,12 @@
   {
    "id": 25,
    "cname": "SEL",
-   "name": "?:",
+   "name": "?",
    "aliases": [
-    "sel",
-    "select"
+    "if"
+   ],
+   "legacy": [
+    "?:"
    ],
    "inputs": [
     {
@@ -570,7 +572,7 @@
      "doc": "uitkomst als onwaar"
     }
    ],
-   "doc": "c ? a : b",
+   "doc": "c ? a : b (ook: if c a b)",
    "out": "a als c niet 0 is, anders b"
   },
   {

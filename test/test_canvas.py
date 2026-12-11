@@ -41,8 +41,8 @@ check("const zonder waarde -> geen argumenten", parse_box_text("const")[1] == []
 check("decimale komma en hoofdletters", parse_box_text("CONST 0,25")[1] == [0.25])
 check("alias: number = num", parse_box_text("number")[0]["name"] == "num")
 check("symboolnamen en woordalias", parse_box_text("+ 3")[0]["name"] == "+" and parse_box_text("add")[0]["name"] == "+"
-      and parse_box_text("<<")[0]["name"] == "<<" and parse_box_text("?: 1 2")[1] == [1.0, 2.0]
-      and parse_box_text("select")[0]["name"] == "?:" and parse_box_text("&&")[0]["name"] == "&&")
+      and parse_box_text("<<")[0]["name"] == "<<" and parse_box_text("? 1 2")[1] == [1.0, 2.0]
+      and parse_box_text("if")[0]["name"] == "?" and parse_box_text("?:")[0]["name"] == "?" and "sel" not in NAMES and parse_box_text("&&")[0]["name"] == "&&")
 check("meerdere argumenten", parse_box_text("clip 0 0.5")[1] == [0.0, 0.5]
       and parse_box_text("map 0 1 -1 1")[1] == [0.0, 1.0, -1.0, 1.0])
 check("adc 2", parse_box_text("adc 2")[1] == [2.0])
@@ -62,6 +62,11 @@ check("getal met rommel erachter geweigerd", perr("0.5 2") is not None)
 check("min en plus blijven nodes", parse_box_text("-")[0]["name"] == "-" and parse_box_text("+ 3")[0]["name"] == "+")
 check("geen suggesties bij een getal", __import__("canvas").suggestions("0.5") == [])
 check("lege tekst geweigerd", perr("   ") is not None)
+check("tekstnotatie met haakjes: een node, getoond in de gewone notatie", parse_box_text("clip(, 0, 1)")[1] == [0.0, 1.0]
+      and box_text(NAMES["clip"], [0.0, 1.0]) == "clip 0 1")
+check("tekstnotatie: lege plek blijft leeg en wordt zo getoond", parse_box_text("if(, , 5)")[1] == [None, 5.0]
+      and box_text(NAMES["?"], [None, 5.0]) == "if(, , 5)")
+check("tekstnotatie: geen namen van draden", "geen namen" in (perr("clip(x, 0, 1)") or ""))
 ok = True
 for n in [n for n in SPEC["nodes"] if not n.get("internal")]:
     mc = (n.get("mc") or {}).get("role")
@@ -70,7 +75,7 @@ for n in [n for n in SPEC["nodes"] if not n.get("internal")]:
     sp, got = parse_box_text(box_text(n, args))
     ok = ok and sp["id"] == n["id"] and got == args and (bool(mc) or bool(n["strs"]) or len(args) == max_args(n))
 check("tekst <-> argumenten rondreis voor alle nodetypes", ok)
-check("elke naam en alias is typbaar", all(parse_box_text(k)[0] is v for k, v in NAMES.items()))
+check("elke naam en alias is typbaar", all(parse_box_text(k)[0] is v for k, v in NAMES.items() if v["kind"] != "expr"))
 
 # ---- geometrie en hit-testing -------------------------------------------------------
 cv = Canvas()
@@ -1296,6 +1301,56 @@ g_ = Graph.from_dict({"version": 2, "nodes": [{"uid": 1, "type": "ladder", "args
 check("patch met oude namen laadt; opslaan schrijft de dsy.-namen",
       sorted(n["type"] for n in g_.to_dict()["nodes"]) == ["dsy.ladder", "dsy.osc"], g_.to_dict()["nodes"])
 check("gewone nodes houden hun naam", _sugg("phasor")[0][0] == "phasor", _sugg("phasor"))
+
+# ---- expressiebox: meerdere nodes op een regel in een box ---------------------------------------------------------------
+from compiler import Device as D5, flatten as flat5  # noqa: E402
+from textmode import graph_to_text as g2t, text_to_graph as t2g, text_changes as tchg  # noqa: E402
+cv = Canvas()
+ea = make(cv, "adc 1", 0, 0)
+ex = make(cv, "wrap(adc(0) + 5, change(), 1)", 0, 100)
+ed_ = make(cv, "dac 0", 0, 200)
+check("expressiebox: soort expr, de tekst is de expressie", cv.kind_of(ex)["kind"] == "expr"
+      and cv.text_of(ex) == "wrap(adc(0) + 5, change(), 1)", cv.text_of(ex))
+check("expressiebox: een pin per lege plek (hier de ingang van change)", cv.pins(ex) == [0] and cv.n_outlets(ex) == 1, cv.pins(ex))
+cv.graph.connect(ea, ex, 0); cv.graph.connect(ex, ed_, 0)
+G5 = Graph.from_dict(cv.graph.to_dict())
+names5 = sorted(TYPES_BY_NAME(n) for n in flat5(G5)[0].nodes.values())
+ref5 = t2g("dac(0) = wrap(adc(0) + 5, change(adc(1)), 1)").graph
+check("expressiebox klapt open tot dezelfde nodes als de tekst", names5 == sorted(TYPES_BY_NAME(n) for n in ref5.nodes.values()), names5)
+check("expressiebox compileert even groot als de tekstversie", len(D5().compile(G5).program) == len(D5().compile(ref5).program))
+check("expressiebox: opslaan en laden houdt de inhoud",
+      Graph.from_dict(G5.to_dict()).to_dict() == G5.to_dict() and G5.nodes[ex].get("sub") is not None)
+txt5, keys5 = g2t(cv.graph)
+check("expressiebox naar tekst: een gewone expressie", txt5.strip() == "dac(0) = wrap(adc(0) + 5, change(adc(1)), 1)", txt5)
+check("expressiebox: tekst doet hetzelfde (geen waarschuwing)", not tchg(cv.graph, txt5, keys5))
+check("lege plekken: van links naar rechts, ook aan het einde", (lambda u: cv.pins(u) == [0, 1])(make(cv, "wrap(add(, 5), wrap(, 0, 10), 100)", 300, 0)))
+check("getal op een ingang zonder argument: een const erin", cv.pins(make(cv, "clip(0.5, 0, 1)", 300, 100)) == [])
+check("naam zonder haakjes in een expressie: alle ingangen open", cv.text_of(make(cv, "wrap(change)", 300, 200)) == "wrap(change())")
+sv = make(cv, "dsy.svf(adc(0))", 500, 0)
+check("aanroep met meerdere uitgangen: de box heeft ze allemaal", cv.kind_of(sv)["kind"] == "expr" and cv.n_outlets(sv) == len(TYPES[cv.graph.nodes[sv]["sub"].nodes[min(u for u, n in cv.graph.nodes[sv]["sub"].nodes.items() if TYPES_BY_NAME(n) == "dsy.svf")]["type"]]["outs"]))
+check("expressiebox: dac/bedieningsbox/namen geweigerd", "kan niet" in (perr("dac(adc(0))") or "") and "kan niet" in (perr("wrap(slider(0, 1))") or "")
+      and "geen namen" in (perr("wrap(x + 1)") or ""))
+check("'expr' typen geeft een uitleg", "haakjes" in (perr("expr") or ""))
+check("expr niet in de keuzelijst", all(k != "expr" for k, *_ in __import__("canvas").suggestions("exp")))
+cv.begin_edit(ex)
+check("expressie bewerken: minder pinnen, de draad vervalt", cv.commit_edit("wrap(adc(0) + 5, 0, 1)") and cv.pins(ex) == []
+      and not any(l[1] == ex for l in cv.graph.links))
+cv.begin_edit(ex)
+check("expressiebox wordt weer een gewone box", cv.commit_edit("clip 0 1") and cv.kind_of(ex)["name"] == "clip"
+      and cv.graph.nodes[ex].get("sub") is None)
+cv.sel = {sv}; cv.copy_selection(); cv.paste()
+sv2 = max(cv.graph.nodes)
+check("expressiebox kopieren en plakken: zelfde inhoud", cv.graph.nodes[sv2].get("sub") is not None
+      and cv.graph.nodes[sv2]["sub"].to_dict() == cv.graph.nodes[sv]["sub"].to_dict())
+cv = Canvas()
+lp5 = make(cv, "for i 0 2", 0, 0)
+cv.enter(lp5)
+le = make(cv, "dac(i + 2)", 0, 100)
+lx = make(cv, "wrap(adc(i) * 2)", 0, 0)
+cv.graph.connect(lx, le, 0)
+cv.leave()
+fl5 = flat5(Graph.from_dict(cv.graph.to_dict()))[0]
+check("expressiebox in een loop: i per kopie", sorted(n["args"][0] for n in fl5.nodes.values() if TYPES_BY_NAME(n) == "adc") == [0.0, 1.0])
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

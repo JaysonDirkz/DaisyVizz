@@ -838,7 +838,7 @@ class Editor:
                 dpg.draw_line(P((x + w - 7, y + h - 1)), P((x + w - 1, y + h - 7)), color=SEL, parent="canvas")
                 dpg.draw_line(P((x + w - 4, y + h - 1)), P((x + w - 1, y + h - 4)), color=SEL, parent="canvas")
             iocol = SEL if selected else WIRE
-            for s_ in range(cv.n_inputs(uid)):
+            for s_ in cv.pins(uid):
                 ix = cv.inlet_x(uid, s_)
                 dpg.draw_rectangle(P((ix, y)), P((ix + IO_W, y + IO_H)), color=iocol, fill=iocol, parent="canvas")
             for j in range(cv.n_outlets(uid)):

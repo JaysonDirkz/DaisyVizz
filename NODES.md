@@ -34,7 +34,7 @@ Nodes met *(editor)* bestaan alleen in de editor; de MCU ziet hun inhoud als gew
 | `~` | `bnot` | a | ~a op het gehele deel |
 | `<<` | `shl` | a, b = 1 | gehele deel van a << b (b begrensd op 0..15) |
 | `>>` | `shr` | a, b = 1 | gehele deel van a >> b (b begrensd op 0..15) |
-| `?:` | `sel`, `select` | c, a = 1, b = 0 | c ? a : b |
+| `?` | `if` | c, a = 1, b = 0 | c ? a : b (ook: if c a b) |
 | `min` |  | a, b = 0 | kleinste van a en b |
 | `max` |  | a, b = 0 | grootste van a en b |
 | `clip` |  | in, lo = 0, hi = 1 | begrenst in tot lo..hi |

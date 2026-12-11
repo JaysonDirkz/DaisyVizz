@@ -72,11 +72,11 @@ g = text_to_graph("low, , band = dsy.svf(adc(0), , 0.7)\ndac(0) = low\ndac(1) = 
 by = {names(g)[u]: u for u in g.nodes}
 outs = sorted(g.outlet_of(l) for l in g.links if l[0] == by["dsy.svf"])
 check("meerdere uitgangen op volgorde, lege plek slaat over (low=0, band=2)", outs == [0, 2], outs)
-check("open ingang: standaardwaarde, latere argumenten blijven", g.nodes[by["dsy.svf"]]["args"] == [1000.0, 0.7],
+check("open ingang: lege plek (pin), latere argumenten blijven", g.nodes[by["dsy.svf"]]["args"] == [None, 0.7],
       g.nodes[by["dsy.svf"]]["args"])
 g = text_to_graph("f = dsy.svf(adc(0), res: 0.9)\ndac(0) = f.band + f.high\n").graph
 by = {names(g)[u]: u for u in g.nodes}
-check("ingang bij naam en f.band", g.nodes[by["dsy.svf"]]["args"] == [1000.0, 0.9]
+check("ingang bij naam en f.band", g.nodes[by["dsy.svf"]]["args"] == [None, 0.9]
       and sorted(g.outlet_of(l) for l in g.links if l[0] == by["dsy.svf"]) == [1, 2])
 g = text_to_graph("dac(0) = dsy.svf(adc(0), 300).band * 2\n").graph
 check("uitgang van een aanroep: dsy.svf(...).band", [g.outlet_of(l) for l in g.links if names(g)[l[0]] == "dsy.svf"] == [2])
@@ -96,7 +96,7 @@ check("blk(x): draad met blokvertraging, geen sample vertraging", len(g.block_de
 
 # operatoren, voorrang, constanten vouwen
 g = text_to_graph("y = adc(0) > 0.5 ? adc(1) : -adc(2)\ndac(0) = y\n").graph
-check("?: en unaire min", sorted(names(g).values()) == [">", "?:", "adc", "adc", "adc", "dac", "neg"], names(g))
+check("? en unaire min", sorted(names(g).values()) == [">", "?", "adc", "adc", "adc", "dac", "neg"], names(g))
 g = text_to_graph("y = adc(0) * (2 + 3) - 1\ndac(0) = y\n").graph
 by = {names(g)[u]: u for u in g.nodes}
 check("getallen worden vooraf uitgerekend", g.nodes[by["*"]]["args"] == [5.0] and g.nodes[by["-"]]["args"] == [1.0])
@@ -115,8 +115,8 @@ check("mc-boxes: kanalen als getallen, mc.split met [genummerde] uitgangen",
 g = text_to_graph("dac(0) = mc.combine(adc(0), adc(1))\n").graph
 check("mc.combine: het aantal ingangen volgt uit de aanroep",
       [n["args"] for n in g.nodes.values() if TYPES[n["type"]]["name"] == "mc.combine"] == [[2.0]])
-g = text_to_graph("dac(0) = add(adc(0))\ndac(1) = sel(adc(1), , 2)\n").graph
-check("operatoren als functie met open ingangen", sorted(names(g).values()) == ["+", "?:", "adc", "adc", "dac", "dac"])
+g = text_to_graph("dac(0) = add(adc(0))\ndac(1) = if(adc(1), , 2)\n").graph
+check("operatoren als functie met open ingangen", sorted(names(g).values()) == ["+", "?", "adc", "adc", "dac", "dac"])
 g = text_to_graph("// commentaar\n\n   dac(0) = dsy.svf(\n  adc(0),\n  300)   // na de regel\n").graph
 check("commentaar, lege regels en doorlopen binnen haakjes", len(g.nodes) == 5 and sorted(names(g).values()).count("comment") == 2)
 g = text_to_graph("dac(0) = svf(adc(0), 300).low\n").graph
@@ -162,7 +162,7 @@ g.connect(a, p, 0); g.connect(p, m, 0); g.connect(m, p, 1); g.connect(p, o, 0)
 t = roundtrip(g, "heen-en-terug: lus zonder delay (de analyse breekt hem)")
 
 # willekeurige graphs
-SIMPLE = ["+", "-", "*", "/", "min", "max", "clip", "wrap", "phasor", "sin", "slide", "counter", "?:", "<", "neg", "abs", "mtof"]
+SIMPLE = ["+", "-", "*", "/", "min", "max", "clip", "wrap", "phasor", "sin", "slide", "counter", "?", "<", "neg", "abs", "mtof"]
 
 
 def random_graph(rng):

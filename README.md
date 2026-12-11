@@ -123,7 +123,15 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   (ook zonder editor); de editor toont hem en bewaart hem. De box houdt zijn stand tot er een nieuw bericht komt (geen sprong bij het laden).
   **Shift+L** koppelt de geselecteerde boxen los. De koppeling gaat mee in het patchbestand, het klembord en de Daisy.
 - **Uitleg bij in- en uitgangen:** houd de muis stil boven een ingang/uitgang voor naam, beschrijving, standaardwaarde, waar de draad vandaan komt en (bij uitgangen) de actuele waarde.
-- Decimale komma mag (`0,5`). Namen zijn niet hoofdlettergevoelig; `add`, `mul`, `and`, `select` enz. werken als alias.
+- **Pinnen:** een ingang met een getal in de box heeft geen pin (`clip 0 1`: alleen `in`). Een draad op een ingang wist het getal ervan.
+- **Expressiebox (meerdere nodes in een box):** met haakjes typ je zoals in de tekstmodus, bijv. `wrap(adc(0) + 5, change(), 1)`.
+  Elke lege plek is een pin (van links naar rechts), ook de ingangen die aan het einde van een aanroep ontbreken; een naam zonder
+  haakjes (`change`) heeft al zijn ingangen open. De box heeft de uitgang(en) van de buitenste aanroep (`dsy.svf(adc(0))`: alle
+  uitgangen van svf). Niet in een expressiebox: bedieningsboxen, dac/midi-uitgangen, subpatches, loops, mc-boxen en namen van draden.
+  cpu per box telt de hele expressie. Is het maar een node (`clip(, 0, 1)`), dan wordt het een gewone box in de gewone notatie
+  (behalve met een lege plek: `if(, , 5)`). In de tekstmodus staat een expressiebox als gewone expressie; terug naar de nodes
+  worden het (nog) losse boxes.
+- Decimale komma mag (`0,5`). Namen zijn niet hoofdlettergevoelig; `add`, `mul`, `and`, `if` (voor `?`) enz. werken als alias.
 
 ## Multikanaals nodes (mc.*)
 Een multikanaals draad is een rij cellen. De editor klapt mc-boxen bij het compileren uit naar gewone instructies, dus de firmware

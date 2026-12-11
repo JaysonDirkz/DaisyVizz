@@ -15,8 +15,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 from compiler import LEARN_WIDGETS, is_expr, midi_bind, share_subpatches, sub_name
+from textmode import TextError, box_from_text, box_to_text, expr_graph
 from compiler import GraphError, eval_expr
-from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of
+from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, visible_inputs
 from protocol import SPEC
 import router
 
@@ -55,6 +56,7 @@ FREE_RADII = (200, 800, 3200, 12800)   # zoeken naar de dichtstbijzijnde vrije p
 # begin, zodat een klik na het herstarten van de editor niet toevallig dezelfde stand geeft als wat de MCU nog kent.
 _HITS = itertools.count(random.randint(1, 1000000))
 
+EXPR_ID = LOOKUP["expr"]["id"]
 NAMES = LOOKUP    # getypte naam (kleine letters, incl. aliassen) -> node-spec
 
 # In- en uitgangen van de MCU: deze boxes krijgen een eigen kleur in de editor
@@ -84,10 +86,14 @@ EXPR_TOKEN = re.compile(r"[A-Za-z_0-9.+*/%()-]+")
 
 
 def box_text(spec, args):
+    if spec["kind"] == "expr":                        # expressiebox: de expressie zelf
+        return args[0] if args else ""
     if spec["kind"] == "comment":                     # commentaar: // tekst
         return ("// " + args[0]) if args and args[0] else "//"
     if spec["name"] == "const":                       # een constante is gewoon het getal
         return fmt_arg(args[0] if args else spec["args"][0]["default"])
+    if any(a is None for a in args):                  # een lege plek (uit de tekstmodus) kan alleen in de tekstnotatie
+        return box_to_text(spec, args)
     return " ".join([display_name(spec)] + [fmt_arg(v) for v in args])
 
 
@@ -97,8 +103,23 @@ def box_width(text, n_inputs=0):
 
 
 def parse_box_text(text, loopvars=()):
-    """'clip 0 0.5' -> (node-spec, [0.0, 0.5]). Gooit BoxTextError met een leesbare melding.
-    loopvars: de loopvariabelen op deze plek (in een loop-box): dan mag een getal ook een uitdrukking zijn (dac i+2)."""
+    """'clip 0 0.5' -> (node-spec, [0.0, 0.5]). Met haakjes is het de notatie van de tekstmodus (clip(, 0, 0.5), zie
+    textmode.box_from_text), bedoeld voor boxes met meerdere nodes op een regel. Gooit BoxTextError met een leesbare
+    melding. loopvars: de loopvariabelen op deze plek (in een loop-box): dan mag een getal ook een uitdrukking zijn (dac i+2)."""
+    st = text.strip()
+    if "(" in st and not st.startswith("//") and st.lower().split(" ")[0] not in ("comment", "for", "loop"):
+        try:
+            return box_from_text(st, loopvars)
+        except TextError as e:
+            raise BoxTextError(e.args[0])
+    spec, args = _parse_own(text, loopvars)
+    if spec["kind"] == "expr":                         # alleen om te laden; een expressiebox typ je met haakjes
+        raise BoxTextError("typ een expressie met haakjes, bijv. wrap(adc(0) + 5)")
+    return spec, args
+
+
+def _parse_own(text, loopvars=()):
+    """De gewone boxnotatie: naam en argumenten met spaties ('clip 0 0.5', 'p verb', 'for i 0 8', '0.5')."""
     st = text.strip()
     if st.startswith("//") or st.lower().split(" ")[0] == "comment":      # commentaar: de rest is de tekst (met spaties)
         rest = st[2:] if st.startswith("//") else st[len("comment"):]
@@ -178,7 +199,7 @@ def suggestions(text, limit=8):
     t = text.strip().lower()
     if not t or " " in text.lstrip() or _number(t.replace(",", ".")) is not None:
         return []
-    shown = [k for k in NAMES if k not in {o.lower() for o in NAMES[k]["legacy"]}]   # oude namen (ladder) niet tonen
+    shown = [k for k in NAMES if k not in {o.lower() for o in NAMES[k]["legacy"]} and NAMES[k]["kind"] != "expr"]   # oude namen (ladder) niet tonen
     keys = [k for k in shown if k.startswith(t)] or [k for k in shown if t in k] \
         or difflib.get_close_matches(t, shown, n=limit, cutoff=0.6)
     best = {}
@@ -561,6 +582,11 @@ class Canvas:
         n = self.graph.nodes[uid]
         return n_inputs_of(n, TYPES[n["type"]])        # (de grenzen van een slider zijn alleen argumenten; mc.combine heeft er n)
 
+    def pins(self, uid):
+        """De ingangen met een pin (zonder getal in de box), van links naar rechts; de nummers zijn die van alle ingangen."""
+        n = self.graph.nodes[uid]
+        return visible_inputs(n, TYPES[n["type"]])
+
     def n_outlets(self, uid):
         n = self.graph.nodes[uid]
         return n_outlets_of(n, TYPES[n["type"]])
@@ -684,7 +710,7 @@ class Canvas:
         if self.widget(uid) in WIDGET_SIZE:
             mw, mh = WIDGET_SIZE[self.widget(uid)][1]
             return (max(mw, tw), mh + (TAG_H if tag else 0))
-        w = box_width(self.text_of(uid), max(self.n_inputs(uid), self.n_outlets(uid)))
+        w = box_width(self.text_of(uid), max(len(self.pins(uid)), self.n_outlets(uid)))
         if self.widget(uid) == "numbox":
             return (max(NUM_W, w) + tw, BOX_H)
         return (max(NUM_W, w) if self.kind_of(uid).get("viewer") else w, BOX_H)
@@ -793,8 +819,10 @@ class Canvas:
 
     def inlet_x(self, uid, slot):
         x, _, w, _ = self.rect(uid)
-        n = self.n_inputs(uid)
-        return x if n <= 1 else x + (w - IO_W) * slot / (n - 1)
+        pins = self.pins(uid)
+        n = len(pins)
+        k = pins.index(slot) if slot in pins else sum(1 for p in pins if p < slot)
+        return x if n <= 1 else x + (w - IO_W) * min(k, n - 1) / (n - 1)
 
     def inlet_anchor(self, uid, slot):
         return (self.inlet_x(uid, slot) + IO_W / 2, self.rect(uid)[1])
@@ -861,7 +889,7 @@ class Canvas:
                 if near:
                     return ("outlet", uid, min(near)[1])
             if y - IO_PAD_Y <= py <= y + 6:
-                near = [(abs(px - (self.inlet_x(uid, s) + IO_W / 2)), s) for s in range(self.n_inputs(uid))
+                near = [(abs(px - (self.inlet_x(uid, s) + IO_W / 2)), s) for s in self.pins(uid)
                         if self.inlet_x(uid, s) - IO_PAD_X <= px <= self.inlet_x(uid, s) + IO_W + IO_PAD_X]
                 if near:
                     return ("inlet", uid, min(near)[1])
@@ -1066,7 +1094,7 @@ class Canvas:
         """In- en uitgangen van box u als [(x, y, 'in'|'out', nummer)], met de box op `at` (x, y) als dat gegeven is."""
         x, y, w, h = self.rect(u)
         ax, ay = at if at is not None else (x, y)
-        out = [(ax + self.inlet_x(u, k) - x + IO_W / 2, ay, "in", k) for k in range(self.n_inputs(u))]
+        out = [(ax + self.inlet_x(u, k) - x + IO_W / 2, ay, "in", k) for k in self.pins(u)]
         out += [(ax + self.outlet_x(u, j) - x + IO_W / 2, ay + h, "out", j) for j in range(self.n_outlets(u))]
         return out
 
@@ -1153,7 +1181,7 @@ class Canvas:
         """Dichtstbijzijnde ingang binnen SNAP pixels: (uid, slot) of None."""
         best = None
         for uid in self.graph.nodes:
-            for s in range(self.n_inputs(uid)):
+            for s in self.pins(uid):
                 ax, ay = self.inlet_anchor(uid, s)
                 dist = math.hypot(px - ax, py - ay)
                 if dist <= SNAP and (best is None or dist < best[0]):
@@ -1217,21 +1245,22 @@ class Canvas:
                 if not (h and h[0] in ("inlet", "box")):
                     return
                 dst = h[1]
-                n_in = self.n_inputs(dst)
-                if n_in == 0:
+                pins = self.pins(dst)
+                if not pins:
                     self.msg = f"'{self.text_of(dst)}' heeft geen ingang"
                     return
-                slot0 = h[2] if h[0] == "inlet" else min(range(n_in), key=lambda s: abs(px - (self.inlet_x(dst, s) + IO_W / 2)))
-            n_in = self.n_inputs(dst)
+                slot0 = h[2] if h[0] == "inlet" else min(pins, key=lambda s: abs(px - (self.inlet_x(dst, s) + IO_W / 2)))
+            pins = self.pins(dst)
+            after = [p for p in pins if p >= slot0]              # de draden gaan naar de pinnen vanaf slot0
             order = sorted(range(len(rw)), key=lambda k: (self.outlet_anchor(rw[k][0], rw[k][3])[0], k))
             for i, k in enumerate(order):
-                if slot0 + i >= n_in:
-                    self.msg = f"'{self.text_of(dst)}' heeft maar {n_in} ingang(en): {len(rw) - i} draad/draden terug"
+                if i >= len(after):
+                    self.msg = f"'{self.text_of(dst)}' heeft maar {len(pins)} ingang(en): {len(rw) - i} draad/draden terug"
                     break
                 r = rw[k]
-                self.graph.connect(r[0], dst, slot0 + i, r[3])
+                self.graph.connect(r[0], dst, after[i], r[3])
                 placed.add(k)
-                new.add((r[0], dst, slot0 + i))
+                new.add((r[0], dst, after[i]))
         d["placed"], d["new"] = placed, new
 
     def _finish_drag(self, d, px, py, shift=False):
@@ -1277,12 +1306,12 @@ class Canvas:
             self.settle(set(d["orig"]))                     # niet op een andere box: naar de dichtstbijzijnde vrije plek
 
     def _connect(self, src, dst, hit, px, outlet=0):
-        n_in = self.n_inputs(dst)
-        if n_in == 0:
+        pins = self.pins(dst)
+        if not pins:
             self.msg = f"'{self.text_of(dst)}' heeft geen ingang"
             return
         slot = hit[2] if hit[0] == "inlet" else min(
-            range(n_in), key=lambda s: abs(px - (self.inlet_x(dst, s) + IO_W / 2)))
+            pins, key=lambda s: abs(px - (self.inlet_x(dst, s) + IO_W / 2)))
         if (src, dst, slot) not in self.graph.links or self.graph.outlet_of((src, dst, slot)) != outlet:
             self.graph.connect(src, dst, slot, outlet)  # lussen en zelfverbindingen zijn feedback en mogen
             self.events.append(("structure",))
@@ -1298,7 +1327,7 @@ class Canvas:
         verplaatste groep zelf doen niet mee, en een draad krijgt maximaal een box)."""
         pairs = []
         for u in uids:
-            if self.n_inputs(u) == 0:
+            if not self.pins(u):
                 continue
             x, y, w, h = self.rect(u)
             for l, pts in self.routes(moving=uids).items():          # de route zoals tijdens het slepen (zonder de groep)
@@ -1316,7 +1345,7 @@ class Canvas:
     def _insert(self, u, link):
         s, d, slot = link
         linked = {l[2] for l in self.graph.links if l[1] == u}
-        free = [i for i in range(self.n_inputs(u)) if i not in linked]
+        free = [i for i in self.pins(u) if i not in linked]
         out = self.graph.outlet_of(link)
         self.graph.disconnect(*link)
         self.graph.connect(s, u, free[0] if free else 0, out)
@@ -1866,8 +1895,11 @@ class Canvas:
             self.msg = str(e)
             return False
         self.msg = ""
+        sub = expr_graph(args[0], self.loop_vars()) if spec["kind"] == "expr" else None   # de nodes van een expressiebox
         if ed.uid is None:
             uid = self.graph.add_node(spec["name"], args, (ed.x, ed.y))
+            if sub is not None:
+                self.graph.nodes[uid]["sub"] = sub
             self.sel = {uid}
             if ed.insert and ed.insert in self.graph.links:
                 if spec["inputs"]:
@@ -1882,7 +1914,19 @@ class Canvas:
                 self._renamed.append(tuple(self.path) + (ed.uid,))    # andere naam: zie _share
             if spec["kind"] in ("sub", "loop") and node.get("sub") is None:
                 node["sub"] = Graph()                           # een box wordt een loop-box of patcher: eerst leeg
-            if node["type"] != spec["id"]:
+            if sub is not None:
+                changed = node["type"] != spec["id"] or node["args"] != args
+                node["type"], node["args"], node["sub"] = spec["id"], args, sub
+                node.pop("val", None)
+                if changed:
+                    self.graph.prune_links()                    # minder pinnen: die draden vervallen
+                    self.events.append(("structure",))
+            elif node["type"] == EXPR_ID:                       # expressiebox wordt een gewone box
+                node.pop("sub", None)
+                node["type"], node["args"] = spec["id"], args
+                self.graph.prune_links()
+                self.events.append(("structure",))
+            elif node["type"] != spec["id"]:
                 node["type"], node["args"] = spec["id"], args
                 node.pop("val", None)
                 # draden naar ingangen die niet meer bestaan vervallen
