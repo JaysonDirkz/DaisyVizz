@@ -25,6 +25,7 @@ MAX_NODES = SPEC["limits"]["out_cells"]
 CHAR_W = 7        # breedte van een teken in het standaardlettertype van Dear PyGui (13 px)
 TEXT_PAD = 5
 BOX_H = 20
+LINE_H = 14                            # extra hoogte per regel van een box met meerdere regels (expressiebox)
 MIN_W = 36
 SLIDER_W, SLIDER_H, SLIDER_HEAD = 52, 110, 16     # verticale schuif: breedte, hoogte, hoogte van de kop (waarde, daar sleep je de box)
 NUM_W = 76                                        # getalbox
@@ -99,7 +100,12 @@ def box_text(spec, args):
 
 def box_width(text, n_inputs=0):
     need = n_inputs * IO_W + max(0, n_inputs - 1) * IO_GAP
-    return max(MIN_W, len(text) * CHAR_W + 2 * TEXT_PAD, need)
+    return max(MIN_W, max(len(t) for t in text.split("\n")) * CHAR_W + 2 * TEXT_PAD, need)
+
+
+def box_height(text):
+    """Hoogte van een box met deze tekst: een regel is BOX_H, elke regel meer LINE_H."""
+    return BOX_H + text.count("\n") * LINE_H
 
 
 def parse_box_text(text, loopvars=()):
@@ -107,7 +113,7 @@ def parse_box_text(text, loopvars=()):
     textmode.box_from_text), bedoeld voor boxes met meerdere nodes op een regel. Gooit BoxTextError met een leesbare
     melding. loopvars: de loopvariabelen op deze plek (in een loop-box): dan mag een getal ook een uitdrukking zijn (dac i+2)."""
     st = text.strip()
-    if "(" in st and not st.startswith("//") and st.lower().split(" ")[0] not in ("comment", "for", "loop"):
+    if ("(" in st or "\n" in st) and not st.startswith("//") and st.lower().split(" ")[0] not in ("comment", "for", "loop"):
         try:
             return box_from_text(st, loopvars)
         except TextError as e:
@@ -713,7 +719,7 @@ class Canvas:
         w = box_width(self.text_of(uid), max(len(self.pins(uid)), self.n_outlets(uid)))
         if self.widget(uid) == "numbox":
             return (max(NUM_W, w) + tw, BOX_H)
-        return (max(NUM_W, w) if self.kind_of(uid).get("viewer") else w, BOX_H)
+        return (max(NUM_W, w) if self.kind_of(uid).get("viewer") else w, box_height(self.text_of(uid)))
 
     def rect(self, uid):
         """(x, y, breedte, hoogte) van een box. Onthouden zolang type, argumenten, plek en maat gelijk blijven."""
@@ -741,7 +747,7 @@ class Canvas:
             if self.learn_tag(uid):
                 dh += TAG_H                                   # strook met kanaal en nummer onderin
             return (x, y, max(mw, n.get("w") or dw), max(mh, n.get("h") or dh))
-        return (x, y, max(mw, n.get("w") or 0), max(mh, n.get("h") or 0) if self.resizable_h(uid) else BOX_H)
+        return (x, y, max(mw, n.get("w") or 0), max(mh, n.get("h") or 0) if self.resizable_h(uid) else mh)
 
     def extent(self):
         """Rechteronderhoek van alle boxes (voor de grootte van het tekengebied)."""

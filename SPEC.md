@@ -114,6 +114,13 @@ boxexpressies (boxes met meerdere nodes op een regel)
 * in een box mogen operators en objecten (bij meer uitgangen: de eerste, zoals in de tekst), ook adc;
   niet: bedieningsboxen, dac/out, subpatches, loops, commentaar
 * de box heeft de uitgang(en) van de buitenste aanroep
+* meerdere regels in een box (Enter = nieuwe regel, Tab maakt de box af):
+    - een regel zonder `=` gaat naar de volgende vrije uitgang: `[wrap(, , 100)` / `change()]` heeft wrap op uitgang 1 en
+      change op uitgang 2
+    - `out(0) = wrap(, , 100)` kiest de uitgang; `outN` leest wat er naar uitgang N gaat: `change(out0)`
+    - `var1 = wrap(, , 100)` is een naam die alleen in de box bestaat (`out(0) = var1`, `change(var1)`)
+    - de pinnen staan in de volgorde van de tekst: van links naar rechts, regel voor regel
+    - in de tekstmodus worden het gewone regels; terug naar de nodes zijn het losse expressieboxen
 * cpu per box telt de hele expressie op
 * van tekst naar nodes: elke expressie wordt één box; een naam uit een andere regel (`x`) wordt een draad naar de pin op die plek.
   Een nieuwe box begint bij: een naam die meer dan eens gebruikt wordt, dac/out, bedieningsboxen, subpatches, feedback, `f.band`,

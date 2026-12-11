@@ -4,7 +4,8 @@ Starten:  pip install dearpygui pyserial   en dan   python editor.py
 
 Bediening
   N                 nieuwe box op de muispositie (of midden op de geselecteerde draad: dan komt hij erin); typ de naam,
-                    een keuzelijst klapt uit (pijltjes of klik, Enter/Tab neemt over), Enter bevestigt, Esc annuleert
+                    een keuzelijst klapt uit (pijltjes of klik, Tab neemt over), Tab bevestigt, Enter = nieuwe regel
+                    (een expressiebox met meerdere regels), Esc annuleert
   dubbelklik        tekst van een box bewerken ("clip 0 0.5": naam gevolgd door argumenten voor de ingangen); ook Enter of F2
   slepen            box verplaatsen; vanaf de uitgang (onderrand) naar een ingang (bovenrand) = draad
   klik op een draad selecteren; Delete verwijdert de selectie (boxes en/of draad)
@@ -58,7 +59,7 @@ PROF_WARN = 10                        # % van een blok waarbij het profiler-geta
 ERROR_WORDS = ("niet gestuurd", "fout", "mislukt", "verbroken", "geen antwoord", "antwoordde niet", "kies eerst")
 HELP_KEYS = [
     ("N", "nieuwe box op de muispositie (draad geselecteerd: midden op die draad)"),
-    ("dubbelklik / Enter / F2", "tekst van een box bewerken (een geselecteerde box: Enter of F2); typ de naam en argumenten, bijv. clip 0 1 of 0.8"),
+    ("dubbelklik / Enter / F2", "tekst van een box bewerken (een geselecteerde box: Enter of F2); typ de naam en argumenten, bijv. clip 0 1 of 0.8; Tab maakt de box af, Enter geeft een nieuwe regel (expressiebox met meerdere uitgangen)"),
     ("slepen uit een uitgang", "draad maken; ook van een ingang naar een uitgang kan"),
     ("slepen op leeg canvas", "selectiebox: kiest boxes en de draden die erdoor lopen (Shift: erbij)"),
     ("Shift + box slepen", "de box laat de draad meteen los (draad loopt door); loslaten boven een draad plaatst hem erin"),
@@ -97,6 +98,7 @@ LOG_MAX = 300                         # meldingen die het meldingenvenster ontho
 ROOM_WARN = 0.9                       # deel van een limiet waarbij de ruimte-aanduiding oranje wordt
 SUGG_ROW_H = 18
 EDIT_H = 24                           # hoogte van het venstertje met het tekstveld (pixels)
+EDIT_LINE = 17                        # extra hoogte per regel in het tekstveld
 
 # Kleuren van het canvas: licht in de stijl van Cycling '74 Max (lichtgrijs patcher-vlak, lichte boxen met een donkere rand,
 # donkere draden, blauw voor selectie) of donker. set_palette() zet de namen hieronder om; de werkbalk is altijd donker.
@@ -293,7 +295,7 @@ class Editor:
         self._t_click, self._p_click = 0.0, (0, 0)
         self._shown_edit = None
         self._edit_rect = None
-        self._edit_w, self._edit_zoom, self._edit_w0 = 140, 1.0, 140
+        self._edit_w, self._edit_zoom, self._edit_w0, self._edit_hh = 140, 1.0, 140, 24
         self._edit_at = None
         self._port_map = {}
         self.cur_path, self._saved_snapshot, self._load_pending = None, None, False
@@ -459,6 +461,8 @@ class Editor:
                     self.sugg_sel = max(-1, self.sugg_sel - 1)
                 if KEY_TAB is not None and dpg.is_key_pressed(KEY_TAB):
                     self.accept_suggestion(max(0, self.sugg_sel))
+            elif KEY_TAB is not None and dpg.is_key_pressed(KEY_TAB):
+                self.on_edit_enter("edit_input", dpg.get_value("edit_input") or "")   # Tab maakt de box af
         elif not typing:
             ctrl, shift = _any_down(KEYS_CTRL), _any_down(KEYS_SHIFT)
             if ctrl:
@@ -627,15 +631,16 @@ class Editor:
                 self._edit_w = w
                 self._edit_w0 = w
                 self._edit_at = self._edit_pos(ed)
-                with dpg.window(tag="edit_win", pos=self._edit_at, width=int(w * z), height=EDIT_H, no_title_bar=True,
+                self._edit_hh = self._edit_h(ed.text)
+                with dpg.window(tag="edit_win", pos=self._edit_at, width=int(w * z), height=self._edit_hh, no_title_bar=True,
                                 no_resize=True, no_move=True, no_scrollbar=True, no_collapse=True, no_background=True,
                                 no_saved_settings=True):
-                    dpg.add_input_text(tag="edit_input", default_value=ed.text, on_enter=True, width=int(w * z),
-                                       callback=self.on_edit_enter)
+                    dpg.add_input_text(tag="edit_input", default_value=ed.text, multiline=True, width=int(w * z),
+                                       height=self._edit_h(ed.text))         # Enter: nieuwe regel; Tab maakt af
                 self.style_edit_input()
                 dpg.set_value("edit_input", ed.text)
                 self._edit_tag_alive = True
-                self._edit_rect = (ed.x, ed.y, w, 24 / z)
+                self._edit_rect = (ed.x, ed.y, w, self._edit_hh / z)
                 self._focus_in = 2                           # focus een frame later, als het veld getekend is
                 self._edit_zoom = z
             else:
@@ -645,15 +650,20 @@ class Editor:
             text = dpg.get_value("edit_input") or ""
             w = max(self._edit_w0, box_width(text) + 12)
             at = self._edit_pos(ed)
-            if w != self._edit_w or self._edit_zoom != z or at != self._edit_at:
-                self._edit_w, self._edit_zoom, self._edit_at = w, z, at
-                dpg.configure_item("edit_win", pos=at, width=int(w * z))
-                dpg.configure_item("edit_input", width=int(w * z))
-            self._edit_rect = (ed.x, ed.y, self._edit_w, 24 / z)
+            hh = self._edit_h(text)
+            if w != self._edit_w or self._edit_zoom != z or at != self._edit_at or hh != self._edit_hh:
+                self._edit_w, self._edit_zoom, self._edit_at, self._edit_hh = w, z, at, hh
+                dpg.configure_item("edit_win", pos=at, width=int(w * z), height=hh)
+                dpg.configure_item("edit_input", width=int(w * z), height=hh)
+            self._edit_rect = (ed.x, ed.y, self._edit_w, hh / z)
         if self._focus_in:
             self._focus_in -= 1
             if self._focus_in == 0 and self.cv.edit is not None:
                 dpg.focus_item("edit_input")
+
+    def _edit_h(self, text):
+        """Hoogte (pixels) van het tekstveld: een regel EDIT_H, elke regel meer EDIT_LINE."""
+        return EDIT_H + text.count("\n") * EDIT_LINE
 
     def set_dark(self, on):
         """Donker of licht canvas; onthouden in de voorkeuren (PREFS_PATH)."""

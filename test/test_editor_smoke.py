@@ -192,8 +192,9 @@ def key(k):
 
 
 def type_enter(text):
+    """Tekst in het veld zetten en de box afmaken met Tab."""
     fake.values["edit_input"] = text
-    fake.callbacks["edit_input"]("edit_input", text)
+    key(editor.KEY_TAB)
     frame()
 
 
@@ -465,8 +466,8 @@ key(editor.KEY_DOWN); key(editor.KEY_DOWN)
 check("pijl omlaag kiest een regel", ed.sugg_sel == 1)
 key(editor.KEY_UP)
 check("pijl omhoog", ed.sugg_sel == 0)
-fake.callbacks["edit_input"]("edit_input", fake.values["edit_input"]); frame()
-check("Enter op een keuze neemt de naam over en bevestigt nog niet", fake.values["edit_input"] == "const " and cv.edit is not None and not cv.graph.nodes)
+key(editor.KEY_TAB); frame()
+check("Tab op een keuze neemt de naam over en bevestigt nog niet", fake.values["edit_input"] == "const " and cv.edit is not None and not cv.graph.nodes)
 check("lijst verdwijnt na een spatie", ed.sugg == [])
 type_enter("const 0.3")
 check("tweede Enter bevestigt", len(cv.graph.nodes) == 1 and cv.edit is None)
@@ -1104,9 +1105,13 @@ ed.cv.cancel_edit(); frame()                   # een frame zonder open bewerking
 ed.cv.sel = {sorted(ed.cv.graph.nodes)[0]}
 key(editor.KEY_ENTER)
 check("Enter: geselecteerde box bewerken", ed.cv.edit is not None)
-fake.callbacks["edit_input"]("edit_input", ed.cv.edit.text)   # Enter in het tekstveld bevestigt (callback) ...
-key(editor.KEY_ENTER)                          # ... en dezelfde toets is in dat frame ook 'ingedrukt'
-check("Enter na bevestigen opent niet meteen opnieuw", ed.cv.edit is None)
+key(editor.KEY_ENTER)                          # Enter in het tekstveld: een nieuwe regel, de box blijft open
+check("Enter tijdens bewerken maakt de box niet af", ed.cv.edit is not None)
+key(editor.KEY_TAB)                            # Tab maakt hem af
+check("Tab maakt de box af", ed.cv.edit is None)
+key(editor.KEY_ENTER)
+check("Enter daarna: de box opnieuw bewerken", ed.cv.edit is not None)
+ed.cv.cancel_edit(); frame()
 key(editor.KEY_F2)
 check("F2: geselecteerde box bewerken", ed.cv.edit is not None)
 ed.cv.cancel_edit(); frame()

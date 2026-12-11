@@ -1292,8 +1292,9 @@ def out_names(n):
         return [n["sub"].nodes[o].get("name") for o in ports_of(n["sub"], "outlet")]
     if sp["kind"] == "expr":                             # de namen van de buitenste aanroep (bij meer dan een uitgang)
         sub, outs = n["sub"], ports_of(n["sub"], "outlet")
-        src = next((l[0] for l in sub.links if outs and l[1] == outs[0]), None)
-        if len(outs) > 1 and src is not None:
+        srcs = {l[0] for l in sub.links if l[1] in outs}
+        src = next(iter(srcs)) if len(srcs) == 1 else None
+        if len(outs) > 1 and src is not None and TYPES[sub.nodes[src]["type"]]["kind"] != "port":
             return [o["name"] for o in TYPES[sub.nodes[src]["type"]]["outs"]]
         return [None] * len(outs)
     return [o["name"] for o in sp["outs"]]
@@ -2101,29 +2102,64 @@ def _box_sink(spec):
     return spec["name"] in SINKS and not spec["strs"] and spec["kind"] != "port"
 
 
-def _box_expr(t, loopvars):
-    """Leest de expressie van een box: een naam zonder haakjes in een argument wordt een aanroep met alle ingangen open
-    (change -> change()); andere namen (behalve loopvariabelen) mogen niet. Gooit TextError."""
+OUT_NAME = re.compile(r"out(\d+)$")
+
+
+def _box_program(t, loopvars):
+    """Leest de tekst van een box: een of meer regels, elk ("bare", None, e) (de volgende vrije uitgang), ("name", naam, e)
+    (een naam in de box) of ("out", k, e) (out(k) = e). Een naam zonder haakjes in een argument wordt een aanroep met alle
+    ingangen open (change -> change()); andere namen mogen alleen als ze in de box een waarde krijgen (of outN: wat er
+    naar uitgang N gaat), of een loopvariabele zijn. Gooit TextError."""
     p = Parser(t)
-    e = p.expr()
-    while p.peek()[0] == "nl":
-        p.next()
-    if isinstance(e, Name) and e.name not in loopvars and p.peek()[0] == "end":
+    prog = []
+    while True:
+        while p.peek()[0] == "nl":
+            p.next()
+        if p.peek()[0] == "end":
+            break
+        line = p.peek()[2]
+        e = p.expr()
+        if p.at("="):
+            p.next()
+            v = p.expr()
+            if isinstance(e, Name) and "." not in e.name and not OUT_NAME.match(e.name):
+                if e.name in KEYWORDS or e.name in PREFIXES or e.name in loopvars:
+                    raise TextError(f"'{e.name}' kan geen naam zijn", line)
+                prog.append(("name", e.name, v))
+            elif isinstance(e, Call) and e.fn.lower() == "out" and len(e.args) == 1 and isinstance(e.args[0], Num) \
+                    and e.args[0].v == int(e.args[0].v) and e.args[0].v >= 0 and not e.named:
+                prog.append(("out", int(e.args[0].v), v))
+            else:
+                raise TextError("links van = staat een naam of out(n)", line)
+        else:
+            prog.append(("bare", None, e))
+        if p.peek()[0] not in ("nl", "end"):
+            if len(prog) == 1 and prog[0][0] == "bare" and isinstance(e, Name):
+                raise TextError(f"schrijf de argumenten tussen haakjes met komma's, bijv. {e.name}(, 0, 1)", line)
+            raise TextError(f"na de expressie staat nog '{p.peek()[1]}'", line)
+    if not prog:
+        raise TextError("lege tekst", 1)
+    if len(prog) == 1 and prog[0][0] == "bare" and isinstance(prog[0][2], Name) and prog[0][2].name not in loopvars:
         import difflib
-        close = difflib.get_close_matches(e.name.lower(), [k for k in LOOKUP if k.isidentifier() or "." in k], n=3, cutoff=0.5)
-        raise TextError(f"onbekende node '{e.name}'" + (f" - bedoel je: {', '.join(close)}?" if close else ""), 1)
-    if p.peek()[0] != "end":
-        if isinstance(e, Name):
-            raise TextError(f"schrijf de argumenten tussen haakjes met komma's, bijv. {e.name}(, 0, 1)", 1)
-        raise TextError(f"na de expressie staat nog '{p.peek()[1]}'", 1)
+        nm = prog[0][2].name
+        close = difflib.get_close_matches(nm.lower(), [k for k in LOOKUP if k.isidentifier() or "." in k], n=3, cutoff=0.5)
+        raise TextError(f"onbekende node '{nm}'" + (f" - bedoel je: {', '.join(close)}?" if close else ""), 1)
+    names = {tg for kind, tg, _e in prog if kind == "name"}
+    seen = [n for kind, n, _e in prog if kind == "name"]
+    dup = next((n for n in seen if seen.count(n) > 1), None)
+    if dup is not None:
+        raise TextError(f"'{dup}' krijgt twee keer een waarde", 1)
 
     def calls(x):
-        if isinstance(x, Name) and x.name not in loopvars and x.name.lower() in FUNCS:
+        if isinstance(x, Name) and (x.name in loopvars or x.name in names or OUT_NAME.match(x.name)):
+            return x
+        if isinstance(x, Name) and x.name.lower() in FUNCS:
             return Call(x.name, [], {}, x.line)
-        if isinstance(x, Name) and x.name not in loopvars:
+        if isinstance(x, Name):
             if loopvars:
-                raise TextError(f"'{x.name}' is geen getal (loopvariabele: {', '.join(loopvars)})", 1)
-            raise TextError(f"'{x.name}': geen namen in een box; laat de plek leeg, dan komt er een pin voor een draad", 1)
+                raise TextError(f"'{x.name}' is geen getal (loopvariabele: {', '.join(loopvars)})", x.line)
+            raise TextError(f"'{x.name}': geen namen van buiten in een box; laat de plek leeg, dan komt er een pin voor een draad",
+                            x.line)
         if isinstance(x, Call):
             return Call(x.fn, [None if a is None else calls(a) for a in x.args], {k: calls(v) for k, v in x.named.items()}, x.line)
         if isinstance(x, Op):
@@ -2131,7 +2167,24 @@ def _box_expr(t, loopvars):
         if isinstance(x, Member):
             return Member(calls(x.base), x.attr, x.line)
         return x
-    return calls(e)
+    return [(kind, tg, calls(e)) for kind, tg, e in prog]
+
+
+def _box_expr(t, loopvars):
+    """Een box met een expressie (een regel zonder =): die expressie. Gooit TextError."""
+    prog = _box_program(t, loopvars)
+    if len(prog) != 1 or prog[0][0] != "bare":
+        raise TextError("hier past maar een expressie", 1)
+    return prog[0][2]
+
+
+def program_text(prog):
+    """De tekst van een box uit _box_program (de vaste schrijfwijze, een regel per opdracht)."""
+    lines = []
+    for kind, tg, e in prog:
+        lines.append(print_expr(e) if kind == "bare" else f"{tg} = {print_expr(e)}" if kind == "name"
+                     else f"out({tg}) = {print_expr(e)}")
+    return "\n".join(lines)
 
 
 def box_from_text(text, loopvars=()):
@@ -2144,7 +2197,11 @@ def box_from_text(text, loopvars=()):
     sp = LOOKUP.get(t.lower())
     if sp is not None and not sp.get("internal") and sp["kind"] != "expr":   # een naam zonder haakjes: alle ingangen open
         return sp, []
-    e = _box_expr(t, loopvars)
+    prog = _box_program(t, loopvars)
+    if len(prog) > 1 or prog[0][0] != "bare":                  # meerdere regels of out(n)/naam =: altijd een expressiebox
+        expr_graph(t, loopvars)
+        return EXPR, [program_text(prog)]
+    e = prog[0][2]
     one = e
     if isinstance(e, Call):
         spec = FUNCS.get(e.fn.lower())
@@ -2233,22 +2290,24 @@ def _strip_ext(x):
 
 
 def expr_graph(text, loopvars=()):
-    """De inhoud van een expressiebox: de nodes van de expressie, een inlet per lege plek (van links naar rechts in de tekst,
-    ook de ingangen die aan het einde van een aanroep ontbreken) en een outlet per uitgang van de buitenste aanroep.
-    Zelfde tekst -> zelfde graph (zelfde uid's), zodat de MCU zijn objecten houdt. Gooit TextError."""
-    e = _box_expr(text.strip(), loopvars)
+    """De inhoud van een expressiebox: de nodes van de regels, een inlet per lege plek (van links naar rechts en van boven
+    naar onder, ook de ingangen die aan het einde van een aanroep ontbreken) en de outlets: out(k) = x gaat naar uitgang k,
+    een regel zonder = naar de volgende vrije uitgang(en) (alle uitgangen van zijn buitenste aanroep). Een naam (x = ...)
+    blijft in de box; outN leest wat er naar uitgang N gaat. Zelfde tekst -> zelfde graph (zelfde uid's), zodat de MCU zijn
+    objecten houdt. Gooit TextError."""
+    prog = _box_program(text.strip(), loopvars)
     count = [0]
 
     def fill(x):
         if isinstance(x, Call):
             fn = x.fn.lower()
             if fn in ("in", "out", "blk"):
-                raise TextError(f"{fn}(...) kan niet in een box", 1)
+                raise TextError(f"{fn}(...) kan niet in een box", x.line)
             spec = FUNCS.get(fn)
             if spec is None:
-                raise TextError(f"onbekende functie '{x.fn}'", 1)
+                raise TextError(f"onbekende functie '{x.fn}'", x.line)
             if not expr_ok(spec):
-                raise TextError(f"{text_name(spec)} kan niet in een box met meerdere nodes", 1)
+                raise TextError(f"{text_name(spec)} kan niet in een box met meerdere nodes", x.line)
             args, pins = _pin_args(x, spec)
             new = []
             for i, a in enumerate(args):
@@ -2265,19 +2324,46 @@ def expr_graph(text, loopvars=()):
         return x
     b = _Builder(_Shared(None, None, {}), None, sub="expr")
     b.loopvars = list(loopvars)
-    v = b.value(fill(e))
-    if v[0] in ("lit", "sym"):
-        v = ("node", b.make(LOOKUP["const"], [b.num(v)], None, 1))
-    if v[0] == "node":
-        n = b.g.nodes[v[1]]
-        k = n_outlets_of(n, TYPES[n["type"]])
-        outs = [v] if k <= 1 else [("out", v[1], j) for j in range(k)]
-    elif v[0] == "out":
-        outs = [v]
-    else:
-        raise TextError("geen geldige expressie voor een box", 1)
-    for j, val in enumerate(outs):
-        b.wires.append((val, b.outlet_port(j, 1), 0, 1))
+    fixed = {tg for kind, tg, _e in prog if kind == "out"}
+    outs, nxt = {}, [0]
+
+    def val(e):
+        line = getattr(e, "line", 1)
+        v = b.value(fill(e))
+        if v[0] in ("lit", "sym"):
+            v = ("node", b.make(LOOKUP["const"], [b.num(v)], None, line))
+        elif v[0] == "pend":
+            raise TextError(f"'{v[1]}' heeft hier (nog) geen waarde: geef een naam een waarde voor je hem leest", line)
+        elif v[0] not in ("node", "out"):
+            raise TextError("geen geldige expressie voor een box", line)
+        return v
+
+    def put(j, v, line):
+        if j in outs:
+            raise TextError(f"uitgang {j} krijgt twee keer een waarde", line)
+        outs[j] = v
+        b.env[f"out{j}"] = v
+    for kind, tg, e in prog:
+        line = getattr(e, "line", 1)
+        v = val(e)
+        if kind == "name":
+            b.env[tg] = v
+        elif kind == "out":
+            put(tg, v, line)
+        else:
+            n = b.g.nodes[v[1]] if v[0] == "node" else None
+            k = n_outlets_of(n, TYPES[n["type"]]) if n is not None else 1
+            for j, vj in enumerate([v] if k <= 1 else [("out", v[1], j) for j in range(k)]):
+                while nxt[0] in fixed or nxt[0] in outs:
+                    nxt[0] += 1
+                put(nxt[0], vj, line)
+    if not outs:
+        raise TextError("de box heeft geen uitgang: schrijf een regel zonder = of out(n) = ...", 1)
+    missing = [j for j in range(max(outs) + 1) if j not in outs]
+    if missing:
+        raise TextError(f"uitgang {missing[0]} heeft geen waarde", 1)
+    for j in sorted(outs):
+        b.wires.append((outs[j], b.outlet_port(j, 1), 0, 1))
     g = b.finish()
     for k, u in b.inlets.items():
         g.nodes[u]["pos"] = (20 * k, 0)

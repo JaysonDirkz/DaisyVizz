@@ -1352,5 +1352,51 @@ cv.leave()
 fl5 = flat5(Graph.from_dict(cv.graph.to_dict()))[0]
 check("expressiebox in een loop: i per kopie", sorted(n["args"][0] for n in fl5.nodes.values() if TYPES_BY_NAME(n) == "adc") == [0.0, 1.0])
 
+# ---- expressiebox met meerdere regels: elke regel zonder = is een uitgang, out(n) = kiest de uitgang, namen blijven in de box
+from canvas import BOX_H  # noqa: E402
+from textmode import graph_shape  # noqa: E402
+
+
+def out_src(cv, uid):
+    """Per uitgang van de box: de naam van de node in de box die erop uitkomt."""
+    sub = cv.graph.nodes[uid]["sub"]
+    outs = sorted((u for u, n in sub.nodes.items() if TYPES_BY_NAME(n) == "outlet"), key=lambda u: sub.nodes[u]["pos"][0])
+    return [next(TYPES_BY_NAME(sub.nodes[l[0]]) for l in sub.links if l[1] == o) for o in outs]
+
+
+cv = Canvas()
+m1 = make(cv, "wrap(, , 100)\nchange()", 0, 0)
+check("meerdere regels: een expressiebox, twee uitgangen (wrap, change)", cv.kind_of(m1)["kind"] == "expr"
+      and out_src(cv, m1) == ["wrap", "change"], out_src(cv, m1))
+check("... pinnen: de lege plekken van boven naar onder", cv.pins(m1) == [0, 1, 2], cv.pins(m1))
+check("... de tekst houdt zijn regels; de box is hoger", cv.text_of(m1) == "wrap(, , 100)\nchange()"
+      and cv.rect(m1)[3] > BOX_H, cv.rect(m1))
+m2 = make(cv, "out(0) = wrap(,, 100)\nchange(out0)", 0, 100)
+check("out(0) = ...; outN leest die uitgang", out_src(cv, m2) == ["wrap", "change"] and cv.pins(m2) == [0, 1], (out_src(cv, m2), cv.pins(m2)))
+m3 = make(cv, "var1 = wrap(,, 100)\nout(0) = var1\nchange(var1)", 0, 200)
+check("naam in de box: var1 = ...; out(0) = var1", out_src(cv, m3) == ["wrap", "change"] and cv.pins(m3) == [0, 1])
+sub3 = cv.graph.nodes[m3]["sub"]
+w3 = next(u for u, n in sub3.nodes.items() if TYPES_BY_NAME(n) == "wrap")
+c3 = next(u for u, n in sub3.nodes.items() if TYPES_BY_NAME(n) == "change")
+check("... change leest wrap", any(l[0] == w3 and l[1] == c3 for l in sub3.links))
+m4 = make(cv, "out(1) = adc(0)\nwrap(,,1)", 0, 300)
+check("regel zonder = neemt de vrije uitgang (0)", out_src(cv, m4) == ["wrap", "adc"], out_src(cv, m4))
+check("meerdere regels: fouten", "uitgang 0" in (perr("out(2) = adc(0)") or "") and "geen namen" in (perr("x = y\ny") or "")
+      and "twee keer" in (perr("out(0) = adc(0)\nout(0) = adc(1)") or ""), (perr("out(2) = adc(0)"), perr("x = y\ny")))
+a1 = make(cv, "adc 1", 300, 0)
+d0, d1 = make(cv, "dac 0", 300, 300), make(cv, "dac 1", 400, 300)
+cv.graph.connect(a1, m2, 0); cv.graph.connect(m2, d0, 0, 0); cv.graph.connect(m2, d1, 0, 1)
+for u in (m1, m3, m4):
+    cv.graph.remove_node(u)
+txt6, keys6 = g2t(cv.graph)
+check("box met meerdere regels naar tekst: gewone regels", "wrap(adc(1), , 100)" in txt6 and "change(" in txt6, txt6)
+check("... de tekst doet hetzelfde (geen waarschuwing)", not tchg(cv.graph, txt6, keys6))
+check("... terug: dezelfde vorm", graph_shape(t2g(txt6).graph) == graph_shape(cv.graph))
+check("box met meerdere uitgangen: opslaan en laden", Graph.from_dict(cv.graph.to_dict()).to_dict() == cv.graph.to_dict())
+cv.sel = {m2}
+cv.edit_selected()
+check("bewerken: een uitgang minder, de draad vanaf uitgang 1 vervalt", cv.commit_edit("wrap(,, 100)") and cv.n_outlets(m2) == 1
+      and not any(l[0] == m2 and cv.graph.outlet_of(l) == 1 for l in cv.graph.links))
+
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)
