@@ -36,6 +36,7 @@ class FakeDPG(types.ModuleType):
         self.down, self.pos, self.pressed, self.keys_down = False, [0, 0], set(), set()
         self.hovered, self.active, self._n = True, set(), 0
         self.scroll = [0, 0]
+        self.texts = set()
 
     def set_clipboard_text(self, t): self.clip = t
     def get_clipboard_text(self): return getattr(self, "clip", "")
@@ -43,7 +44,16 @@ class FakeDPG(types.ModuleType):
     def is_key_pressed(self, k): return k in self.pressed
     def is_key_down(self, k): return k in self.keys_down
     def is_item_hovered(self, i): return False if i == "edit_input" else self.hovered
-    def is_item_active(self, i): return i in self.active
+    def is_item_active(self, i):
+        if i in self.texts:                         # zoals de echte: tekst heeft geen 'active' (get_item_state()["active"])
+            raise KeyError("active")
+        return i in self.active
+
+    def add_text(self, *a, **kw):
+        tag = Item(kw.get("tag") or f"text{self._n}")
+        self._n += 1
+        self.texts.add(tag)
+        return tag
     def get_drawing_mouse_pos(self): return list(self.pos)
     def get_value(self, t): return self.values.get(t, "")
     def set_value(self, t, v): self.values[t] = v
@@ -1187,6 +1197,9 @@ edt.cv.set_graph(editor.Graph.from_dict({"version": 2, "nodes": [{"uid": 5, "typ
 tframe()
 check("een andere patch laden in de tekstmodus: de tekst volgt", fake.values["code"] == "dac(2) = adc(1)\n", fake.values["code"])
 
+type_code("knob1 = knob(0, 2)\nosc = dsy.osc(220) * knob1\ndac(0) = osc\nn = num(osc)\n")
+tframe(3)
+check("paneel met een num-box (tekst, zonder 'active'): geen fout", len(edt._panel_key) == 2)
 type_code("sub half(x) {\n    return x * 0.5\n}\ndac(0) = half(adc(0))\ndac(1) = half(adc(1))\n")
 pats = [n for n in edt.cv.root.nodes.values() if n.get("sub") is not None]
 check("sub in de tekst: twee subpatch-boxes", len(pats) == 2 and all(n["args"] == ["half"] for n in pats), pats)

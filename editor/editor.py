@@ -1856,7 +1856,9 @@ class Editor:
                     dpg.add_text(f"   {midi}", parent="gui_panel", color=TOOL_GRAY)
         for u in ws:                                         # standen bijwerken (ook als MIDI ze verandert)
             tag, w = f"gp_{u}", TYPES[g.nodes[u]["type"]].get("widget") or "num"
-            if not dpg.does_item_exist(tag) or dpg.is_item_active(tag):
+            if not dpg.does_item_exist(tag):
+                continue
+            if w in ("slider", "knob", "numbox", "toggle") and dpg.is_item_active(tag):   # tekst heeft geen 'active' (KeyError)
                 continue
             if w in ("slider", "knob", "numbox"):
                 dpg.set_value(tag, cv.widget_value(u))
