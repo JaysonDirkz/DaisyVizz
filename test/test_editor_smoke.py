@@ -63,6 +63,8 @@ class FakeDPG(types.ModuleType):
     def get_mouse_pos(self, local=True): return list(self.pos)
     def set_x_scroll(self, i, v): self.scroll[0] = v
     def set_y_scroll(self, i, v): self.scroll[1] = v
+    def get_x_scroll(self, i): return self.scroll[0]
+    def get_y_scroll(self, i): return self.scroll[1]
     def focus_item(self, t): self.focused.append(t)
 
     def delete_item(self, item, children_only=False, **kw):
@@ -620,10 +622,30 @@ check("meerdere poorten: niets gekozen, niets verbonden", not made and ed4.link 
 
 
 # ---- zoom, schuifgebied, opnieuw bewerken -----------------------------------------------------------------
-ed.wheel = 2.0
+ed.zoom = 1.0
+far = next(iter(cv.graph.nodes)); far_pos = cv.graph.nodes[far]["pos"]
+cv.graph.nodes[far]["pos"] = (3000.0, 2000.0); frame(2)        # een groot schuifgebied
+fake.scroll = [0, 300]
+ed.wheel = -2.0
 fake.pos = [200, 100]
+frame(1)
+check("scrollwiel: verticaal schuiven, geen zoom", ed.zoom == 1.0 and fake.scroll == [0, 300 + 2 * editor.WHEEL_STEP], (ed.zoom, fake.scroll))
+ed.wheel = 1.0; fake.keys_down = {340}; frame(1)
+check("Shift+scrollwiel: horizontaal schuiven", ed.zoom == 1.0 and fake.scroll[0] == 0 and fake.scroll[1] == 300 + 2 * editor.WHEEL_STEP, fake.scroll)
+ed.wheel = -1.0; frame(1)
+check("... en naar rechts", fake.scroll[0] == editor.WHEEL_STEP, fake.scroll)
+ed.wheel = 50.0; fake.keys_down = set(); frame(1)
+check("schuiven stopt bij de bovenkant", fake.scroll[1] == 0, fake.scroll)
+cv.graph.nodes[far]["pos"] = far_pos; frame(2)
+fake.scroll = [0, 0]
+ed.wheel = 2.0
+fake.keys_down = {341}
+frame(1)
+fake.keys_down = set()
+check("Ctrl+scrollwiel zoomt in", ed.zoom > 1.2, ed.zoom)
+check("... rond de muis: het punt onder de muis blijft staan",
+      abs(fake.scroll[0] - (200 * ed.zoom - 200)) < 1e-6 and abs(fake.scroll[1] - (100 * ed.zoom - 100)) < 1e-6, fake.scroll)
 frame(2)
-check("scrollwiel zoomt in", ed.zoom > 1.2, ed.zoom)
 z = ed.zoom
 u0 = next(iter(cv.graph.nodes)); bx, by, bw, bh = cv.rect(u0)
 fake.pos = [(bx + 5) * z, (by + 5) * z]
@@ -634,7 +656,7 @@ cv.graph.nodes[u0]["pos"] = (3000.0, 2000.0)
 frame(2)
 check("schuifgebied groeit mee met een box ver weg", ed._canvas_size[0] > 3000 * z and ed._canvas_size[1] > 2000 * z, ed._canvas_size)
 cv.graph.nodes[u0]["pos"] = (50.0, 50.0)
-ed.wheel = -40.0; frame(2)
+ed.wheel = -40.0; fake.keys_down = {341}; frame(2); fake.keys_down = set()
 check("uitzoomen stopt bij de ondergrens", abs(ed.zoom - editor.ZOOM_MIN) < 1e-9, ed.zoom)
 ed.zoom = 1.0; frame(2)
 for i in range(3):                                          # elke keer opnieuw bewerken moet een werkend tekstveld geven

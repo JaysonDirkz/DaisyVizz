@@ -76,7 +76,8 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **VU-meter** (`meter`, ook `vu`): verticale balk met de piek van het aangesloten signaal, van -60 dB (leeg) tot 0 dB (vol), rood vanaf 0 dB. De MCU houdt de piek bij en laat hem
   in ongeveer 0,3 s terugvallen; de editor leest hem net als een getalbox (zo vaak als *waarden/s* in de werkbalk).
 - De stand van slider, knob, toggle en numbox wordt bewaard (in het patchbestand en in de Daisy) en komt terug bij laden uit de MCU; een trigger heeft geen stand.
-- **Zoomen** met het scrollwiel (rond de muis). De schuifbalken groeien mee met de boxes.
+- **Schuiven en zoomen:** het scrollwiel schuift verticaal, Shift+scrollwiel horizontaal, Ctrl+scrollwiel zoomt rond de muis
+  (het punt onder de muis blijft staan). De schuifbalken groeien mee met de boxes.
 - **Tekstveld**: cursor en selectie met de muis (ook na opnieuw klikken in het veld: het veld ligt in een eigen venstertje boven het canvas), Ctrl+A selecteert alles; het veld groeit mee met wat je typt en elke keer dat je opnieuw bewerkt werkt het weer.
 - **COM-poort**: precies een poort wordt automatisch gekozen en na 100 ms verbonden; bij meerdere kies je er een in het uitklapmenu, dat verbindt meteen. *Ververs* leest de poorten opnieuw.
 - **Laden** vraagt eerst of een niet opgeslagen patch bewaard moet worden (zonder eerdere naam wordt het `patch.json`, of `patch-<tijd>.json` als die al bestaat).

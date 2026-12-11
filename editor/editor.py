@@ -13,7 +13,8 @@ Bediening
   Shift+loslaten    na het slepen van een box (of groep) over een draad: de box wordt in die draad geplaatst
   Alt+slepen        kopie van de box (of van de hele selectie, met de draden ertussen) wegslepen
   Ctrl+C / Ctrl+V   selectie kopieren en plakken op de muispositie (zonder muis: iets verschoven)
-  scrollwiel        zoomen (rond de muis); de schuifbalken groeien mee met de boxes
+  scrollwiel        verticaal schuiven; Shift+scrollwiel horizontaal; Ctrl+scrollwiel zoomen (rond de muis)
+                    de schuifbalken groeien mee met de boxes
   een getal typen   maakt een constante (bijv. "0.5"); "slider 0 10" is een verticale schuif, "num" een getalbox
   bedieningsboxen   "knob 0 1", "toggle", "trigger", "numbox" (sleep over het getal), "meter" (VU-meter); een klik
                     bedient toggle/trigger, slepen verplaatst ze; bij knob/numbox sleep je de box aan de kop/het driehoekje
@@ -48,6 +49,7 @@ from textmode import TextError, graph_to_text, main_key, text_changes, text_to_g
 
 CANVAS_MARGIN = 300                   # lege ruimte rechts/onder de laatste box (wereldcoordinaten)
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.3, 3.0, 1.1
+WHEEL_STEP = 60.0   # scrollwiel zonder Ctrl: zoveel pixels schuiven per tik
 DEFAULT_UPDATE_HZ = 10
 RESET_WAIT = 0.3                      # even wachten na het openen van de poort voor de eerste PING
 DOUBLE_CLICK_S = 0.4
@@ -83,7 +85,9 @@ HELP_KEYS = [
     ("L", "MIDI-learn voor de geselecteerde midi-box of bedieningsbox: de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
     ("Shift+L", "MIDI-learn van de geselecteerde bedieningsboxen loskoppelen"),
     ("F", "alles in beeld"),
-    ("scrollwiel", "zoomen"),
+    ("scrollwiel", "verticaal schuiven"),
+    ("Shift+scrollwiel", "horizontaal schuiven"),
+    ("Ctrl+scrollwiel", "zoomen rond de muis"),
     ("F1", "dit hulpvenster"),
     ("Ctrl+T", "wisselen tussen nodes en tekst (C++-achtig: osc1 = dsy.osc(440) * 0.5, dac(0) = osc1; zie SPEC.md); "
                "bedieningsboxen staan in tekstmodus in een paneel ernaast"),
@@ -280,6 +284,7 @@ class Editor:
         self.zoom = 1.0
         self.wheel = 0.0
         self.pending_scroll = None
+        self._scroll_tries = 0      # zo vaak wordt pending_scroll nog gezet (DPG kapt af tot het tekengebied groot genoeg is)
         self.update_hz = DEFAULT_UPDATE_HZ
         self._settings_sent = None
         self._edit_tag_alive = False
@@ -429,7 +434,7 @@ class Editor:
         mx, my = dpg.get_drawing_mouse_pos()
         mx, my = mx / self.zoom, my / self.zoom                # wereldcoordinaten
         self._mouse = (mx, my, hovered)
-        self.apply_zoom(hovered, (mx, my))
+        self.apply_wheel(hovered, (mx, my))
 
         if self.sync_state == "ask" or self._load_pending:
             return                                           # de popup is modaal
@@ -533,11 +538,40 @@ class Editor:
         except Exception:
             return 1000.0, 600.0
 
-    def apply_zoom(self, hovered, world):
-        """Scrollwiel: zoom rond de muis (het punt onder de muis blijft staan)."""
+    def apply_wheel(self, hovered, world):
+        """Scrollwiel: verticaal schuiven, met Shift horizontaal, met Ctrl zoomen rond de muis."""
         w, self.wheel = self.wheel, 0.0
         if not w or not hovered:
             return
+        if _any_down(KEYS_CTRL):
+            self.apply_zoom(w, world)
+            return
+        horizontal = _any_down(KEYS_SHIFT)
+        try:
+            if self.pending_scroll is not None:
+                cur = self.pending_scroll[0 if horizontal else 1]
+            else:
+                cur = dpg.get_x_scroll("area") if horizontal else dpg.get_y_scroll("area")
+            aw, ah = self._area_size()
+            cw, ch = self._canvas_size
+            top = max(0.0, (cw - aw) if horizontal else (ch - ah))
+            new = max(0.0, min(top, cur - w * WHEEL_STEP))
+            if self.pending_scroll is not None:
+                sx, sy = self.pending_scroll
+                self._set_scroll((new, sy) if horizontal else (sx, new))
+            elif horizontal:
+                dpg.set_x_scroll("area", new)
+            else:
+                dpg.set_y_scroll("area", new)
+        except Exception:
+            pass
+
+    def _set_scroll(self, xy):
+        self.pending_scroll = (max(0.0, xy[0]), max(0.0, xy[1]))
+        self._scroll_tries = 3
+
+    def apply_zoom(self, w, world):
+        """Ctrl+scrollwiel: zoom rond de muis (het punt onder de muis blijft staan)."""
         old = self.zoom
         self.zoom = max(ZOOM_MIN, min(ZOOM_MAX, old * ZOOM_STEP ** w))
         if self.zoom == old:
@@ -545,7 +579,8 @@ class Editor:
         try:                                                    # positie van de muis binnen het zichtbare deel
             sx, sy = dpg.get_mouse_pos(local=False)
             ax, ay = dpg.get_item_rect_min("area")
-            self.pending_scroll = (world[0] * self.zoom - (sx - ax), world[1] * self.zoom - (sy - ay))
+            ox, oy = self._canvas_offset()
+            self._set_scroll((world[0] * self.zoom + ox - (sx - ax), world[1] * self.zoom + oy - (sy - ay)))
         except Exception:
             self.pending_scroll = None
 
@@ -565,9 +600,11 @@ class Editor:
         h = max(ah, (ey + CANVAS_MARGIN) * self.zoom)
         dpg.configure_item("canvas", width=int(w), height=int(h))
         self._canvas_size = (w, h)
-        if self.pending_scroll is not None:                     # pas een frame na het vergroten, anders kapt DPG af
-            sx, sy = self.pending_scroll
-            self.pending_scroll = None
+        if self.pending_scroll is not None:                     # een paar frames na elkaar: DPG kapt af op de oude grootte
+            sx, sy = self.pending_scroll                        # zolang het vergrote tekengebied nog niet meetelt
+            self._scroll_tries -= 1
+            if self._scroll_tries <= 0:
+                self.pending_scroll = None
             try:
                 dpg.set_x_scroll("area", max(0.0, sx))
                 dpg.set_y_scroll("area", max(0.0, sy))
@@ -1896,7 +1933,7 @@ class Editor:
         m = 30
         w, h = max(1.0, b[2] - b[0]), max(1.0, b[3] - b[1])
         self.zoom = max(ZOOM_MIN, min(1.5, (aw - 2 * m) / w, (ah - 2 * m) / h))
-        self.pending_scroll = (max(0.0, (b[0] - m / self.zoom) * self.zoom), max(0.0, (b[1] - m / self.zoom) * self.zoom))
+        self._set_scroll(((b[0] - m / self.zoom) * self.zoom, (b[1] - m / self.zoom) * self.zoom))
 
     # ---- hulp: uitleg bij een box en het hulpvenster ----------------------------------------------------
     def tip_lines(self, hit):
