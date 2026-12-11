@@ -143,6 +143,15 @@ bk_ = g.add_node("bank", ["seq", 5.0], (200, 60)); g.connect(g.add_node("adc", [
 g.connect(g.add_node("adc", [2], (260, 0)), bk_, 4)
 rd_ = g.add_node("read", ["seq"], (200, 120)); g.connect(a_, rd_, 0); g.connect(rd_, g.add_node("dac", [2], (200, 180)), 0)
 roundtrip(g, "lookup en bank: heen en terug")
+g = Graph()                                                    # midi.sysexout: tekst, ingangen (ook open) en bytes door elkaar
+sx_ = g.add_node("midi.sysexout", ["hi", None, None, 7.0, None], (0, 60)); g.connect(g.add_node("adc", [0], (0, 0)), sx_, 0)
+g.connect(g.add_node("adc", [1], (60, 0)), sx_, 2)
+g.add_node("buffer", ["seq", 4.0], (200, 0))
+g.connect(g.add_node("adc", [2], (200, 60)), g.add_node("midi.sysexoutbuf", ["seq", "steeds"], (200, 120)), 0)
+t_ = roundtrip(g, "midi.sysexout en midi.sysexoutbuf: heen en terug")
+check("midi.sysexout in de code: lege plekken blijven staan, ook aan het eind", 'midi.sysexout("hi", ' in t_ and ", , 7, " in t_ and t_.count("midi.sysexout(") == 1, t_)
+b_ = text_to_graph('midi.sysexout("ab", , 65, )\n').graph
+check("code editor: midi.sysexout(\"ab\", , 65, ) heeft twee ingangen", [n["args"] for n in b_.nodes.values()] == [["ab", None, 65.0, None]])
 g = text_to_graph("dac(0) = add(adc(0))\ndac(1) = if(adc(1), , 2)\n").graph
 check("operatoren als functie met open ingangen", sorted(names(g).values()) == ["+", "?", "adc", "adc", "dac", "dac"])
 g = text_to_graph("// commentaar\n\n   dac(0) = dsy.svf(\n  adc(0),\n  300)   // na de regel\n").graph

@@ -444,6 +444,76 @@ def test_recall_consts():
     h.close()
 
 
+def test_sysex():
+    """midi.sysexoutbuf (buffer als sysex, flank of steeds) en midi.sysexout (tekst, bytes en ingangen; klapt open tot een
+    buffer en midi.sysexoutbuf). Bytes: afgerond en begrensd op 0..127; een negatieve waarde sluit de buffer af."""
+    from compiler import pack_patch, patch_offset, unpack_patch
+    g = Graph()
+    g.add_node("buffer", ["sx", 5.0])
+    for i, v in enumerate([65, 66, 200.4, -1, 9]):
+        w = g.add_node("write", ["sx"]); g.connect(g.add_node("const", [float(i)]), w, 0); g.connect(g.add_node("const", [float(v)]), w, 1)
+    fl = g.add_node("midi.sysexoutbuf", ["sx"]); g.connect(g.add_node("adc", [0]), fl, 0); g.connect(fl, g.add_node("dac", [0]), 0)
+    st = g.add_node("midi.sysexoutbuf", ["sx", "steeds"]); g.connect(g.add_node("adc", [1]), st, 0)
+    h, dev, c = setup(g)
+    h.adc(0, [0, 1, 1, 0, 1]); h.adc(1, [0] * 5); o = h.run(5); h.cmd("SXOUT")
+    ok("sysexoutbuf flank: bij elke stijging, 200.4 -> 127, -1 sluit af", h.sysex_out == [bytes.fromhex("f041427ff7")] * 2, str(h.sysex_out))
+    ok("sysexoutbuf geeft gate door", o[0][:5] == [0.0, 1.0, 1.0, 0.0, 1.0], str(o[0][:5]))
+    h.sysex_out.clear()
+    h.adc(0, [0] * 30); h.adc(1, [1] * 30); h.run(30)               # steeds: elke sample een bericht (30 x 5 bytes past)
+    h.cmd("SXOUT")
+    n = len(h.sysex_out)
+    ok("sysexoutbuf steeds: elke sample een bericht zolang gate hoog is", n == 30 and all(m == bytes.fromhex("f041427ff7") for m in h.sysex_out), str(n))
+    h.sysex_out.clear()
+    h.adc(1, [0] * 3); h.run(3); h.cmd("SXOUT")
+    ok("steeds stopt als gate 0 is", h.sysex_out == [], str(h.sysex_out))
+    h.close()
+    # een volle uitgang: het bericht wacht in de box (flank) tot er ruimte is, en gaat nooit half
+    g = Graph()
+    g.add_node("buffer", ["big", 200.0])
+    fl = g.add_node("midi.sysexoutbuf", ["big"]); g.connect(g.add_node("adc", [0]), fl, 0)
+    h, dev, c = setup(g)
+    for k in range(6):                                               # 6 x 202 bytes: de vijfde past niet meer (1023 vrij)
+        h.adc(0, [0, 1]); h.run(2)
+    h.cmd("SXOUT")
+    ok("volle uitgang: 5 berichten van 202 bytes, de rest wacht", len(h.sysex_out) == 5 and all(len(m) == 202 for m in h.sysex_out), str([len(m) for m in h.sysex_out]))
+    h.sysex_out.clear()
+    h.adc(0, [1]); h.run(1); h.cmd("SXOUT")
+    ok("... en gaat na het leeghalen alsnog (een keer)", len(h.sysex_out) == 1, str(len(h.sysex_out)))
+    h.close()
+    # midi.sysexout: tekst, vaste byte en twee ingangen; versturen bij het laden en als een ingang verandert
+    g = Graph()
+    sx = g.add_node("midi.sysexout", ["ab", None, 65.0, None])
+    g.connect(g.add_node("adc", [0]), sx, 0); g.connect(g.add_node("adc", [1]), sx, 1)
+    h, dev, c = setup(g)
+    h.adc(0, [3, 3, 3, 4.6, 4.6, 200, -5]); h.adc(1, [0] * 7); h.run(7); h.cmd("SXOUT")
+    ok("sysexout: bij het laden en bij elke verandering, met de nieuwe waarde (4.6 -> 5, 200 -> 127, -5 -> 0)",
+       [m.hex() for m in h.sysex_out] == ["f0616203410" + "0f7", "f0616205410" + "0f7", "f061627f410" + "0f7", "f0616200410" + "0f7"], str([m.hex() for m in h.sysex_out]))
+    h.sysex_out.clear()
+    h.adc(0, [0] * 3); h.adc(1, [7, 7, 7]); h.run(3); h.cmd("SXOUT")
+    ok("sysexout: tweede ingang", [m.hex() for m in h.sysex_out] == ["f0616200410" + "7f7"], str([m.hex() for m in h.sysex_out]))
+    meta = bytearray(dev.meta_bytes)
+    for u, cell in c.out_cell.items():
+        meta[2 * cell], meta[2 * cell + 1] = 1, 1
+    pk = pack_patch(g, c, dev._s.bufs); off = patch_offset(len(meta)); meta[off:off + len(pk)] = pk
+    d = get_dump(h)
+    dev2, _ = connect(h)
+    prog = bytes(d["prog"][:d["plen"]])
+    g2 = dev2.adopt(d["plen"], d["watch"], prog, d["cells"], bytes(meta), d.get("ctrl", 0))
+    ok("adopt: plat met midi.sysexoutbuf steeds, zelfde programma", dev2.compile(g2, dry=True).program == prog
+       and any(TYPES[n["type"]]["name"] == "midi.sysexoutbuf" and n["args"][1:] == ["steeds"] for n in g2.nodes.values()))
+    try:
+        g3 = dev2.recall(unpack_patch(bytes(meta)), prog, d["cells"])
+        ok("recall: midi.sysexout komt terug", [n["args"] for n in g3.nodes.values() if TYPES[n["type"]]["name"] == "midi.sysexout"] == [["ab", None, 65.0, None]])
+    except GraphError as e:
+        ok("recall: midi.sysexout komt terug", False, str(e))
+    h.close()
+    try:
+        Device().compile(Graph.from_dict({"version": 2, "nodes": [{"uid": 1, "type": "midi.sysexoutbuf", "args": ["nergens"], "pos": [0, 0]}], "links": []}), dry=True)
+        ok("sysexoutbuf zonder buffer: fout", False)
+    except GraphError as e:
+        ok("sysexoutbuf zonder buffer: fout", "bestaat niet" in str(e), str(e))
+
+
 def test_lookup_bank():
     """lookup (vaste tabel, idx naar beneden afgerond, clip) en bank (een ingang per plek in een buffer), op de echte kern."""
     from compiler import pack_patch, unpack_patch, PATCH_OFF
@@ -1492,7 +1562,7 @@ def test_block_diff(n_graphs=40):
 
 
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_recall_consts, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core, test_block_diff):
+    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_recall_consts, test_sysex, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core, test_block_diff):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

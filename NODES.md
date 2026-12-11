@@ -94,6 +94,8 @@ Nodes met *(editor)* bestaan alleen in de editor; de MCU ziet hun inhoud als gew
 | `trigger` | `bang`, `button` |  | knop: een klik geeft een puls van een sample (0, 1, 0); slepen verplaatst de box |
 | `numbox` |  |  | getalbox als invoer: sleep verticaal over het getal om de waarde te veranderen (Shift = fijn); het driehoekje links verplaatst de box |
 | `meter` | `vu` | in | VU-meter: verticale balk met de piek van het signaal (valt in ongeveer 0,3 s terug); geen uitgang |
+| `midi.sysexoutbuf` |  | gate | stuurt de buffer naam als sysex (F0 ... F7): elk element is een byte (afgerond, begrensd op 0..127), tot de eerste negatieve waarde of het eind van de buffer (hooguit 254 bytes). modus flank (standaard): als gate boven 0 komt; steeds: zolang gate boven 0 is. Bij een volle MIDI-uitgang wacht hij tot het hele bericht past; geeft gate door. |
+| `midi.sysexout` |  | "tekst", bytes en lege plekken (ingangen) door elkaar | stuurt sysex F0 ... F7 als een ingang verandert (en bij het laden): midi.sysexout("abc", , 65, ) geeft F0 'a' 'b' 'c' <in1> 65 <in2> F7. Tekst (ascii) en getallen staan vast, elke lege plek is een ingang; een ingang wordt een byte (afgerond, begrensd op 0..127). Hoogstens 254 bytes *(editor)* |
 
 Alle waarden zijn float32; de graph draait per sample (samplerate, standaard 48 kHz), dus `z` is een sample vertraging en `phasor`/`lfo`/`sin` werken in Hz van het audiosignaal. Audio-ingangen `adc` en -uitgangen `dac` zijn -1..1. Waar = 1, onwaar = 0; elke waarde ongelijk aan 0 is waar. MIDI-kanalen zijn 0..15, de pitch van `midi.note` is een nootnummer (gebruik `mtof` voor Hz), `midi.cc` en de vel van `midi.note` zijn 0..1, `midi.bend` is -1..1.
 

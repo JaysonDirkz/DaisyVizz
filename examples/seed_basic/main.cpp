@@ -105,6 +105,11 @@ int main() {
       size_t n = ((msg[0] & 0xF0) == 0xC0 || (msg[0] & 0xF0) == 0xD0) ? 2 : 3;
       midi.SendMessage(msg, n);
     }
+    //    en sysex (midi.sysexout / midi.sysexoutbuf): een compleet bericht F0 ... F7
+    static uint8_t sysex[ng::NodeGraph::kSysexMax];
+    size_t sn;
+    while ((sn = graph.sysexOut(sysex, sizeof(sysex))) > 0)
+      midi.SendMessage(sysex, sn);
 
     // 3. waarden, dump, opslaan, statistieken naar de editor
     graph.poll(System::GetNow());

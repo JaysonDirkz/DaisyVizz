@@ -19,7 +19,7 @@ from compiler import LEARN_WIDGETS, is_expr, midi_bind, number_ports, port_nr, s
 from textmode import TextError, box_from_text, box_to_text, code_subpatch, expr_graph
 import subfiles
 from compiler import PARAM, SYSTEM_CONSTS, copy_def, rename_name, subst_expr, walk_patchers
-from compiler import GraphError, eval_expr, macro_error, OLD_NOTE
+from compiler import GraphError, eval_expr, macro_error, OLD_NOTE, SYSEX_TEXT
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, visible_inputs
 from protocol import SPEC
 import router
@@ -109,7 +109,7 @@ def box_text(spec, args):
         nr = port_nr({"args": args})
         name = next((a for a in args if isinstance(a, str)), None)
         return " ".join(["in" if spec["name"] == "inlet" else "out"] + ([str(nr)] if nr is not None else []) + ([name] if name else []))
-    if any(a is None for a in args):                  # een lege plek (uit de code editor) kan alleen in de tekstnotatie
+    if any(a is None for a in args) or spec is SYSEX_TEXT:   # een lege plek (uit de code editor) en tekst kan alleen in de tekstnotatie
         return box_to_text(spec, args)
     return " ".join([display_name(spec)] + [fmt_arg(v) for v in args])
 
@@ -182,6 +182,8 @@ def _parse_own(text, loopvars=()):
         close = difflib.get_close_matches(tokens[0].lower(), list(NAMES), n=3, cutoff=0.5)
         hint = f" - bedoel je: {', '.join(close)}?" if close else ""
         raise BoxTextError(f"onbekende node '{tokens[0]}'{hint}")
+    if spec is SYSEX_TEXT:                           # tekst en lege plekken: alleen met haakjes
+        raise BoxTextError('midi.sysexout: met haakjes, bijv. midi.sysexout("abc", , 65) (een lege plek is een ingang)')
     if spec["name"] in OLD_NOTE:                     # midi.gate/pitch/vel: nu een uitgang van midi.note
         raise BoxTextError(f"{spec['name']} is nu midi.note ch, uitgang {OLD_NOTE[spec['name']] + 1} "
                            f"({MIDI_NOTE_OUTS[OLD_NOTE[spec['name']]]})")

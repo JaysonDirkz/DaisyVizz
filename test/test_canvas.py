@@ -8,7 +8,7 @@ sys.path.insert(0, str(ROOT / "editor"))
 
 from canvas import (BOX_H, IO_W, MAX_NODES, MIN_W, NAMES, Canvas, BoxTextError, box_text, box_width,  # noqa: E402
                     parse_box_text, _midpoint, _seg_in_rect, _overlap, GAP)
-from compiler import Graph, TYPES, arg_slots, max_args, sub_name  # noqa: E402
+from compiler import Graph, TYPES, arg_slots, max_args, n_inputs_of, sub_name  # noqa: E402
 TYPES_BY_NAME = lambda n: TYPES[n["type"]]["name"]  # noqa: E731
 from protocol import SPEC  # noqa: E402
 
@@ -78,7 +78,13 @@ for n in [n for n in SPEC["nodes"] if not n.get("internal") and n["kind"] != "su
 check("tekst <-> argumenten rondreis voor alle nodetypes", ok)
 check("subpatch-box toont alleen de naam; [sub naam] maakt er een", box_text(NAMES["patcher"], ["nm"]) == "nm"
       and parse_box_text("sub nm") == (NAMES["patcher"], ["nm"]) and parse_box_text("sub 3")[0]["name"] == "-")
-check("elke naam en alias is typbaar", all(parse_box_text(k)[0] is v for k, v in NAMES.items() if v["kind"] != "expr" and v["name"] not in ("midi.gate", "midi.pitch", "midi.vel")))
+check("elke naam en alias is typbaar", all(parse_box_text(k)[0] is v for k, v in NAMES.items() if v["kind"] != "expr" and v["name"] not in ("midi.gate", "midi.pitch", "midi.vel", "midi.sysexout")))
+check("midi.sysexout: tekst, lege plekken (ingangen) en bytes; zo ook getoond", parse_box_text('midi.sysexout("ab", , 65, )')[1] == ["ab", None, 65.0, None]
+      and box_text(NAMES["midi.sysexout"], ["ab", None, 65.0, None]) == 'midi.sysexout("ab", , 65, )'
+      and n_inputs_of({"args": ["ab", None, 65.0, None]}, NAMES["midi.sysexout"]) == 2)
+check("midi.sysexout: zonder haakjes, niet-ascii of een te grote byte geeft een melding", all(perr(t) for t in ("midi.sysexout", "midi.sysexout abc",
+      'midi.sysexout("\u00e9", )', 'midi.sysexout("a", 200)', 'midi.sysexout("' + "x" * 255 + '")')))
+check("midi.sysexoutbuf: buffernaam en modus", parse_box_text("midi.sysexoutbuf seq steeds")[1] == ["seq", "steeds"] and perr("midi.sysexoutbuf seq soms"))
 check("midi.gate/pitch/vel typen geeft een melding met midi.note", all("midi.note" in (perr(k) or "") for k in ("midi.gate", "midi.pitch 0", "midi.vel")))
 
 # ---- geometrie en hit-testing -------------------------------------------------------

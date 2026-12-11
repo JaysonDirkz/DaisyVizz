@@ -72,6 +72,8 @@ class NodeGraph {
   void midiIn(uint8_t status, uint8_t d1, uint8_t d2 = 0);   // een compleet kanaalbericht (0x80..0xEF)
   void midiIn(const uint8_t* bytes, size_t len);             // ruwe stroom (UART): running status en realtime-bytes worden afgehandeld
   bool midiOut(uint8_t msg[3]);                              // true als er een bericht klaarstond (3 bytes: status, d1, d2)
+  size_t sysexOut(uint8_t* buf, size_t cap);                 // een compleet sysex-bericht (F0 ... F7) of 0; cap >= kSysexMax is altijd genoeg
+  static constexpr size_t kSysexMax = 256;                   // langste sysex-bericht, met F0 en F7 (midi.sysexoutbuf, midi.sysexout)
   bool learning() const { return learn_; }                   // een LEARN van de editor wacht op het volgende bericht
 
   // ---- permanent geheugen ---------------------------------------------------------
@@ -140,6 +142,7 @@ class NodeGraph {
   void midiMsg(uint8_t status, uint8_t d1, uint8_t d2);
   void pushMidiOut(uint8_t a, uint8_t b, uint8_t c);
   uint8_t midiOutFree() const { return (uint8_t)((mo_r_ - mo_w_ - 1) & 63); }
+  bool pushSysex(const float* m, uint32_t n);              // F0, m[0..] als bytes tot de eerste negatieve waarde, F7; false als het niet past
   void learnMsg(uint8_t kind, uint8_t ch, uint8_t d1, bool nrpnPart);   // LEARN: meldt het eerste passende bericht
   void nrpnCC(uint8_t ch, uint8_t d1, uint8_t d2);         // CC 99/98/101/100/6/38: NRPN-parser per kanaal
   int nrpnFind(uint32_t key, bool insert);                 // slot in nrpn_ (of -1)
@@ -213,6 +216,8 @@ class NodeGraph {
   Chan chan_[16];
   uint8_t mo_[64][3];
   volatile uint8_t mo_w_, mo_r_;
+  uint8_t so_[1024];                       // sysex-uitgang: hele berichten achter elkaar (F0 ... F7), de audio-kant schrijft
+  volatile uint16_t so_w_ = 0, so_r_ = 0;
   // ruwe MIDI-ingang (midi.in): de hoofdlus zet elk bericht in deze ring, process() haalt er een per sample uit
   volatile uint8_t mi_[64][3];
   volatile uint8_t mi_w_, mi_r_;

@@ -458,6 +458,7 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, size_t ctl, uint16_t* at,
     if (op == NG_BUFFER || op == NG_READ || op == NG_WRITE) {
       if (q[0] >= NG_NBUF || (op != NG_BUFFER && q[1] > 3)) { *code = NG_ERR_BAD_IMM; return false; }
     }
+    if (op == NG_MIDI_SYSEXOUTBUF && (q[0] >= NG_NBUF || q[1] > 1)) { *code = NG_ERR_BAD_IMM; return false; }
     if (isDsp(op) && il - immAt(op) > 3 && q[3] >= NG_NBUF) { *code = NG_ERR_BAD_IMM; return false; }
     Region r;
     if (regionOf(p + pc, &r)) {                          // buffer/DaisySP-object: in de pool, uitgelijnd, en niet over een ander heen
@@ -766,6 +767,44 @@ bool NodeGraph::midiOut(uint8_t msg[3]) {
   msg[0] = mo_[r][0]; msg[1] = mo_[r][1]; msg[2] = mo_[r][2];
   mo_r_ = (uint8_t)((r + 1) & 63);
   return true;
+}
+
+bool NodeGraph::pushSysex(const float* m, uint32_t n) {
+  // het bericht gaat er alleen in als het helemaal past (nooit half); de hoofdlus haalt het er met sysexOut() uit
+  uint32_t len = 0;
+  while (len < n && len < kSysexMax - 2 && !(m[len] < 0.0f)) len++;
+  const uint16_t mask = sizeof(so_) - 1, w = so_w_;
+  if ((uint32_t)((so_r_ - w - 1) & mask) < len + 2) return false;
+  uint16_t at = w;
+  so_[at] = 0xF0; at = (uint16_t)((at + 1) & mask);
+  uint8_t b0 = 0, b1 = 0;
+  for (uint32_t k = 0; k < len; k++) {
+    float x = m[k] + 0.5f;
+    uint8_t b = x >= 127.0f ? 127 : (uint8_t)x;        // m[k] >= 0 (en NaN telt als 0)
+    if (k == 0) b0 = b; else if (k == 1) b1 = b;
+    so_[at] = b; at = (uint16_t)((at + 1) & mask);
+  }
+  so_[at] = 0xF7; at = (uint16_t)((at + 1) & mask);
+  so_w_ = at;
+  if (midiOutN_ < 255) midiOutN_ = (uint8_t)(midiOutN_ + 1);
+  lastOut_[0] = 0xF0; lastOut_[1] = b0; lastOut_[2] = b1;   // voor de editor (ACTIVITY): F0 en de eerste twee bytes
+  lastOutSeq_ = (uint8_t)(lastOutSeq_ + 1);
+  return true;
+}
+
+size_t NodeGraph::sysexOut(uint8_t* buf, size_t cap) {
+  const uint16_t mask = sizeof(so_) - 1, w = so_w_;
+  uint16_t r = so_r_;
+  if (r == w) return 0;
+  size_t n = 0;
+  while (r != w) {
+    uint8_t b = so_[r]; r = (uint16_t)((r + 1) & mask);
+    if (n < cap) buf[n] = b;
+    n++;
+    if (b == 0xF7) break;
+  }
+  so_r_ = r;
+  return n <= cap ? n : 0;                                // te kleine buf: het bericht vervalt
 }
 
 void NodeGraph::midiIn(uint8_t status, uint8_t d1, uint8_t d2) { midiMsg(status, d1 & 127, d2 & 127); }
@@ -1251,6 +1290,16 @@ inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float*
             pushMidiOut(st, 38, (uint8_t)(val & 127));
           }
           ST(0) = (float)(val + 1);
+        }
+        break;
+      }
+      case NG_MIDI_SYSEXOUTBUF: {                          // [buffer-id][modus 0 flank, 1 steeds]; ST(0): vorige gate; ST(1): 1 = nog te versturen
+        v = IN(0);
+        if (v > 0.0f && (IMM[1] || !(ST(0) > 0.0f))) ST(1) = 1.0f;
+        ST(0) = v;
+        if (ST(1) != 0.0f) {
+          const BufDef& b = curBuf_[IMM[0]];
+          if (pushSysex(b.mem, b.size)) ST(1) = 0.0f;
         }
         break;
       }

@@ -90,6 +90,17 @@ MIDI_NOTE = dict(COMMENT, id=-7, cname="MIDI_NOTE", name="midi.note", aliases=[]
 TYPES[MIDI_NOTE["id"]] = MIDI_NOTE
 LOOKUP["midi.note"] = MIDI_NOTE
 OLD_NOTE = {"midi.gate": 0, "midi.pitch": 1, "midi.vel": 2}   # oude losse boxes -> uitgang van midi.note
+# midi.sysexout("abc", , 65, ): sysex met vaste tekst/bytes en ingangen (elke lege plek is een ingang, als byte). Klapt open tot
+# een eigen buffer met midi.sysexoutbuf (modus steeds) en een gate die 1 is als een ingang verandert (en bij de eerste sample).
+SYSEX_MAX = 254                                    # hoogstens zoveel bytes tussen F0 en F7 (NodeGraph::kSysexMax - 2)
+SYSEX_TEXT = dict(COMMENT, id=-8, cname="SYSEX_TEXT", name="midi.sysexout", aliases=[], kind="macro", strs=[], nums=[],
+                  inputs=[], outs=[],
+                  doc="stuurt sysex F0 ... F7 als een ingang verandert (en bij het laden): midi.sysexout(\"abc\", , 65, ) geeft "
+                      "F0 'a' 'b' 'c' <in1> 65 <in2> F7. Tekst (ascii) en getallen staan vast, elke lege plek is een ingang; een "
+                      "ingang wordt een byte (afgerond, begrensd op 0..127). Hoogstens 254 bytes",
+                  out="")
+TYPES[SYSEX_TEXT["id"]] = SYSEX_TEXT
+LOOKUP["midi.sysexout"] = SYSEX_TEXT
 SYSTEM_CONSTS = {"samplerate": 48000.0, "blocksize": 48.0}   # namen die in een parameter of argument altijd bestaan
 MAX_LOOP = 256                                     # hoogstens zoveel kopieen per loop-box
 LOOP_MUL = 1000                                    # nummering van de kopieen in de platte graph
@@ -381,6 +392,17 @@ def macro_error(spec, args, partial=False):
         if any(a is None for a in nums):
             return "lookup: geen lege plekken in de waarden"
         return None
+    if spec is SYSEX_TEXT:
+        if not args:
+            return "midi.sysexout: geef tekst, bytes en/of lege plekken (ingangen), bijv. midi.sysexout(\"abc\", )"
+        bad = next((s for s in strs if any(ord(ch) > 127 for ch in s)), None)
+        if bad is not None:
+            return f"midi.sysexout: alleen ascii-tekens (0..127) in \"{bad}\""
+        if any(a is not None and not is_expr(a) and (a != int(a) or not 0 <= a <= 127) for a in nums):
+            return "midi.sysexout: een vaste byte is een heel getal 0 t/m 127"
+        if sum(len(s) for s in strs) + len(nums) > SYSEX_MAX:
+            return f"midi.sysexout: hoogstens {SYSEX_MAX} bytes"
+        return None
     if spec is MIDI_NOTE:
         if strs or len(nums) > 1:
             return "midi.note: alleen het kanaal, bijv. midi.note 0"
@@ -430,6 +452,41 @@ def macro_sub(node, fid=0, used=None):
         r = g.add_node("read", [name])
         g.connect(inl, r, 0)
         g.connect(r, o0, 0)
+    elif spec is SYSEX_TEXT:                           # eigen buffer sysex.<fid>: vaste bytes een keer, ingangen elke sample
+        name = f"sysex.{fid}"
+        items = []
+        for a in node["args"]:
+            if isinstance(a, str):
+                items += [float(ord(ch)) for ch in a]
+            else:
+                items.append(a if a is None else (float(a) if isinstance(a, (int, float)) else 0.0))
+        items = items[:SYSEX_MAX] or [None]
+        g.add_node("buffer", [name, float(len(items))])
+        so = g.add_node("midi.sysexoutbuf", [name, "steeds"])
+        z1 = g.add_node("z")                           # 1 - z(1): alleen de eerste sample 1 (versturen bij het laden)
+        g.connect(g.add_node("const", [1.0]), z1, 0)
+        gate = g.add_node("!")
+        g.connect(z1, gate, 0)
+        k = 0
+        for p, v in enumerate(items):
+            w = g.add_node("write", [name])
+            g.connect(g.add_node("const", [float(p)]), w, 0)
+            if v is not None:
+                g.connect(g.add_node("const", [v]), w, 1)
+                continue
+            inl = g.add_node("inlet", [float(k)])
+            k += 1
+            mx = g.add_node("max", [0.0])              # negatief zou het bericht afsluiten: wordt 0
+            g.connect(inl, mx, 0)
+            g.connect(mx, w, 1)
+            ch, ab, add = g.add_node("change"), g.add_node("abs"), g.add_node("+")
+            g.connect(inl, ch, 0); g.connect(ch, ab, 0)
+            g.connect(gate, add, 0); g.connect(ab, add, 1)
+            dep, add2 = g.add_node("*", [0.0]), g.add_node("+")   # write -> gate: eerst schrijven, dan versturen
+            g.connect(w, dep, 0)
+            g.connect(add, add2, 0); g.connect(dep, add2, 1)
+            gate = add2
+        g.connect(gate, so, 0)
     elif spec is MIDI_NOTE:                            # midi.gate, midi.pitch, midi.vel op hetzelfde kanaal
         ch = next((a for a in node["args"] if a is not None), None)
         inl = g.add_node("inlet", [0.0])
@@ -527,6 +584,8 @@ def n_inputs_of(node, spec) -> int:
         return int(node["args"][0]) if node["args"] else int(spec["args"][0]["default"])
     if spec is BANK:
         return bank_size(node)
+    if spec is SYSEX_TEXT:
+        return sum(1 for a in node["args"] if a is None)
     return len(spec["inputs"])
 
 
@@ -625,6 +684,8 @@ def arg_slots(spec) -> list:
 def max_args(spec) -> int:
     if spec is LOOKUP_NODE:
         return LOOKUP_MAX
+    if spec is SYSEX_TEXT:
+        return SYSEX_MAX
     role = mc_role(spec)
     if role == "combine":
         return 1
@@ -638,6 +699,8 @@ def max_args(spec) -> int:
 def arg_names(spec) -> list:
     if spec is LOOKUP_NODE:
         return ["w0", "w1", "..."]
+    if spec is SYSEX_TEXT:
+        return ["\"tekst\"", "byte", "(leeg: ingang)", "..."]
     role = mc_role(spec)
     if role == "combine":
         return [spec["args"][0]["name"]]
@@ -699,7 +762,7 @@ def _tarjan(nodes, edges):
     return out
 
 
-MIDI_OUTS = {"midi.ccout", "midi.nrpnout", "midi.noteout"}   # hun berichten moeten in de volgorde van de samples blijven
+MIDI_OUTS = {"midi.ccout", "midi.nrpnout", "midi.noteout", "midi.sysexoutbuf"}   # hun berichten moeten in de volgorde van de samples blijven
 
 
 def plan_blocks(sample, edges, together, pos, zset=frozenset()):
@@ -1937,11 +2000,11 @@ class Device:
             users, written = {}, set()
             for u in sample:
                 bs = unit_spec(u)
-                if bs["name"] in ("read", "write") or (is_dsp(bs) and bs["strs"]):
+                if bs["name"] in ("read", "write", "midi.sysexoutbuf") or (is_dsp(bs) and bs["strs"]):
                     strs = split_args(nodes[u]["args"])[0]
                     if strs:
                         users.setdefault(strs[0], []).append(u)
-                        if bs["name"] != "read":
+                        if bs["name"] not in ("read", "midi.sysexoutbuf"):
                             written.add(strs[0])
             together += [set(v) for k, v in users.items() if k in written and len(v) > 1]
             midi = {u for u in sample if unit_spec(u)["name"] in MIDI_OUTS}
@@ -2372,7 +2435,7 @@ class Device:
                 out = [f"b{raw[0]}"]
                 if spec["name"] == "buffer":
                     out.append(float(int.from_bytes(bytes(raw[4:7]), "big")))
-                elif raw[1]:
+                elif len(raw) > 1 and raw[1]:
                     out.append(spec["strs"][1]["choices"][raw[1]])
             g.nodes[ins["uid"]]["args"] = out
         for src, out, d, slot in edges:               # draden naar mc.combine / mc.split

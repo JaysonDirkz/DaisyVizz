@@ -81,6 +81,10 @@ int main() {
         g->midiIn(b.data(), b.size());
       }
     } else if (!strcmp(cmd, "MOUT")) { uint8_t m[3]; while (g->midiOut(m)) printf("MO %d %d %d\n", m[0], m[1], m[2]); }
+    else if (!strcmp(cmd, "SXOUT")) {                      // sysex-uitgang: een regel per bericht, bytes in hex
+      uint8_t m[ng::NodeGraph::kSysexMax]; size_t n;
+      while ((n = g->sysexOut(m, sizeof m)) > 0) { printf("SX "); for (size_t k = 0; k < n; k++) printf("%02x", m[k]); printf("\n"); }
+    }
     else if (!strcmp(cmd, "POLL")) { unsigned ms; if (sscanf(rest, "%u", &ms) == 1) g->poll(ms); }
     else if (!strcmp(cmd, "SER")) { int v; if (sscanf(rest, "%d", &v) == 1) serOk = v != 0; }
     else if (!strcmp(cmd, "DIV")) { int v; if (sscanf(rest, "%d", &v) == 1) g->cellsDivMs = (uint16_t)v; }

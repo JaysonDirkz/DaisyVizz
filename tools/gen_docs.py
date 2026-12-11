@@ -34,7 +34,7 @@ def main():
         if n.get("dsp") and n["strs"]:
             ins.insert(0, " ".join(d["name"] for d in n["strs"]) + " (buffer)")
         return f"| `{n['name']}` | {also} | {', '.join(ins)} | {doc} |"
-    from compiler import BANK, LOOKUP_NODE, MIDI_NOTE, OLD_NOTE   # alleen in de editor (niet in nodes.json)
+    from compiler import BANK, LOOKUP_NODE, MIDI_NOTE, OLD_NOTE, SYSEX_TEXT   # alleen in de editor (niet in nodes.json)
     for n in spec["nodes"]:
         if n["name"] in OLD_NOTE:                             # midi.gate/pitch/vel: nu de uitgangen van midi.note
             if n["name"] == "midi.gate":
@@ -42,6 +42,8 @@ def main():
             continue
         if not n.get("dsp") and not n.get("internal"):        # interne nodes (midi.bind) maakt de editor zelf
             L.append(row(n))
+            if n["name"] == "midi.sysexoutbuf":
+                L.append(row(SYSEX_TEXT).replace("| `midi.sysexout` |  |  |", "| `midi.sysexout` |  | \"tekst\", bytes en lege plekken (ingangen) door elkaar |"))
             if n["name"] == "mc.read":
                 L += [row(LOOKUP_NODE).replace("| idx |", "| idx, w0 w1 ... (waarden) |"), row(BANK).replace("| `bank` |  |  |", "| `bank` |  | naam, grootte = 8 (een ingang per plek) |")]
     L.append("")

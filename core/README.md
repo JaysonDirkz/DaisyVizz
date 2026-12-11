@@ -36,11 +36,13 @@ De bibliotheek is los van libDaisy: een `.h`/`.cpp` plus een gegenereerde `ng_ty
    graph.feed(byte);                     // alles wat uit USB/UART van de editor komt
    graph.midiIn(status, d1, d2);         // MIDI die jij ontvangt (of graph.midiIn(bytes, n) voor een ruwe UART-stroom)
    uint8_t m[3]; while (graph.midiOut(m)) { /* stuur m (status, d1, d2) naar je MIDI-uitgang */ }
+   uint8_t sx[ng::NodeGraph::kSysexMax]; size_t n;
+   while ((n = graph.sysexOut(sx, sizeof sx)) > 0) { /* stuur sx[0..n) (F0 ... F7) */ }
    graph.poll(System::GetNow());         // waarden, dump, opslaan en statistieken naar de editor
    ```
    `examples/seed_basic/` is een volledig voorbeeld (USB-CDC met ringbuffer, UART-MIDI, QSPI-opslag, codec op kanaal 0/1).
 
-Threads: `process()` mag in de audio-interrupt, al het andere (`feed`, `poll`, `midiIn`, `midiOut`, `serialize`) in je hoofdlus. Een nieuw programma wordt in de ongebruikte
+Threads: `process()` mag in de audio-interrupt, al het andere (`feed`, `poll`, `midiIn`, `midiOut`, `sysexOut`, `serialize`) in je hoofdlus. Een nieuw programma wordt in de ongebruikte
 buffer opgebouwd en tussen twee audioblokken omgezet; cellen schrijven (sliders, constanten) gebeurt direct. Een patch kost dus geen stilte en de toestand (fases, filters) blijft behouden.
 Meer dan 10 kanalen of een andere audio-indeling? Wijzig `io.adc`/`io.dac` in `shared/nodes.json` en draai `python3 tools/gen_header.py`.
 
@@ -50,10 +52,12 @@ Jij biedt MIDI aan en krijgt MIDI terug; de bibliotheek raakt geen hardware aan.
 | node | doet |
 |---|---|
 | `midi.cc ch cc` | laatste waarde van controller `cc` op kanaal `ch` (0..15), 0..1 |
-| `midi.pitch ch`, `midi.vel ch`, `midi.gate ch` | nootnummer (0..127) van de laatste noot, aanslag 0..1, 1 zolang een noot ingedrukt is (laatste-noot-prioriteit: loslaten van de bovenste noot geeft de vorige terug) |
+| `midi.note ch` | drie uitgangen: 1 zolang een noot ingedrukt is, nootnummer (0..127) van de laatste noot, aanslag 0..1 (laatste-noot-prioriteit: loslaten van de bovenste noot geeft de vorige terug). In de editor; op de MCU `midi.gate`, `midi.pitch`, `midi.vel` |
 | `midi.bend ch` | pitch bend -1..1 |
 | `midi.ccout v ch cc` | stuurt een controller (v*127) zodra de waarde verandert |
 | `midi.noteout note gate ch vel` | gate stijgt: noot-aan; gate daalt of de noot verandert: noot-uit |
+| `midi.sysexoutbuf naam [flank\|steeds]` | stuurt buffer `naam` als sysex (F0 ... F7, elk element een byte 0..127, tot de eerste negatieve waarde): bij de stijgende flank van gate, of steeds zolang gate > 0. Haal de berichten op met `sysexOut()`; een bericht wacht in de box tot het helemaal in de wachtrij past (1 kB) |
+| `midi.sysexout("abc", , 65, )` | sysex met vaste tekst/bytes en ingangen (elke lege plek), verstuurd als een ingang verandert. In de editor: een eigen buffer met `midi.sysexoutbuf ... steeds` |
 | `midi.in` | ruwe MIDI-ingang met vier uitgangen: `status` (128..239), `d1`, `d2` en `nieuw` (1 in het sample waarin het bericht binnenkomt). Elk kanaalbericht krijgt een eigen sample, ook als er meer in een blok binnenkomen (ring van 63 berichten; wat er niet in past valt weg). Bijv. `midi.in` -> `== 176` op uitgang 1 voor CC's op kanaal 1 |
 | `mtof note` | nootnummer naar Hz |
 

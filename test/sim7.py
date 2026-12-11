@@ -64,7 +64,7 @@ class Harness7:
         exe = build_harness(dsp, defs)
         self.p = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.parser = proto.FrameParser()
-        self.events, self.out, self.midi_out = [], [[] for _ in range(10)], []
+        self.events, self.out, self.midi_out, self.sysex_out = [], [[] for _ in range(10)], [], []
         self.cells, self.plen, self.booted, self.flash, self.learning = [0.0] * proto.SPEC["limits"]["cells"], 0, None, 0, None
         self.timer = []                 # profiler: aan/uitzetten van de timer (setProfiler), in volgorde
         self.ovl = None                 # laatste OVLMODE (overloadMode())
@@ -87,6 +87,8 @@ class Harness7:
                 self.out[int(parts[1])] = [float(x) for x in parts[2:]]
             elif o.startswith("MO "):
                 self.midi_out.append(tuple(int(x) for x in o.split()[1:]))
+            elif o.startswith("SX "):
+                self.sysex_out.append(bytes.fromhex(o[3:]))
             elif o.startswith("BOOT"):
                 self.booted = bool(int(o.split()[1]))
             elif o.startswith("FLASH"):

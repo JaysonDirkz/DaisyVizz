@@ -194,6 +194,12 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   op een eigen regel (losse boxes blijven dus los); terug naar de nodes
   wordt elke expressie met meer dan een node weer een expressiebox (een naam uit een andere regel wordt een draad op een pin;
   bedieningsboxen, subpatches en `blk(...)` blijven eigen boxes).
+- **sysex uit:** `midi.sysexout("abc", , 65, )` stuurt `F0 'a' 'b' 'c' <in1> 65 <in2> F7` zodra een ingang verandert (en bij het
+  laden). Tekst (ascii) en getallen staan vast, elke lege plek is een ingang; een ingang wordt een byte (afgerond, begrensd op
+  0..127). `[midi.sysexoutbuf naam]` stuurt buffer `naam` als sysex als gate stijgt (`midi.sysexoutbuf naam steeds`: zolang gate
+  > 0), elk element een byte tot de eerste negatieve waarde. midi.sysexout klapt open tot een eigen buffer met
+  `midi.sysexoutbuf ... steeds`; de firmware haalt de berichten op met `sysexOut()` (zie `core/README.md`). Een bericht gaat
+  nooit half: past het niet meer in de wachtrij (1 kB), dan wacht de box. Hoogstens 254 bytes tussen F0 en F7.
 - **midi.note:** `[midi.note 0]` heeft drie uitgangen: gate, pitch en vel van de laatst ingedrukte noot op kanaal 0. Hij
   vervangt de losse `midi.gate`, `midi.pitch` en `midi.vel` (die typ je niet meer); een oude patch krijgt bij het laden
   midi.note met de draad op de goede uitgang. Hij klapt open tot alleen de gebruikte van die drie, dus een omgezette oude patch
@@ -268,6 +274,10 @@ program change (6, nummer = programma); de CC's van een NRPN tellen dan niet los
 De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 is. Een instructie mag meer dan een uitgangscel hebben (`midi.in`: `dst` t/m `dst+3`, tabel `NG_NOUT`).
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
+
+Versie 23: **sysex uit.** Een nieuw nodetype `midi.sysexoutbuf` (nummer 92, `[op][dst][st][gate][buffer-id][modus]`, modus 0
+flank, 1 steeds); de DaisySP-nodes schuiven een nummer op. Sysex gaat niet via `midiOut()` maar via `sysexOut()`. `ACTIVITY` meldt
+een verzonden sysex als `F0` met de eerste twee bytes. Een opgeslagen beeld van versie 22 wordt bij het opstarten geweigerd.
 
 Versie 22: **laatst verzonden MIDI-bericht.** `ACTIVITY` is 4 bytes langer (30): na het laatst ontvangen bericht en zijn volgnummer
 volgen het laatst verzonden bericht (status, d1, d2, zoals het in de wachtrij van `midiOut()` ging) en zijn eigen volgnummer. De editor

@@ -20,7 +20,7 @@ import re
 
 from compiler import (COMMENT, EXPR, FLAT_BASE, LOOP, LOOP_MUL, MAX_LOOP, is_expr, port_name, LOOKUP, TYPES, Device, Graph, GraphError, arg_slots, copy_def, delay_late, flatten,
                       mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, sub_name, walk_patchers, port_nr, PARAM, SYSTEM_CONSTS,
-                      BANK, BANK_MAX, LOOKUP_NODE, OLD_NOTE)
+                      BANK, BANK_MAX, LOOKUP_NODE, OLD_NOTE, SYSEX_TEXT, macro_error)
 
 # ---- namen ---------------------------------------------------------------------------------------------------------------
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -607,7 +607,7 @@ class Parser:
                 continue
             self.expect(")")
             break
-        while args and args[-1] is None:
+        while args and args[-1] is None and fn.lower() != "midi.sysexout":   # midi.sysexout("abc", ): de lege plek is een ingang
             args.pop()
         return Call(fn, args, named, line)
 
@@ -1059,6 +1059,26 @@ class _Builder:
         tn = text_name(spec)
         if kind in ("sub", "port"):
             raise TextError(f"{tn}: schrijf een subpatch als sub naam(...) {{ }}, in(n) en out(n) = x", line)
+        if spec is SYSEX_TEXT:                             # midi.sysexout("abc", , 65, x): tekst, vaste bytes en ingangen door elkaar
+            if named:
+                raise TextError("midi.sysexout: geen ingangen bij naam", line)
+            args, wires = [], []
+            for ex, v in pairs:
+                if v is not None and v[0] == "str":
+                    args.append(v[1])
+                elif v is not None and v[0] in ("lit", "sym"):
+                    args.append(self.num(v))
+                else:
+                    if v is not None:
+                        wires.append((sum(1 for a in args if a is None), ex, v))
+                    args.append(None)
+            err = macro_error(spec, args)
+            if err:
+                raise TextError(err, line)
+            uid = self.make(spec, args, e.key, line)
+            for i, ex, v in wires:
+                self.wires.append((v, uid, i, ex.line if ex is not None else line))
+            return uid
         strs = []
         while pairs and pairs[0][1] is not None and pairs[0][1][0] == "str":
             strs.append(pairs.pop(0)[1][1])
@@ -1866,6 +1886,15 @@ class _Gen:
         k = n_inputs_of(n, sp) if not sp.get("hidden_inputs") else len(sp["inputs"])
         if sp["kind"] == "sub":
             return [], [self.ref(self.inp[(u, i)]) if (u, i) in self.inp else None for i in range(k)], []
+        if sp is SYSEX_TEXT:                                # tekst, bytes en ingangen in de volgorde van de box
+            parts, i = [], 0
+            for a in n["args"]:
+                if a is None:
+                    parts.append(self.ref(self.inp[(u, i)]) if (u, i) in self.inp else None)
+                    i += 1
+                else:
+                    parts.append(Str(a) if isinstance(a, str) else arg_ast(a))
+            return [], parts, []
         strs = [a for a in n["args"] if isinstance(a, str)]
         nums = [a for a in n["args"] if not isinstance(a, str)]       # getallen, of uitdrukkingen in loopvariabelen
         out = []
@@ -1908,7 +1937,7 @@ class _Gen:
             op.uid = u
             return op
         args = strs + ins + tail
-        while args and args[-1] is None:
+        while args and args[-1] is None and sp is not SYSEX_TEXT:
             args.pop()
         c = Call(self.stem(u) if sp["kind"] == "sub" else text_name(sp), args,
                  {k: arg_ast(v) for k, v in (n.get("params") or {}).items()} if sp["kind"] == "sub" else None)
@@ -2065,7 +2094,7 @@ class _Gen:
                 c.args.pop()
             c.uid = u
             st = Sink(c, first)
-        elif not used and isinstance(e, Call) and (sp["name"] in SINKS or sp["strs"] or sp["kind"] == "sub"):
+        elif not used and isinstance(e, Call) and (sp["name"] in SINKS or sp["strs"] or sp["kind"] == "sub" or sp is SYSEX_TEXT):
             st = Bare(e)                                     # write("buf", i, x), buffer("buf", 100), verb(x)
         else:
             nm = self.name_of(u)
@@ -2508,7 +2537,7 @@ EXPR_NOT = ("sub", "port", "loop", "comment", "virtual", "expr")
 
 def expr_ok(spec):
     """Mag deze node in een expressiebox?"""
-    return not (spec.get("widget") or spec.get("viewer") or spec["kind"] in EXPR_NOT or mc_role(spec) or spec["name"] in SINKS
+    return not (spec.get("widget") or spec.get("viewer") or spec["kind"] in EXPR_NOT or mc_role(spec) or spec["name"] in SINKS or spec is SYSEX_TEXT
                 or spec.get("internal"))
 
 
@@ -2691,6 +2720,8 @@ def code_subpatch(code, loopvars=()):
 
 def box_to_text(spec, args):
     """(node-spec, args) -> boxtekst, de omgekeerde van box_from_text."""
+    if spec is SYSEX_TEXT:                                   # midi.sysexout("abc", , 65, ): ook een lege plek aan het eind
+        return print_expr(Call(spec["name"], [Str(a) if isinstance(a, str) else (None if a is None else arg_ast(a)) for a in args]))
     if not args:
         return spec["name"]
     strs = [a for a in args if isinstance(a, str)]

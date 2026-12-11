@@ -46,7 +46,7 @@ import subfiles
 from canvas import (ALIGN_MENU, BOX_ROUND, IO_GAP_Y, IO_R, CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions, wire_shape)
 from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WIDGETS, arg_names, build_mc_table, flatten, pack_patch,
                       patch_offset, sub_name, to_raw, unpack_patch, walk_fids, macro_sub,
-                      MIDI_NOTE, LOOKUP_NODE, BANK, OLD_NOTE)
+                      MIDI_NOTE, LOOKUP_NODE, BANK, OLD_NOTE, SYSEX_TEXT)
 from link import SerialLink, list_port_names, list_port_labels
 import protocol as proto
 from protocol import SPEC
@@ -256,6 +256,8 @@ MIDI_KINDS = {0x80: "noot uit", 0x90: "noot aan", 0xA0: "aftertouch", 0xB0: "CC"
 
 def format_midi(st, d1, d2):
     """Een MIDI-bericht leesbaar: 'CC 74 = 127, kanaal 1  [B0 4A 7F]' (kanalen 1..16 zoals op apparaten)."""
+    if st == 0xF0:                                     # sysex (midi.sysexout): F0 en de eerste twee bytes
+        return f"sysex  [F0 {d1:02X} {d2:02X} ...]"
     kind = st & 0xF0
     if kind == 0x90 and d2 == 0:
         kind = 0x80
@@ -2535,7 +2537,7 @@ class Editor:
     def help_entries(self, query=""):
         q = (query or "").strip().lower()
         out = []
-        for spec in SPEC["nodes"] + [MIDI_NOTE, LOOKUP_NODE, BANK]:   # ook de nodes die alleen in de editor bestaan
+        for spec in SPEC["nodes"] + [MIDI_NOTE, LOOKUP_NODE, BANK, SYSEX_TEXT]:   # ook de nodes die alleen in de editor bestaan
             if spec.get("internal") or spec["name"] in OLD_NOTE:
                 continue
             head = " ".join([display_name(spec)] + arg_names(spec))
