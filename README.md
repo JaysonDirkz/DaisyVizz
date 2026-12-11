@@ -179,6 +179,12 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   op een eigen regel (losse boxes blijven dus los); terug naar de nodes
   wordt elke expressie met meer dan een node weer een expressiebox (een naam uit een andere regel wordt een draad op een pin;
   bedieningsboxen, subpatches en `blk(...)` blijven eigen boxes).
+- **lookup en bank:** `[lookup 4 5 8 3]` is een vaste tabel: ingang idx (naar beneden afgerond, buiten de tabel de eerste of
+  laatste waarde), uitgang 1 de waarde, uitgang 2 het aantal waarden; de waarden mogen parameters en rekenen zijn. `[bank seq 8]`
+  maakt buffer `seq` van 8 plekken met een ingang per plek (elke sample geschreven), uitgang = grootte; lees hem met `read seq`.
+  Beide bestaan alleen in de editor: de compiler klapt ze open tot `buffer`, `write`, `read` en constanten (zoals een expressiebox),
+  dus de firmware hoeft niet te veranderen. Een lookup kost een eigen buffer (`lookup.<nummer>`, van de 16) en per waarde een
+  `write` die een keer per blok draait. In de code editor: `v, n = lookup(idx, 4, 5, 8, 3)` en `bank("seq", 8, a, b)`.
 - **Meerdere regels in een box:** Enter geeft een nieuwe regel, Tab maakt de box af (ook voor een keuze uit de lijst).
   Elke regel zonder `=` is de volgende uitgang (`wrap(, , 100)` en `change()` op twee regels: twee uitgangen);
   `out(1) = x` kiest de uitgang, `out(1)` rechts van `=` leest hem, en `var1 = ...` is een naam die alleen in de box bestaat.

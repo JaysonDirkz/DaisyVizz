@@ -19,7 +19,8 @@ import math
 import re
 
 from compiler import (COMMENT, EXPR, FLAT_BASE, LOOP, LOOP_MUL, MAX_LOOP, is_expr, port_name, LOOKUP, TYPES, Device, Graph, GraphError, arg_slots, copy_def, delay_late, flatten,
-                      mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, sub_name, walk_patchers, port_nr, PARAM, SYSTEM_CONSTS)
+                      mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, sub_name, walk_patchers, port_nr, PARAM, SYSTEM_CONSTS,
+                      BANK, BANK_MAX, LOOKUP_NODE)
 
 # ---- namen ---------------------------------------------------------------------------------------------------------------
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -1064,7 +1065,17 @@ class _Builder:
         if any(v is not None and v[0] == "str" for _, v in pairs):
             raise TextError(f"{tn}: tekst (\"...\") alleen vooraan", line)
         inputs = spec["inputs"]
-        if role == "combine":
+        if spec is BANK:                                   # bank("seq", 8, a, b): grootte, dan de ingangen (de rest open)
+            if named:
+                raise TextError("bank: geen ingangen bij naam", line)
+            size = pairs[0][1] if pairs else None
+            if size is None or size[0] != "lit" or size[1] != int(size[1]) or not 1 <= size[1] <= BANK_MAX:
+                raise TextError(f"bank: eerst de naam en de grootte (1 t/m {BANK_MAX}), bijv. bank(\"seq\", 8, a, b)", line)
+            n_in = int(size[1])
+            if len(pairs) - 1 > n_in:
+                raise TextError(f"bank: {n_in} plekken, maar {len(pairs) - 1} ingangen", line)
+            ins, rest = pairs[1:], []
+        elif role == "combine":
             n_in = len(pairs)
             if not 1 <= n_in <= 16:
                 raise TextError("mc.combine: 1 t/m 16 ingangen", line)
@@ -1091,7 +1102,7 @@ class _Builder:
             if v is None:
                 continue
             if v[0] in ("lit", "sym"):
-                if role is None and inputs[i]["arg"]:
+                if role is None and spec is not BANK and inputs[i]["arg"]:
                     lits[i] = self.num(v)
                 elif not spec.get("hidden_inputs"):
                     consts.append((i, ex, self.num(v)))             # een getal op een ingang zonder argument: een const-box
@@ -1101,6 +1112,10 @@ class _Builder:
             args = [float(n_in)]
             if nums:
                 raise TextError("mc.combine: alleen ingangen", line)
+        elif spec is BANK:
+            args += [float(n_in)]
+        elif spec is LOOKUP_NODE:                          # lookup(idx, 4, 5, 8, 3): de waarden achter de ingang
+            args += nums
         elif role is not None:
             args += nums
         else:
@@ -1866,6 +1881,8 @@ class _Gen:
                 out.append(arg_ast(argv[i]))
             else:
                 out.append(None)
+        if sp is BANK:                                      # bank("seq", 8, a, b): de grootte staat voor de ingangen
+            return [Str(s) for s in strs] + [arg_ast(float(k))], out, []
         return [Str(s) for s in strs], out, [arg_ast(v) for v in tail]
 
     def expr(self, u):

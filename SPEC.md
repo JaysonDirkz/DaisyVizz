@@ -52,7 +52,11 @@ specs
         - wrap
         - fold
         - outVal, bufsize = [lookup 4 5 8 3], een buffer waarbij in dit voorbeeld, idx[0] = 4, idx[1] = 5, idx[2] = 8, etc..., met als input idx.
-        - outVal, bufsize = [bank <buffernaam> <buffersize>], een buffer waarbij elke index zn eigen inputpin krijgt. Te lezen met [read <buffernaam>]
+          idx wordt naar beneden afgerond naar een heel getal; buiten de tabel altijd clip (de eerste of laatste waarde). De waarden
+          mogen ook parameters en rekenen zijn (vast bij het compileren). In de code editor: `v, n = lookup(idx, 4, 5, 8, 3)`
+        - bufsize = [bank <buffernaam> <buffersize>], een buffer waarbij elke index zn eigen inputpin krijgt. Te lezen met [read <buffernaam>].
+          bank declareert de buffer zelf (een aparte [buffer] met dezelfde naam is een fout). In de code editor: `bank("seq", 8, a, b)`
+          (eerst de grootte, dan de ingangen; de rest blijft open)
     * GUI bedienings objecten:
         * slider
         * potmeter

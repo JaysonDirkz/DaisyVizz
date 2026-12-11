@@ -122,6 +122,27 @@ check("mc-boxes: kanalen als getallen, mc.split met [genummerde] uitgangen",
 g = text_to_graph("dac(0) = mc.combine(adc(0), adc(1))\n").graph
 check("mc.combine: het aantal ingangen volgt uit de aanroep",
       [n["args"] for n in g.nodes.values() if TYPES[n["type"]]["name"] == "mc.combine"] == [[2.0]])
+g = text_to_graph('v, n = lookup(adc(0), 4, 5, 8, 3)\ndac(0) = v\ndac(1) = n\nbank("seq", 4, adc(1), , 2)\ndac(2) = read("seq", adc(2))\n').graph
+check("lookup(idx, waarden) en bank(naam, grootte, ingangen): de grootte staat vooraan, lege plekken achteraan blijven open",
+      sorted((TYPES[n["type"]]["name"], tuple(n["args"])) for n in g.nodes.values() if TYPES[n["type"]]["name"] in ("lookup", "bank")) == [("bank", ("seq", 4.0)), ("lookup", (4.0, 5.0, 8.0, 3.0))]
+      and sorted(l[2] for l in g.links if TYPES[g.nodes[l[1]]["type"]]["name"] == "bank") == [0, 2], names(g))
+g = text_to_graph("param fb = 0.5\ndac(0) = lookup(adc(0), 1, fb * 2)\n").graph
+check("lookup: een parameter in de waarden", [n["args"] for n in g.nodes.values() if TYPES[n["type"]]["name"] == "lookup"] == [[1.0, {"expr": "fb*2"}]]
+      and not str(program(g)).startswith("fout"), program(g))
+for t_, frag in (('dac(0) = lookup(adc(0))\n', "geef de waarden"), ('bank("seq")\n', "grootte"), ('bank("seq", 2, adc(0), adc(1), adc(2))\n', "2 plekken"),
+                 ('bank("seq", x)\n', "grootte"), ('bank("seq", 4, a: adc(0))\n', "bij naam")):
+    try:
+        text_to_graph(t_); msg = ""
+    except TextError as e:
+        msg = str(e)
+    check(f"code editor weigert {t_.strip()}", frag in msg, msg)
+g = Graph()
+a_ = g.add_node("adc", [0], (0, 0)); lk_ = g.add_node("lookup", [4.0, 5.0], (0, 60)); g.connect(a_, lk_, 0)
+g.connect(lk_, g.add_node("dac", [0], (0, 120)), 0); g.connect(lk_, g.add_node("dac", [1], (60, 120)), 0, 1)
+bk_ = g.add_node("bank", ["seq", 5.0], (200, 60)); g.connect(g.add_node("adc", [1], (200, 0)), bk_, 1)
+g.connect(g.add_node("adc", [2], (260, 0)), bk_, 4)
+rd_ = g.add_node("read", ["seq"], (200, 120)); g.connect(a_, rd_, 0); g.connect(rd_, g.add_node("dac", [2], (200, 180)), 0)
+roundtrip(g, "lookup en bank: heen en terug")
 g = text_to_graph("dac(0) = add(adc(0))\ndac(1) = if(adc(1), , 2)\n").graph
 check("operatoren als functie met open ingangen", sorted(names(g).values()) == ["+", "?", "adc", "adc", "dac", "dac"])
 g = text_to_graph("// commentaar\n\n   dac(0) = dsy.svf(\n  adc(0),\n  300)   // na de regel\n").graph
@@ -373,7 +394,7 @@ check("for: een ander aantal houdt de boxes binnenin", set(lb2.graph.nodes) == s
       and sorted(names(flatten(lb2.graph)[0]).values()).count("dsy.svf") == 6)
 for label, txt in [
         ("genest", "s = 0\nfor i in 0..3 {\n    for j in 0..i + 1 {\n        s = s + adc(j) * (i + 1)\n    }\n}\ndac(0) = s\n"),
-        ("loop in een sub", "sub bank(x) {\n    acc = 0\n    for k in 0..3 {\n        acc = acc + dsy.svf(x, 100 * (k + 1))\n    }\n    return acc\n}\ndac(0) = bank(adc(0))\n"),
+        ("loop in een sub", "sub filterbank(x) {\n    acc = 0\n    for k in 0..3 {\n        acc = acc + dsy.svf(x, 100 * (k + 1))\n    }\n    return acc\n}\ndac(0) = filterbank(adc(0))\n"),
         ("sub in een loop", "sub half(x) {\n    return x * 0.5\n}\nfor i in 0..4 {\n    dac(i) = half(adc(i))\n}\n"),
         ("0 keer: de waarde gaat er ongewijzigd door", "m = adc(0)\nfor i in 0..0 {\n    m = m * 2\n}\ndac(0) = m\n"),
         ("alleen lezen van buiten", "g = adc(9)\nfor i in 2..6 {\n    dac(i) = adc(i) * g\n}\n")]:

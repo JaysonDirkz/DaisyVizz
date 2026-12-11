@@ -34,7 +34,12 @@ def main():
         if n.get("dsp") and n["strs"]:
             ins.insert(0, " ".join(d["name"] for d in n["strs"]) + " (buffer)")
         return f"| `{n['name']}` | {also} | {', '.join(ins)} | {doc} |"
-    L += [row(n) for n in spec["nodes"] if not n.get("dsp") and not n.get("internal")]   # interne nodes (midi.bind) maakt de editor zelf
+    from compiler import BANK, LOOKUP_NODE                  # alleen in de editor (niet in nodes.json): na mc.read, bij de buffers
+    for n in spec["nodes"]:
+        if not n.get("dsp") and not n.get("internal"):        # interne nodes (midi.bind) maakt de editor zelf
+            L.append(row(n))
+            if n["name"] == "mc.read":
+                L += [row(LOOKUP_NODE).replace("| idx |", "| idx, w0 w1 ... (waarden) |"), row(BANK).replace("| `bank` |  |  |", "| `bank` |  | naam, grootte = 8 (een ingang per plek) |")]
     L.append("")
     L.append("Alle waarden zijn float32; de graph draait per sample (samplerate, standaard 48 kHz), dus `z` is een sample vertraging en `phasor`/`lfo`/`sin` "
              "werken in Hz van het audiosignaal. Audio-ingangen `adc` en -uitgangen `dac` zijn -1..1. Waar = 1, onwaar = 0; elke waarde ongelijk aan 0 is waar. MIDI-kanalen zijn 0..15, "

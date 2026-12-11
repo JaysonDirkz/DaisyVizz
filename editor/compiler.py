@@ -57,6 +57,26 @@ PARAM = dict(COMMENT, id=-4, cname="PARAM", name="param", aliases=[], kind="para
                  "gebruikt waar een getal mag ([* fb], wrap(, , fb)), ook in subpatches. Heeft een uitgang, zoals een constante")
 TYPES[PARAM["id"]] = PARAM
 LOOKUP["param"] = PARAM                            # alleen om een opgeslagen patch te laden; typen gaat met [naam waarde]
+# lookup en bank: ook alleen in de editor. De compiler klapt ze open tot gewone nodes (buffer, write, read, const), zie
+# macro_sub(); de MCU kent ze niet, dus de type-id's van de MCU blijven gelijk.
+LOOKUP_MAX = 128                                   # hoogstens zoveel waarden in een lookup
+BANK_MAX = 64                                      # hoogstens zoveel ingangen (plekken) in een bank
+LOOKUP_NODE = dict(COMMENT, id=-5, cname="LOOKUP", name="lookup", aliases=[], kind="macro", strs=[], nums=[],
+                   inputs=[{"name": "idx", "default": 0, "arg": False,
+                            "doc": "plek in de tabel (afgerond naar beneden; buiten de tabel de eerste of laatste waarde)"}],
+                   outs=[{"name": "waarde", "doc": "de waarde op plek idx"}, {"name": "grootte", "doc": "het aantal waarden"}],
+                   doc="vaste tabel: lookup 4 5 8 3 geeft bij idx 0 de 4, bij idx 1 de 5, enz. De waarden mogen ook parameters en "
+                       "rekenen zijn (vast bij het compileren); idx wordt naar beneden afgerond, buiten de tabel de eerste of laatste waarde",
+                   out="de waarde op plek idx, en het aantal waarden")
+TYPES[LOOKUP_NODE["id"]] = LOOKUP_NODE
+LOOKUP["lookup"] = LOOKUP_NODE
+BANK = dict(COMMENT, id=-6, cname="BANK", name="bank", aliases=[], kind="macro", inputs=[], outs=[],
+            strs=[{"name": "naam"}], nums=[{"name": "grootte", "default": 8}],
+            doc="buffer met een ingang per plek: bank naam 8 maakt buffer naam van 8 plekken en schrijft elke sample ingang k op "
+                "plek k. Lees hem met read naam (of mc.read, dsy.looper, ...); een aparte buffer met dezelfde naam mag niet",
+            out="de grootte van de buffer")
+TYPES[BANK["id"]] = BANK
+LOOKUP["bank"] = BANK
 SYSTEM_CONSTS = {"samplerate": 48000.0, "blocksize": 48.0}   # namen die in een parameter of argument altijd bestaan
 MAX_LOOP = 256                                     # hoogstens zoveel kopieen per loop-box
 LOOP_MUL = 1000                                    # nummering van de kopieen in de platte graph
@@ -333,6 +353,75 @@ def mc_channels(node, spec) -> list:
     return nums or [0]
 
 
+def macro_error(spec, args, partial=False):
+    """Melding als de argumenten van een lookup- of bank-box niet kloppen, anders None. Een uitdrukking (parameter) mag bij de
+    waarden van lookup; partial: de box wordt nog getypt (een ontbrekende naam meldt de compiler later)."""
+    strs = [a for a in args if isinstance(a, str)]
+    nums = [a for a in args if not isinstance(a, str)]
+    if spec is LOOKUP_NODE:
+        if strs:
+            return "lookup: alleen getallen (of parameters), bijv. lookup 4 5 8 3"
+        if not nums and not partial:
+            return "lookup: geef de waarden, bijv. lookup 4 5 8 3"
+        if len(nums) > LOOKUP_MAX:
+            return f"lookup: hoogstens {LOOKUP_MAX} waarden"
+        if any(a is None for a in nums):
+            return "lookup: geen lege plekken in de waarden"
+        return None
+    if spec is BANK:
+        if args and not isinstance(args[0], str):
+            return "bank: eerst de naam, bijv. bank seq 8"
+        err = strs_error(spec, strs) if (strs or not partial) else None
+        if err:
+            return err
+        if len(nums) > 1:
+            return "bank: naam en grootte, bijv. bank seq 8"
+        if nums and (is_expr(nums[0]) or nums[0] is None or nums[0] != int(nums[0]) or not 1 <= nums[0] <= BANK_MAX):
+            return f"bank: grootte 1 t/m {BANK_MAX} (een heel getal)"
+    return None
+
+
+def bank_size(node) -> int:
+    nums = [a for a in node["args"] if not isinstance(a, str)]
+    try:
+        v = int(nums[0]) if nums else int(BANK["nums"][0]["default"])
+    except (TypeError, ValueError):
+        v = int(BANK["nums"][0]["default"])
+    return max(1, min(BANK_MAX, v))
+
+
+def macro_sub(node, fid=0):
+    """De nodes waar een lookup- of bank-box uit bestaat, als subpatch (inlets/outlets op nummer). De waarden van lookup moeten al
+    uitgerekend zijn (flatten); in walk_fids telt alleen het aantal nodes. lookup gebruikt een eigen buffer (lookup.<fid>):
+    een write per waarde (vaste plek en waarde: die draaien een keer per blok) en een read met clip."""
+    spec = TYPES[node["type"]]
+    g = Graph()
+    if spec is LOOKUP_NODE:
+        vals = [a if isinstance(a, (int, float)) else 0.0 for a in node["args"] if not isinstance(a, str)] or [0.0]
+        name = f"lookup.{fid}"
+        inl, o0, o1 = g.add_node("inlet", [0.0]), g.add_node("outlet", [0.0]), g.add_node("outlet", [1.0])
+        b = g.add_node("buffer", [name, float(len(vals))])
+        g.connect(b, o1, 0)
+        for k, v in enumerate(vals):
+            w = g.add_node("write", [name])
+            g.connect(g.add_node("const", [float(k)]), w, 0)
+            g.connect(g.add_node("const", [float(v)]), w, 1)
+        r = g.add_node("read", [name])
+        g.connect(inl, r, 0)
+        g.connect(r, o0, 0)
+    else:                                              # bank naam n: buffer naam n, ingang k schrijft op plek k
+        name = next((a for a in node["args"] if isinstance(a, str)), "")
+        n = bank_size(node)
+        o = g.add_node("outlet", [0.0])
+        g.connect(g.add_node("buffer", [name, float(n)]), o, 0)
+        for k in range(n):
+            inl = g.add_node("inlet", [float(k)])
+            w = g.add_node("write", [name])
+            g.connect(g.add_node("const", [float(k)]), w, 0)
+            g.connect(inl, w, 1)
+    return g
+
+
 def port_nr(node):
     """Het nummer van een inlet/outlet ([in 0 naam]: het eerste getal in de args), of None (oude patch, nog niet genummerd)."""
     v = next((a for a in node["args"] if isinstance(a, (int, float)) and not isinstance(a, bool)), None)
@@ -386,6 +475,8 @@ def n_inputs_of(node, spec) -> int:
         return len(ports_of(node["sub"], "inlet"))
     if mc_role(spec) == "combine":
         return int(node["args"][0]) if node["args"] else int(spec["args"][0]["default"])
+    if spec is BANK:
+        return bank_size(node)
     return len(spec["inputs"])
 
 
@@ -482,6 +573,8 @@ def arg_slots(spec) -> list:
 
 
 def max_args(spec) -> int:
+    if spec is LOOKUP_NODE:
+        return LOOKUP_MAX
     role = mc_role(spec)
     if role == "combine":
         return 1
@@ -493,6 +586,8 @@ def max_args(spec) -> int:
 
 
 def arg_names(spec) -> list:
+    if spec is LOOKUP_NODE:
+        return ["w0", "w1", "..."]
     role = mc_role(spec)
     if role == "combine":
         return [spec["args"][0]["name"]]
@@ -809,6 +904,11 @@ class Graph:
             if err:
                 raise GraphError(err, uid)
             return [to_raw(inp["default"]) for inp in spec["inputs"]], None
+        if spec["kind"] == "macro":
+            err = macro_error(spec, args)
+            if err:
+                raise GraphError(err, uid)
+            return [to_raw(inp["default"]) for inp in spec["inputs"]], None
         if len(args) > max_args(spec):
             raise GraphError(f"'{spec['name']}' heeft maar {max_args(spec)} argument(en)", uid)
         strs, args = split_args(args)
@@ -897,7 +997,7 @@ def flatten(root: "Graph", prov=None):
     Geeft (platte graph, {nummer van een box in een subpatch: nummer van de patcher-box op het hoogste niveau}).
     Een draad met een vaste vertraging blijft vertraagd, ook als hij via een inlet of outlet loopt.
     prov (een dict): vult platte draad -> [(id(graph), draad), ...]: de draden in de (sub)graphs waar hij uit bestaat."""
-    if not any(TYPES[n["type"]]["kind"] in ("sub", "comment", "loop", "expr", "param") or any(is_expr(a) for a in n["args"])
+    if not any(TYPES[n["type"]]["kind"] in ("sub", "comment", "loop", "expr", "param", "macro") or any(is_expr(a) for a in n["args"])
                for n in root.nodes.values()):
         if prov is not None:
             for l in root.links:
@@ -990,6 +1090,17 @@ def flatten(root: "Graph", prov=None):
                     copies.append(c)
                     build(c)
                 ctx.children[u] = copies
+            elif kind == "macro":                              # lookup/bank: klapt open tot buffer, write, read en constanten
+                f = fid(ctx, u)
+                try:
+                    args = [arg_value(a, ctx.env) if is_expr(a) else a for a in n["args"]]
+                except GraphError as e:
+                    raise GraphError(f"{TYPES[n['type']]['name']}: {e}", f)
+                err = macro_error(TYPES[n["type"]], args)
+                if err:
+                    raise GraphError(err, f)
+                ctx.children[u] = Ctx(macro_sub(dict(n, args=args), f), f, ctx, u, top, ctx.env)
+                build(ctx.children[u])
             elif kind == "param":                              # een parameter: een constante met zijn waarde (met een draad)
                 if not any(l[0] == u for l in ctx.g.links):
                     continue
@@ -1012,7 +1123,7 @@ def flatten(root: "Graph", prov=None):
         """De echte box (en uitgang) die uiteindelijk de waarde levert, door inlets en patcher-uitgangen heen, en de draden
         waar dat langs ging: (box, uitgang, [(ctx, draad), ...])."""
         sp = TYPES[ctx.g.nodes[u]["type"]]
-        if sp["kind"] not in ("sub", "port", "loop", "expr"):
+        if sp["kind"] not in ("sub", "port", "loop", "expr", "macro"):
             return (fid(ctx, u), out, [])
         if (id(ctx), u, out) in seen:
             return None
@@ -1027,7 +1138,7 @@ def flatten(root: "Graph", prov=None):
             link = next((l for l in ctx.parent.g.links if l[1] == ctx.puid and l[2] == k), None)
             r = resolve(ctx.parent, link[0], ctx.parent.g.outlet_of(link), seen) if link else None
             return r and (r[0], r[1], r[2] + [(ctx.parent, link)])
-        if sp["kind"] in ("sub", "expr"):
+        if sp["kind"] in ("sub", "expr", "macro"):
             child, outs = ctx.children[u], ports_of(ctx.children[u].g, "outlet")
             if out >= len(outs):
                 return None
@@ -1055,7 +1166,7 @@ def flatten(root: "Graph", prov=None):
     def wire(ctx):
         for link in ctx.g.links:
             s, d, slot = link
-            if TYPES[ctx.g.nodes[d]["type"]]["kind"] in ("sub", "port", "loop", "expr"):
+            if TYPES[ctx.g.nodes[d]["type"]]["kind"] in ("sub", "port", "loop", "expr", "macro"):
                 continue
             src = resolve(ctx, s, ctx.g.outlet_of(link), set())
             if src is None:
@@ -2442,6 +2553,9 @@ def walk_fids(g: Graph, base=None, env=None):
     for u, n in g.nodes.items():
         f = u if base is None else (base + 1) * FLAT_BASE + u
         yield f, n
+        if TYPES[n["type"]]["kind"] == "macro":              # lookup/bank: de nodes waar hij uit bestaat (zelfde nummers als flatten)
+            yield from walk_fids(macro_sub(n, f), f, env)
+            continue
         if n.get("sub") is None:
             continue
         if TYPES[n["type"]]["kind"] != "loop":

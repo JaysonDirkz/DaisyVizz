@@ -387,6 +387,58 @@ def test_midi_in():
     h.close()
 
 
+def test_lookup_bank():
+    """lookup (vaste tabel, idx naar beneden afgerond, clip) en bank (een ingang per plek in een buffer), op de echte kern."""
+    from compiler import pack_patch, unpack_patch, PATCH_OFF
+    g = Graph()
+    g.add_node("param", ["fb", 0.25])                         # een parameter, gebruikt in een waarde van lookup
+    a = g.add_node("adc", [0])
+    lk = g.add_node("lookup", [4.0, 5.0, {"expr": "fb*32"}, 3.0]); g.connect(a, lk, 0)
+    g.connect(lk, g.add_node("dac", [0]), 0); g.connect(lk, g.add_node("dac", [1]), 0, 1)
+    bk = g.add_node("bank", ["seq", 3.0])
+    g.connect(g.add_node("adc", [1]), bk, 0); g.connect(g.add_node("adc", [2]), bk, 2)   # plek 1 open: 0
+    g.connect(bk, g.add_node("dac", [2]), 0)
+    r = g.add_node("read", ["seq"]); g.connect(g.add_node("adc", [3]), r, 0); g.connect(r, g.add_node("dac", [3]), 0)
+    h, dev, c = setup(g)
+    h.adc(0, [-1.0, 0.0, 0.9, 1.0, 2.0, 2.99, 3.0, 9.0]); h.adc(1, [10.0] * 8); h.adc(2, [30.0] * 8); h.adc(3, [0.0, 1.0, 2.0, 5.0, -2.0, 0.0, 1.0, 2.0])
+    o = h.run(8)
+    ok("lookup: waarden met afronden naar beneden en clip (parameter fb*32 = 8)", o[0] == [4.0, 4.0, 4.0, 5.0, 8.0, 8.0, 3.0, 3.0], str(o[0]))
+    ok("lookup: tweede uitgang = aantal waarden", o[1] == [4.0] * 8, str(o[1]))
+    ok("bank: uitgang = grootte", o[2] == [3.0] * 8, str(o[2]))
+    ok("bank: read seq leest de ingangen (open plek = 0, buiten de buffer clip)", o[3][1:] == [0.0, 30.0, 30.0, 10.0, 10.0, 0.0, 30.0], str(o[3]))
+    ok("geen fouten van de MCU", not h.of("ERROR"))
+    meta = bytearray(full_meta_flat(c, dev))                  # terug uit de MCU: met de patch in de meta komen lookup en bank terug
+    pk = pack_patch(g, c, dev._s.bufs)
+    meta[PATCH_OFF:PATCH_OFF + len(pk)] = pk
+    send_meta(h, bytes(meta))
+    d = get_dump(h)
+    dev2, _ = connect(h)
+    dev2.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
+    g2 = dev2.recall(unpack_patch(bytes(d["meta"])), bytes(d["prog"][:d["plen"]]), d["cells"])
+    names = sorted(TYPES[n["type"]]["name"] for n in g2.nodes.values())
+    ok("recall: lookup en bank komen terug, zelfde programma", "lookup" in names and "bank" in names
+       and dev2.compile(g2, dry=True).program == c.program, str(names))
+    dev3, _ = connect(h)                                     # zonder de patch: gewone boxes die hetzelfde doen
+    g3 = dev3.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(full_meta_flat(c, dev)), d.get("ctrl", 0))
+    by = {}
+    for n in g3.nodes.values():
+        by.setdefault(TYPES[n["type"]]["name"], []).append(n["args"])
+    ok("adopt zonder patch: buffers, writes en reads", len(by.get("buffer", [])) == 2 and len(by.get("write", [])) == 7
+       and len(by.get("read", [])) == 2, str({k: len(v) for k, v in by.items()}))
+    for bad, frag in ((lambda g: (g.add_node("bank", ["x", 4.0]), g.add_node("buffer", ["x", 4.0])), "al gedeclareerd"),
+                      (lambda g: g.add_node("lookup", []), "geef de waarden"),
+                      (lambda g: g.add_node("lookup", [1.0, {"expr": "onbekend"}]), "lookup:"),
+                      (lambda g: g.add_node("bank", ["x", 100.0]), "grootte 1 t/m 64"),
+                      (lambda g: g.add_node("bank", []), "geef een naam")):
+        gb = Graph(); bad(gb)
+        try:
+            dev2.compile(gb, dry=True); msg = ""
+        except Exception as e:                                                                  # noqa: BLE001
+            msg = str(e)
+        ok(f"foutmelding: {frag}", frag in msg, msg)
+    h.close()
+
+
 def test_patch_in_meta():
     """De complete patch (subpatch met naam) gaat via META_WRITE naar de Daisy, overleeft SAVE + herstart en komt via DUMP terug."""
     from compiler import pack_patch, unpack_patch, PATCH_OFF
@@ -1333,7 +1385,7 @@ def test_block_diff(n_graphs=40):
 
 
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core, test_block_diff):
+    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core, test_block_diff):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

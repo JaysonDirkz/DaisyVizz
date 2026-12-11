@@ -45,7 +45,7 @@ import dropfiles
 import subfiles
 from canvas import (ALIGN_MENU, BOX_ROUND, IO_GAP_Y, IO_R, CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions, wire_shape)
 from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WIDGETS, arg_names, build_mc_table, flatten, pack_patch,
-                      patch_offset, sub_name, to_raw, unpack_patch, walk_fids)
+                      patch_offset, sub_name, to_raw, unpack_patch, walk_fids, macro_sub)
 from link import SerialLink, list_port_names, list_port_labels
 import protocol as proto
 from protocol import SPEC
@@ -1869,7 +1869,8 @@ class Editor:
         """% van een blok voor een box in de huidige weergave; een patcher telt alles erin op. None: geen instructies."""
         f = self.cv.fid(uid)
         n = self.cv.graph.nodes[uid]
-        fids = [f] + ([g for g, _ in walk_fids(n["sub"], f)] if n.get("sub") is not None else [])
+        sub = n.get("sub") if n.get("sub") is not None else (macro_sub(n, f) if TYPES[n["type"]]["kind"] == "macro" else None)
+        fids = [f] + ([g for g, _ in walk_fids(sub, f)] if sub is not None else [])   # lookup/bank: de nodes waar hij uit bestaat
         vals = [self.prof[g] for g in fids if g in self.prof]
         return sum(vals) if vals else None
 

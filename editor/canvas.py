@@ -19,7 +19,7 @@ from compiler import LEARN_WIDGETS, is_expr, midi_bind, number_ports, port_nr, s
 from textmode import TextError, box_from_text, box_to_text, code_subpatch, expr_graph
 import subfiles
 from compiler import PARAM, SYSTEM_CONSTS, copy_def, rename_name, subst_expr, walk_patchers
-from compiler import GraphError, eval_expr
+from compiler import GraphError, eval_expr, macro_error
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, visible_inputs
 from protocol import SPEC
 import router
@@ -218,6 +218,10 @@ def _parse_own(text, loopvars=()):
             raise BoxTextError(f"{name}: te veel getallen")
     if mc_role(spec):
         err = mc_args_error(spec, args, partial=True)
+        if err:
+            raise BoxTextError(err)
+    if spec["kind"] == "macro":                      # lookup, bank
+        err = macro_error(spec, args, partial=True)
         if err:
             raise BoxTextError(err)
     if len(args) > m:

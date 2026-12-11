@@ -788,6 +788,26 @@ cv.begin_edit(sp); cv.commit_edit("mc.split 1")
 check("mc.split 1 1 -> 1: draad van de weggevallen uitgang vervalt", not any(l[0] == sp for l in cv.graph.links))
 check("... en geeft een structuurevent", ("structure",) in cv.pop_events())
 
+# ---- lookup en bank: alleen in de editor, de compiler klapt ze open tot buffer/write/read ----------------------------------
+check("lookup 4 5 8 3 wordt geparsed", parse_box_text("lookup 4 5 8 3")[1] == [4, 5, 8, 3])
+check("lookup met een parameter als waarde", parse_box_text("lookup 1 fb", ["fb"])[1] == [1, {"expr": "fb"}])
+check("lookup met tekst geweigerd", perr("lookup a") is not None)
+check("bank seq 8 wordt geparsed", parse_box_text("bank seq 8")[1] == ["seq", 8])
+for t_ in ("bank 8", "bank seq 0", "bank seq 65", "bank seq 2.5", "bank seq 3 4"):
+    check(f"{t_} geweigerd", perr(t_) is not None)
+check("suggesties: lookup en bank", suggestions("lookup")[0][0] == "lookup" and suggestions("bank")[0][0] == "bank")
+cv = Canvas()
+lk = make(cv, "lookup 4 5 8 3", 100, 60)
+bk = make(cv, "bank seq 4", 300, 60)
+check("lookup: 1 ingang en 2 uitgangen (waarde, grootte)", cv.n_inputs(lk) == 1 and cv.n_outlets(lk) == 2)
+check("bank seq 4: 4 ingangen en 1 uitgang", cv.n_inputs(bk) == 4 and cv.n_outlets(bk) == 1)
+for i in range(4):
+    cv.graph.connect(make(cv, "1", 250 + 60 * i, 0), bk, i)
+cv.pop_events()
+cv.begin_edit(bk); cv.commit_edit("bank seq 2")
+check("bank seq 4 -> 2: draden op de weggevallen ingangen vervallen", sorted(l[2] for l in cv.graph.links if l[1] == bk) == [0, 1])
+check("bank en lookup compileren", bool(D3().compile(cv.graph, dry=True).program))
+
 # ---- draad slepen van een ingang naar een uitgang ----------------------------------------------------------------
 cv = Canvas()
 src = make(cv, "adc 0", 100, 60); dst = make(cv, "abs", 100, 200); sp = make(cv, "mc.split 1", 300, 60)
