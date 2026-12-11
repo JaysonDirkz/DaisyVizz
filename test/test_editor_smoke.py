@@ -1351,11 +1351,21 @@ fake.keys_down, fake.pressed = set(CTRL), {editor.KEY_T}; eds.frame(); fake.keys
 check("Ctrl+T vanuit split: terug naar de nodes", eds.view == "nodes" and fake.config["text_area"].get("show") is False
       and fake.config["area"].get("width") == -1)
 
-# darkmode-schakelaar: canvaskleuren wisselen en de keuze wordt onthouden
+# kleurmodi (licht, donker, geel, groen): canvaskleuren wisselen en de keuze wordt onthouden
 check("standaard licht, typcursor zwart", editor.BG == editor.PALETTES["licht"]["BG"] and editor.CURSOR == (0, 0, 0, 255))
 edk = editor.Editor(); edk.build(); edk.link = None
 edk.cv.new_box(40, 40); edk.cv.commit_edit("slider")
-edk.set_dark(True)
+check("menu: een item per kleurmodus", list(edk.mode_items) == ["licht", "donker", "geel", "groen"])
+for m_ in ("geel", "groen"):
+    edk.set_mode(m_)
+    fake.draws.clear(); edk.draw()
+    bgs = [d[2].get("fill") for d in fake.draws if d[0] == "draw_rectangle" and d[2].get("parent") == "canvas"]
+    check(m_ + ": eigen achtergrond en boxen", editor.BG == editor.PALETTES[m_]["BG"] and bgs[:1] == [editor.PALETTES[m_]["BG"]]
+          and {editor.PALETTES[m_]["BOX_FILL"], editor.PALETTES[m_]["BOX_SEL_FILL"]} & set(bgs), bgs[:3])
+    check(m_ + ": alleen deze modus aangevinkt", [m for m, i in edk.mode_items.items() if fake.values.get(i)] == [m_])
+    check(m_ + ": bewaard in de voorkeuren", editor.load_prefs() == {"mode": m_})
+check("groen: geen witte vlakken op het canvas", not any(d[2].get("fill") == editor.WHITE for d in fake.draws if d[2].get("parent") == "canvas"))
+edk.set_mode("donker")
 fake.draws.clear(); edk.draw()
 bgs = [d[2].get("fill") for d in fake.draws if d[0] == "draw_rectangle" and d[2].get("parent") == "canvas"]
 check("donker: donkere achtergrond en boxen", editor.BG == editor.PALETTES["donker"]["BG"] and bgs[:1] == [editor.PALETTES["donker"]["BG"]]
@@ -1363,13 +1373,20 @@ check("donker: donkere achtergrond en boxen", editor.BG == editor.PALETTES["donk
 check("donker: geen witte vlakken op het canvas", not any(d[2].get("fill") == editor.WHITE for d in fake.draws if d[2].get("parent") == "canvas"))
 check("donker: typcursor licht (zichtbaar op de donkere box)", editor.CURSOR == editor.PALETTES["donker"]["CURSOR"])
 with open(editor.PREFS_PATH, encoding="utf-8") as f_:
-    check("keuze bewaard in de voorkeuren", json.load(f_) == {"dark": True})
+    check("keuze bewaard in de voorkeuren", json.load(f_) == {"mode": "donker"})
 edk2 = editor.Editor()
-check("volgende start: weer donker", edk2.dark is True and editor.BG == editor.PALETTES["donker"]["BG"])
-edk2.set_dark(False)
-check("terug naar licht", editor.BG == editor.PALETTES["licht"]["BG"] and editor.load_prefs() == {"dark": False})
+check("volgende start: weer donker", edk2.mode == "donker" and editor.BG == editor.PALETTES["donker"]["BG"])
+edk2.set_mode("licht")
+check("terug naar licht", editor.BG == editor.PALETTES["licht"]["BG"] and editor.load_prefs() == {"mode": "licht"})
+editor.save_prefs({"dark": True, "split_code_w": 0.4})                       # oude voorkeuren (van voor de kleurmodi)
+edk3 = editor.Editor()
+check("oude voorkeur dark: true -> donker", edk3.mode == "donker" and editor.BG == editor.PALETTES["donker"]["BG"])
+edk3.set_mode("geel")
+check("oude sleutel dark vervalt, de rest blijft", editor.load_prefs() == {"split_code_w": 0.4, "mode": "geel"})
+editor.save_prefs({"mode": "paars"})
+check("onbekende modus in de voorkeuren: licht", editor.Editor().mode == "licht")
 editor.PREFS_PATH = os.path.join(tempfile.mkdtemp(), "nee", "prefs.json")   # map bestaat niet: niet bewaren, geen fout
-edk2.set_dark(False)
+edk3.set_mode("licht")
 check("voorkeuren niet te schrijven: geen fout", editor.load_prefs() == {})
 # ---- parameters in de editor: hernoemen, opslaan, code editor, uitklappen, undo ------------------------------------------
 ed = editor.Editor(); ed.build(); ed.link = FakeLink(); ed.link.events.put(("pong", PONG)); ed.poll_events(); cv = ed.cv
@@ -1473,8 +1490,10 @@ check("opslaan meldt wat niet synchroon is", "niet synchroon: echo (het bestand 
 eds.load()
 check("laden meldt het ook", "niet synchroon: echo" in eds.note, eds.note)
 
-for pal in editor.PALETTES.values():
-    check("palet compleet: " + ("licht" if pal is editor.PALETTES["licht"] else "donker"), set(pal) == set(editor.PALETTES["licht"]))
+for name, pal in editor.PALETTES.items():
+    check("palet compleet: " + name, set(pal) == set(editor.PALETTES["licht"])
+          and set(pal["IO_FILL"]) == set(pal["IO_LINE"]) == set(editor.PALETTES["licht"]["IO_FILL"]))
+check("elke kleurmodus heeft een palet en een menu-item", [m for m, _ in editor.COLOR_MODES] == list(editor.PALETTES))
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

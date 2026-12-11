@@ -30,7 +30,7 @@ DaisyVizz heeft zelf geen submodules: je project levert libDaisy (en eventueel D
 
 ## Bediening
 Nieuw: **Ctrl+Z / Ctrl+Y** (ongedaan maken, 100 stappen; een schuifstand telt niet mee), **Ctrl+A**, pijltjestoetsen (Shift = 10), uitlijnen en verdelen (menu), **F** = alles in beeld, uitleg bij een box na 0,7 s stilhouden, **F1** = hulpvenster met sneltoetsen en alle nodes doorzoekbaar,
-een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen los van zijn draden. De statusregel toont verbonden/niet verbonden, de belasting van de MCU en overruns; foutmeldingen blijven rood staan tot de fout weg is. Kleuren volgen Cycling '74 Max (licht patcher-vlak, lichte boxen, donkere draden, blauwe selectie, zwarte typcursor). **View > Dark Mode** zet het canvas donker (en de typcursor licht); de editor onthoudt die keuze in `~/.daisyvizz.json`.
+een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen los van zijn draden. De statusregel toont verbonden/niet verbonden, de belasting van de MCU en overruns; foutmeldingen blijven rood staan tot de fout weg is. Kleuren volgen Cycling '74 Max (licht patcher-vlak, lichte boxen, donkere draden, blauwe selectie, zwarte typcursor). In **View** kies je de kleurmodus van het canvas: **Light**, **Dark** (donker, typcursor licht), **Yellow** (crèmekleurig papier, donkerbruine tekst) of **Green** (zwart met groene tekst, zoals een oude terminal); de editor onthoudt die keuze in `~/.daisyvizz.json`.
 - **N**: nieuwe box op de muispositie (is een draad geselecteerd, dan komt de box midden op die draad en wordt erin geplaatst). Typ de naam en eventueel argumenten, bijvoorbeeld `0.8` (een los getal is een constante), `clip 0 0.5`,
   `+ 3`, `map 0 1 -1 1`, `adc 1`, `dac 0`, `slider 0 10`, `num`. Enter bevestigt, Esc annuleert. Ongeldige tekst blijft open met een melding;
   klik je ernaast, dan vervalt ongeldige tekst.
@@ -84,7 +84,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   (het punt onder de muis blijft staan). De schuifbalken groeien mee met de boxes.
 - **Tekstveld**: cursor en selectie met de muis (ook na opnieuw klikken in het veld: het veld ligt in een eigen venstertje boven het canvas), Ctrl+A selecteert alles; het veld groeit mee met wat je typt en elke keer dat je opnieuw bewerkt werkt het weer.
 - **Menubalk** (Engelse namen): **File** (Open..., Load, Save, Save As...), **Edit** (Undo, Redo, New Box, Encapsulate,
-  Align / Distribute), **View** (Nodes / Code / Split, Next View, Fit All, Back, Dark Mode, CPU per Box), **Device**
+  Align / Distribute), **View** (Nodes / Code / Split, Next View, Fit All, Back, Light / Dark / Yellow / Green Mode, CPU per Box), **Device**
   (Refresh Ports, Resend Patch, Store on Device Now, Auto-Store on Device, values/s, de overbelastingskeuze), **Help** en
   **Messages**. Rechts in de menubalk staan de bestandsnaam, de poort, *Connect* en de status. Daaronder een regel met de
   IO-balk en de ruimte op de MCU, en een regel met *< Back (Esc)* (alleen in een subpatch), waar je bent en de laatste melding.

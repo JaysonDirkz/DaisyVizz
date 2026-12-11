@@ -168,16 +168,64 @@ PALETTES = {
         "IO_LINE": {"audio": (95, 195, 125, 255), "midi": (175, 135, 245, 255), "learned": (245, 155, 55, 255)},
         "LEARN_A": (200, 140, 40, 255), "LEARN_B": (92, 76, 40, 255),
     },
+    "geel": {                                    # licht: crèmekleurig papier met donkerbruine tekst en draden
+        "BG": (240, 230, 190, 255),
+        "BOX_FILL": (252, 247, 222, 255),
+        "BOX_SEL_FILL": (222, 232, 252, 255),
+        "BOX_LINE": (112, 92, 52, 255),
+        "TEXT": (50, 38, 15, 255),
+        "CURSOR": (40, 30, 10, 255),
+        "WIRE": (82, 64, 32, 255),
+        "SEL": (46, 108, 232, 255),
+        "RED": (204, 42, 42, 255),
+        "GRAY": (132, 116, 84, 255),
+        "ORANGE": (215, 110, 0, 255),
+        "BLOCK_WIRE": (0, 140, 180, 255),
+        "GUIDE": (255, 64, 160, 130),
+        "RUBBER": (46, 108, 232, 40),
+        "GREEN": (36, 150, 70, 255),
+        "SYNC": (170, 110, 0, 255),
+        "TIP_FILL": (255, 252, 235, 255),
+        "WIDGET_FILL": (255, 252, 238, 255),
+        "IO_FILL": {"audio": (220, 236, 200, 255), "midi": (236, 224, 240, 255), "learned": (255, 222, 170, 255)},
+        "IO_LINE": {"audio": (52, 140, 80, 255), "midi": (124, 84, 196, 255), "learned": (214, 120, 20, 255)},
+        "LEARN_A": (255, 200, 90, 255), "LEARN_B": (255, 248, 220, 255),
+    },
+    "groen": {                                   # donker: bijna zwart met fel groene tekst en draden, zoals een oude terminal
+        "BG": (10, 18, 12, 255),
+        "BOX_FILL": (18, 40, 24, 255),
+        "BOX_SEL_FILL": (16, 50, 66, 255),
+        "BOX_LINE": (60, 150, 85, 255),
+        "TEXT": (120, 240, 140, 255),
+        "CURSOR": (170, 255, 180, 255),
+        "WIRE": (80, 200, 110, 255),
+        "SEL": (90, 200, 255, 255),
+        "RED": (245, 96, 96, 255),
+        "GRAY": (80, 140, 95, 255),
+        "ORANGE": (245, 155, 45, 255),
+        "BLOCK_WIRE": (40, 190, 230, 255),
+        "GUIDE": (255, 90, 180, 150),
+        "RUBBER": (90, 200, 255, 50),
+        "GREEN": (150, 255, 120, 255),
+        "SYNC": (220, 200, 60, 255),
+        "TIP_FILL": (20, 44, 28, 255),
+        "WIDGET_FILL": (8, 16, 10, 255),
+        "IO_FILL": {"audio": (24, 70, 36, 255), "midi": (52, 44, 84, 255), "learned": (84, 58, 24, 255)},
+        "IO_LINE": {"audio": (110, 230, 140, 255), "midi": (175, 135, 245, 255), "learned": (245, 155, 55, 255)},
+        "LEARN_A": (200, 140, 40, 255), "LEARN_B": (60, 70, 30, 255),
+    },
 }
+# kleurmodi in het View-menu: (naam in PALETTES, menutekst)
+COLOR_MODES = [("licht", "Light Mode"), ("donker", "Dark Mode"), ("geel", "Yellow Mode"), ("groen", "Green Mode")]
 
 
-def set_palette(dark):
-    """Zet de canvaskleuren (de namen uit PALETTES) op licht of donker."""
-    globals().update(PALETTES["donker" if dark else "licht"])
+def set_palette(mode):
+    """Zet de canvaskleuren (de namen uit PALETTES) op een kleurmodus: licht, donker, geel of groen."""
+    globals().update(PALETTES[mode])
 
 
-set_palette(False)
-PREFS_PATH = os.path.join(os.path.expanduser("~"), ".daisyvizz.json")   # voorkeuren van de editor (nu alleen donker/licht)
+set_palette("licht")
+PREFS_PATH = os.path.join(os.path.expanduser("~"), ".daisyvizz.json")   # voorkeuren van de editor (kleurmodus, breedte van de split)
 
 
 def load_prefs():
@@ -349,8 +397,10 @@ class Editor:
         self.help_open = False
         self._edit_theme = None
         self.prefs = load_prefs()
-        self.dark = bool(self.prefs.get("dark", False))
-        set_palette(self.dark)
+        self.mode = self.prefs.get("mode")
+        if self.mode not in PALETTES:                   # oude voorkeuren hadden alleen "dark": true/false
+            self.mode = "donker" if self.prefs.get("dark") else "licht"
+        set_palette(self.mode)
         self._was_editing = False
         self.log = collections.deque(maxlen=LOG_MAX)   # (tijd, tekst, soort): alle meldingen, voor het meldingenvenster
         self.log_open, self._log_shown, self._log_unseen = False, None, 0
@@ -432,8 +482,10 @@ class Editor:
                     dpg.add_menu_item(label="Fit All", shortcut="F", callback=lambda *_: self.fit_view())
                     dpg.add_menu_item(label="Back", shortcut="Esc", callback=lambda *_: self.do_leave())
                     dpg.add_separator()
-                    self.dark_chk = dpg.add_menu_item(label="Dark Mode", check=True, default_value=self.dark,
-                                                      callback=lambda s, v: self.set_dark(bool(v)))
+                    self.mode_items = {m: dpg.add_menu_item(label=lab, check=True, default_value=m == self.mode,
+                                                            callback=lambda s, a, u: self.set_mode(u), user_data=m)
+                                       for m, lab in COLOR_MODES}
+                    dpg.add_separator()
                     self.prof_chk = dpg.add_menu_item(label="CPU per Box", check=True, default_value=False,
                                                       callback=lambda s, v: self.set_profile(bool(v)))
                 with dpg.menu(label="Device"):
@@ -821,17 +873,23 @@ class Editor:
         """Hoogte (pixels) van het tekstveld: een regel EDIT_H, elke regel meer EDIT_LINE."""
         return EDIT_H + text.count("\n") * EDIT_LINE
 
-    def set_dark(self, on):
-        """Donker of licht canvas; onthouden in de voorkeuren (PREFS_PATH)."""
-        self.dark = on
-        set_palette(on)
+    def set_mode(self, mode):
+        """Kleurmodus van het canvas (licht, donker, geel, groen); onthouden in de voorkeuren (PREFS_PATH)."""
+        self.mode = mode
+        set_palette(mode)
+        for m, item in getattr(self, "mode_items", {}).items():   # een vinkje, ook als de gekozen modus opnieuw is aangeklikt
+            try:
+                dpg.set_value(item, m == mode)
+            except Exception:
+                pass
         if self._edit_theme not in (None, False):          # het tekstveld van een box: thema opnieuw opbouwen met de nieuwe kleuren
             try:
                 dpg.delete_item(self._edit_theme)
             except Exception:
                 pass
             self._edit_theme = None
-        self.prefs["dark"] = on
+        self.prefs.pop("dark", None)
+        self.prefs["mode"] = mode
         save_prefs(self.prefs)
 
     def style_edit_input(self):
@@ -2290,7 +2348,7 @@ class Editor:
                 self.show_code_line(min(hl))               # nieuw geselecteerd in de nodes: de code toont de regel
         self._sel_seen = frozenset(cv.sel)
         err = getattr(self.tm_err, "line", None) if self.tm_err is not None else None
-        key = (n, lh, h, frozenset(hl), err, self.dark)
+        key = (n, lh, h, frozenset(hl), err, self.mode)
         if key == self._gutter_key:
             return
         self._gutter_key = key
