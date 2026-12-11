@@ -77,6 +77,19 @@ BANK = dict(COMMENT, id=-6, cname="BANK", name="bank", aliases=[], kind="macro",
             out="de grootte van de buffer")
 TYPES[BANK["id"]] = BANK
 LOOKUP["bank"] = BANK
+# midi.note: een box voor de laatst ingedrukte noot, met drie uitgangen. Klapt open tot midi.gate, midi.pitch en midi.vel
+# (die de MCU kent); die drie typ je niet meer: een oude patch krijgt bij het laden midi.note met de draad op de goede uitgang.
+MIDI_NOTE = dict(COMMENT, id=-7, cname="MIDI_NOTE", name="midi.note", aliases=[], kind="macro", strs=[], nums=[],
+                 inputs=[{"name": "ch", "default": 0, "arg": True, "doc": "MIDI-kanaal 0..15"}],
+                 outs=[{"name": "gate", "doc": "1 zolang er een noot ingedrukt is, anders 0"},
+                       {"name": "pitch", "doc": "nootnummer 0..127 van de laatst ingedrukte noot; blijft staan na loslaten (laat je een "
+                                                "noot los terwijl er nog een ingedrukt is, dan die noot)"},
+                       {"name": "vel", "doc": "aanslagsterkte 0..1 van de laatste noot-aan"}],
+                 doc="noten op MIDI-kanaal ch (0..15): gate, nootnummer en aanslagsterkte van de laatst ingedrukte noot",
+                 out="gate, pitch en vel")
+TYPES[MIDI_NOTE["id"]] = MIDI_NOTE
+LOOKUP["midi.note"] = MIDI_NOTE
+OLD_NOTE = {"midi.gate": 0, "midi.pitch": 1, "midi.vel": 2}   # oude losse boxes -> uitgang van midi.note
 SYSTEM_CONSTS = {"samplerate": 48000.0, "blocksize": 48.0}   # namen die in een parameter of argument altijd bestaan
 MAX_LOOP = 256                                     # hoogstens zoveel kopieen per loop-box
 LOOP_MUL = 1000                                    # nummering van de kopieen in de platte graph
@@ -368,6 +381,13 @@ def macro_error(spec, args, partial=False):
         if any(a is None for a in nums):
             return "lookup: geen lege plekken in de waarden"
         return None
+    if spec is MIDI_NOTE:
+        if strs or len(nums) > 1:
+            return "midi.note: alleen het kanaal, bijv. midi.note 0"
+        v = nums[0] if nums else None
+        if v is not None and not is_expr(v) and (v != int(v) or not 0 <= v <= 15):
+            return "midi.note: kanaal 0 t/m 15"
+        return None
     if spec is BANK:
         if args and not isinstance(args[0], str):
             return "bank: eerst de naam, bijv. bank seq 8"
@@ -390,9 +410,10 @@ def bank_size(node) -> int:
     return max(1, min(BANK_MAX, v))
 
 
-def macro_sub(node, fid=0):
+def macro_sub(node, fid=0, used=None):
     """De nodes waar een lookup- of bank-box uit bestaat, als subpatch (inlets/outlets op nummer). De waarden van lookup moeten al
-    uitgerekend zijn (flatten); in walk_fids telt alleen het aantal nodes. lookup gebruikt een eigen buffer (lookup.<fid>):
+    uitgerekend zijn (flatten); in walk_fids telt alleen het aantal nodes. used: de uitgangen met een draad (flatten); bij
+    midi.note vallen de andere nodes weg (de nummers van de rest blijven gelijk), zodat een oude midi.pitch hetzelfde programma geeft. lookup gebruikt een eigen buffer (lookup.<fid>):
     een write per waarde (vaste plek en waarde: die draaien een keer per blok) en een read met clip."""
     spec = TYPES[node["type"]]
     g = Graph()
@@ -409,6 +430,16 @@ def macro_sub(node, fid=0):
         r = g.add_node("read", [name])
         g.connect(inl, r, 0)
         g.connect(r, o0, 0)
+    elif spec is MIDI_NOTE:                            # midi.gate, midi.pitch, midi.vel op hetzelfde kanaal
+        ch = next((a for a in node["args"] if a is not None), None)
+        inl = g.add_node("inlet", [0.0])
+        for k, name in enumerate(("midi.gate", "midi.pitch", "midi.vel")):
+            u = g.add_node(name, [ch] if ch is not None else [])
+            g.connect(u, g.add_node("outlet", [float(k)]), 0)
+            if ch is None:                             # kanaal via een draad (of de standaard 0)
+                g.connect(inl, u, 0)
+            if used is not None and k not in used:
+                g.remove_node(u)
     else:                                              # bank naam n: buffer naam n, ingang k schrijft op plek k
         name = next((a for a in node["args"] if isinstance(a, str)), "")
         n = bank_size(node)
@@ -420,6 +451,25 @@ def macro_sub(node, fid=0):
             g.connect(g.add_node("const", [float(k)]), w, 0)
             g.connect(inl, w, 1)
     return g
+
+
+def convert_old_notes(g, deep=False) -> int:
+    """Oude losse midi.gate/midi.pitch/midi.vel-boxes worden midi.note; hun draden komen op uitgang gate, pitch of vel.
+    deep: ook in subpatches (from_dict doet die zelf). Geeft het aantal omgezette boxes."""
+    k = sum(convert_old_notes(n["sub"], True) for n in g.nodes.values() if n.get("sub") is not None) if deep else 0
+    for u, n in g.nodes.items():
+        out = OLD_NOTE.get(TYPES[n["type"]]["name"])
+        if out is None:
+            continue
+        n["type"] = MIDI_NOTE["id"]
+        for l in g.links:
+            if l[0] == u:
+                if out:
+                    g.outlets[l] = out
+                else:
+                    g.outlets.pop(l, None)
+        k += 1
+    return k
 
 
 def port_nr(node):
@@ -985,6 +1035,7 @@ class Graph:
         g.block_delays = {tuple(l) for l in data.get("block_delays", []) if tuple(l) in set(g.links)}
         drop_wired_args(g)
         number_ports(g, deep=False)                # oude patch: in- en uitgangen krijgen hun nummer (van links naar rechts)
+        convert_old_notes(g)                       # oude patch: midi.gate/pitch/vel -> midi.note
         return g
 
 
@@ -1010,6 +1061,7 @@ def flatten(root: "Graph", prov=None):
             self.env = env or {}                           # loopvariabelen
             self.copies = copies                           # in een loop: alle kopieen (deze is copies[k])
             self.k = len(copies) if copies is not None else 0
+            self.direct = set()                            # midi.note met een uitgang: is zelf die ene node (zie build)
 
     def carried(g, u):
         """Een inlet van een loop met een outlet met dezelfde naam: de waarde komt uit de vorige kopie."""
@@ -1099,7 +1151,15 @@ def flatten(root: "Graph", prov=None):
                 err = macro_error(TYPES[n["type"]], args)
                 if err:
                     raise GraphError(err, f)
-                ctx.children[u] = Ctx(macro_sub(dict(n, args=args), f), f, ctx, u, top, ctx.env)
+                used = {ctx.g.outlet_of(l) for l in ctx.g.links if l[0] == u}
+                if TYPES[n["type"]] is MIDI_NOTE and len(used) <= 1:   # een uitgang (of geen: gate): die node, met het nummer van de box
+                    name = ("midi.gate", "midi.pitch", "midi.vel")[next(iter(used), 0)]
+                    flat.nodes[f] = dict({k: v for k, v in n.items() if k != "args"}, type=LOOKUP[name]["id"], args=list(args))
+                    ctx.direct.add(u)                      # (een oude midi.pitch geeft zo precies hetzelfde programma)
+                    if ctx.top is not None:
+                        owner[f] = ctx.top
+                    continue
+                ctx.children[u] = Ctx(macro_sub(dict(n, args=args), f, used), f, ctx, u, top, ctx.env)
                 build(ctx.children[u])
             elif kind == "param":                              # een parameter: een constante met zijn waarde (met een draad)
                 if not any(l[0] == u for l in ctx.g.links):
@@ -1123,6 +1183,8 @@ def flatten(root: "Graph", prov=None):
         """De echte box (en uitgang) die uiteindelijk de waarde levert, door inlets en patcher-uitgangen heen, en de draden
         waar dat langs ging: (box, uitgang, [(ctx, draad), ...])."""
         sp = TYPES[ctx.g.nodes[u]["type"]]
+        if u in ctx.direct:
+            return (fid(ctx, u), 0, [])
         if sp["kind"] not in ("sub", "port", "loop", "expr", "macro"):
             return (fid(ctx, u), out, [])
         if (id(ctx), u, out) in seen:
@@ -1166,7 +1228,7 @@ def flatten(root: "Graph", prov=None):
     def wire(ctx):
         for link in ctx.g.links:
             s, d, slot = link
-            if TYPES[ctx.g.nodes[d]["type"]]["kind"] in ("sub", "port", "loop", "expr", "macro"):
+            if TYPES[ctx.g.nodes[d]["type"]]["kind"] in ("sub", "port", "loop", "expr", "macro") and d not in ctx.direct:
                 continue
             src = resolve(ctx, s, ctx.g.outlet_of(link), set())
             if src is None:
@@ -2102,9 +2164,11 @@ class Device:
         (per uitgangscel x/16 en y/16), anders worden de boxes automatisch gerangschikt. Een mc-tabel in `meta` brengt
         de multikanaals boxes en hun draden terug; klopt die niet met het programma, dan worden het gewone boxes."""
         try:
-            return self._adopt(plen, watch, prog, cells, meta, self._parse_mc_table(meta) if len(meta) > 2 * self.out_cells else None, ctrl)
+            g = self._adopt(plen, watch, prog, cells, meta, self._parse_mc_table(meta) if len(meta) > 2 * self.out_cells else None, ctrl)
         except (GraphError, KeyError, IndexError, ValueError, TypeError):
-            return self._adopt(plen, watch, prog, cells, meta, None, ctrl)
+            g = self._adopt(plen, watch, prog, cells, meta, None, ctrl)
+        convert_old_notes(g, deep=True)                    # midi.gate/pitch/vel van de MCU: midi.note (zelfde programma)
+        return g
 
     def _adopt(self, plen, watch, prog, cells, meta, table, ctrl=0):
         prog = bytes(prog[:plen])

@@ -69,7 +69,7 @@ check("tekstnotatie: lege plek blijft leeg en wordt zo getoond", parse_box_text(
       and box_text(NAMES["?"], [None, 5.0]) == "if(, , 5)")
 check("tekstnotatie: geen namen van draden", "geen namen" in (perr("clip(x, 0, 1)") or ""))
 ok = True
-for n in [n for n in SPEC["nodes"] if not n.get("internal") and n["kind"] != "sub"]:     # subpatch: hieronder
+for n in [n for n in SPEC["nodes"] if not n.get("internal") and n["kind"] != "sub" and n["name"] not in ("midi.gate", "midi.pitch", "midi.vel")]:   # subpatch: hieronder; midi.gate/pitch/vel: nu midi.note
     mc = (n.get("mc") or {}).get("role")
     args = (["nm"] + [float(d["default"]) for d in n["nums"]]) if n["strs"] else [0.0] if mc and mc != "combine" else [float(a["default"]) for a in n["args"]] if (n["kind"] == "const" or mc) else (
         [float(n["inputs"][i]["default"]) for i in arg_slots(n)] + ([float(n["imm"]["default"])] if n["imm"] else []) + [float(d["default"]) for d in n["nums"]])
@@ -78,7 +78,8 @@ for n in [n for n in SPEC["nodes"] if not n.get("internal") and n["kind"] != "su
 check("tekst <-> argumenten rondreis voor alle nodetypes", ok)
 check("subpatch-box toont alleen de naam; [sub naam] maakt er een", box_text(NAMES["patcher"], ["nm"]) == "nm"
       and parse_box_text("sub nm") == (NAMES["patcher"], ["nm"]) and parse_box_text("sub 3")[0]["name"] == "-")
-check("elke naam en alias is typbaar", all(parse_box_text(k)[0] is v for k, v in NAMES.items() if v["kind"] != "expr"))
+check("elke naam en alias is typbaar", all(parse_box_text(k)[0] is v for k, v in NAMES.items() if v["kind"] != "expr" and v["name"] not in ("midi.gate", "midi.pitch", "midi.vel")))
+check("midi.gate/pitch/vel typen geeft een melding met midi.note", all("midi.note" in (perr(k) or "") for k in ("midi.gate", "midi.pitch 0", "midi.vel")))
 
 # ---- geometrie en hit-testing -------------------------------------------------------
 cv = Canvas()
@@ -742,7 +743,7 @@ check("suggesties: typefout geeft toch een voorstel", any(x[0] == "slide" for x 
 check("suggesties: argumentnamen en uitleg", suggestions("map")[0][1] == "inlo inhi outlo outhi" and suggestions("map")[0][2])
 check("suggesties: maximaal 8", len(suggestions("c")) <= 8)
 check("suggesties: onzin geeft niets", suggestions("qqqq") == [])
-check("elke nodenaam geeft zichzelf als eerste suggestie", all(suggestions(n["name"])[0][0] == n["name"] for n in SPEC["nodes"] if not n.get("internal")),
+check("elke nodenaam geeft zichzelf als eerste suggestie", all(suggestions(n["name"])[0][0] == n["name"] for n in SPEC["nodes"] if not n.get("internal") and n["name"] not in ("midi.gate", "midi.pitch", "midi.vel")),
       [n["name"] for n in SPEC["nodes"] if not n.get("internal") and suggestions(n["name"])[0][0] != n["name"]])
 
 # ---- multikanaals boxes: dynamische ingangen, meerdere uitgangen ----------------------------------------------

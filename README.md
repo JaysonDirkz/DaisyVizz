@@ -179,6 +179,10 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   op een eigen regel (losse boxes blijven dus los); terug naar de nodes
   wordt elke expressie met meer dan een node weer een expressiebox (een naam uit een andere regel wordt een draad op een pin;
   bedieningsboxen, subpatches en `blk(...)` blijven eigen boxes).
+- **midi.note:** `[midi.note 0]` heeft drie uitgangen: gate, pitch en vel van de laatst ingedrukte noot op kanaal 0. Hij
+  vervangt de losse `midi.gate`, `midi.pitch` en `midi.vel` (die typ je niet meer); een oude patch krijgt bij het laden
+  midi.note met de draad op de goede uitgang. Hij klapt open tot alleen de gebruikte van die drie, dus een omgezette oude patch
+  geeft precies hetzelfde programma.
 - **lookup en bank:** `[lookup 4 5 8 3]` is een vaste tabel: ingang idx (naar beneden afgerond, buiten de tabel de eerste of
   laatste waarde), uitgang 1 de waarde, uitgang 2 het aantal waarden; de waarden mogen parameters en rekenen zijn. `[bank seq 8]`
   maakt buffer `seq` van 8 plekken met een ingang per plek (elke sample geschreven), uitgang = grootte; lees hem met `read seq`.

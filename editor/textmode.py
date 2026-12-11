@@ -20,7 +20,7 @@ import re
 
 from compiler import (COMMENT, EXPR, FLAT_BASE, LOOP, LOOP_MUL, MAX_LOOP, is_expr, port_name, LOOKUP, TYPES, Device, Graph, GraphError, arg_slots, copy_def, delay_late, flatten,
                       mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, sub_name, walk_patchers, port_nr, PARAM, SYSTEM_CONSTS,
-                      BANK, BANK_MAX, LOOKUP_NODE)
+                      BANK, BANK_MAX, LOOKUP_NODE, OLD_NOTE)
 
 # ---- namen ---------------------------------------------------------------------------------------------------------------
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -1000,6 +1000,8 @@ class _Builder:
         spec = FUNCS.get(fn)
         if spec is None:
             raise TextError(f"onbekende functie '{e.fn}'", e.line)
+        if spec["name"] in OLD_NOTE:                         # midi.gate/pitch/vel: nu een uitgang van midi.note
+            raise TextError(f"{spec['name']} is nu een uitgang van midi.note: gate, pitch, vel = midi.note(ch)", e.line)
         args = list(e.args)
         if first is not None:                              # F(...) = x: x gaat naar de eerste ingang (na de tekstargumenten)
             k = 0

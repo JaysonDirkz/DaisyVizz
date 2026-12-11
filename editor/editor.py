@@ -45,7 +45,8 @@ import dropfiles
 import subfiles
 from canvas import (ALIGN_MENU, BOX_ROUND, IO_GAP_Y, IO_R, CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions, wire_shape)
 from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WIDGETS, arg_names, build_mc_table, flatten, pack_patch,
-                      patch_offset, sub_name, to_raw, unpack_patch, walk_fids, macro_sub)
+                      patch_offset, sub_name, to_raw, unpack_patch, walk_fids, macro_sub,
+                      MIDI_NOTE, LOOKUP_NODE, BANK, OLD_NOTE)
 from link import SerialLink, list_port_names, list_port_labels
 import protocol as proto
 from protocol import SPEC
@@ -2534,8 +2535,8 @@ class Editor:
     def help_entries(self, query=""):
         q = (query or "").strip().lower()
         out = []
-        for spec in SPEC["nodes"]:
-            if spec.get("internal"):
+        for spec in SPEC["nodes"] + [MIDI_NOTE, LOOKUP_NODE, BANK]:   # ook de nodes die alleen in de editor bestaan
+            if spec.get("internal") or spec["name"] in OLD_NOTE:
                 continue
             head = " ".join([display_name(spec)] + arg_names(spec))
             hay = " ".join([spec["name"], *spec["aliases"], spec["doc"]]).lower()
@@ -2558,7 +2559,7 @@ class Editor:
             self.fill_help_list()
 
     # ---- MIDI-learn ---------------------------------------------------------------------------
-    LEARN_NODES = {"midi.cc": "cc", "midi.ccout": "cc", "midi.pitch": "ch", "midi.vel": "ch", "midi.gate": "ch",
+    LEARN_NODES = {"midi.cc": "cc", "midi.ccout": "cc", "midi.note": "ch", "midi.pitch": "ch", "midi.vel": "ch", "midi.gate": "ch",
                    "midi.bend": "ch", "midi.noteout": "ch", "midi.nrpn": "nrpn", "midi.nrpnout": "nrpn"}
     LEARN_KINDS = ("controller (CC)", "noot", "pitch bend", "NRPN", "kanaal-aftertouch", "polyfone aftertouch",
                    "program change")                            # soort uit LEARNED, leesbaar
@@ -2584,7 +2585,7 @@ class Editor:
             return self.stop_learn("MIDI-learn gestopt")
         sel = [u for u in self.cv.sel if u in self.cv.graph.nodes]
         if len(sel) != 1 or self.learn_mode(sel[0]) is None:
-            return self.set_msg("MIDI-learn: selecteer eerst een midi-box (midi.cc, midi.gate, ...) of een bedieningsbox "
+            return self.set_msg("MIDI-learn: selecteer eerst een midi-box (midi.cc, midi.note, ...) of een bedieningsbox "
                                 "(slider, knob, numbox, toggle, trigger) en druk op L")
         if not self.link or self.pong is None:
             return self.set_msg("MIDI-learn werkt alleen met een verbonden MCU")

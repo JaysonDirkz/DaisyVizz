@@ -59,9 +59,7 @@ Nodes met *(editor)* bestaan alleen in de editor; de MCU ziet hun inhoud als gew
 | `mc.adc` |  |  | meerkanaals: audio-ingangen, argumenten = kanaalnummers, bijv. mc.adc 0 1 |
 | `mc.dac` |  | v | meerkanaals: kanaal k van de ingang naar audio-uitgang argument k, bijv. mc.dac 0 1 |
 | `midi.cc` |  | ch = 0, cc = 1 | MIDI controller cc op kanaal ch (0..15): laatste waarde, 0..1 (0 voor de eerste ontvangst) |
-| `midi.pitch` |  | ch = 0 | MIDI-nootnummer (0..127) van de laatst ingedrukte noot op kanaal ch; blijft staan na loslaten |
-| `midi.vel` |  | ch = 0 | aanslagsterkte 0..1 van de laatste noot-aan op kanaal ch |
-| `midi.gate` |  | ch = 0 | 1 zolang er een noot ingedrukt is op kanaal ch, anders 0 |
+| `midi.note` |  | ch = 0 | noten op MIDI-kanaal ch (0..15): gate, nootnummer en aanslagsterkte van de laatst ingedrukte noot *(editor)*. Uitgangen: 1 `gate`: 1 zolang er een noot ingedrukt is, anders 0; 2 `pitch`: nootnummer 0..127 van de laatst ingedrukte noot; blijft staan na loslaten (laat je een noot los terwijl er nog een ingedrukt is, dan die noot); 3 `vel`: aanslagsterkte 0..1 van de laatste noot-aan |
 | `midi.bend` |  | ch = 0 | pitch bend op kanaal ch, -1..1 |
 | `midi.ccout` |  | v, ch = 0, cc = 1 | stuurt controller cc (waarde v*127, 0..1) op kanaal ch als de waarde verandert; geeft v door |
 | `midi.noteout` |  | note, gate, ch = 0, vel = 1 | gate stijgt: noot-aan (nootnummer, vel 0..1); gate daalt of noot verandert: noot-uit; geeft gate door |
@@ -97,7 +95,7 @@ Nodes met *(editor)* bestaan alleen in de editor; de MCU ziet hun inhoud als gew
 | `numbox` |  |  | getalbox als invoer: sleep verticaal over het getal om de waarde te veranderen (Shift = fijn); het driehoekje links verplaatst de box |
 | `meter` | `vu` | in | VU-meter: verticale balk met de piek van het signaal (valt in ongeveer 0,3 s terug); geen uitgang |
 
-Alle waarden zijn float32; de graph draait per sample (samplerate, standaard 48 kHz), dus `z` is een sample vertraging en `phasor`/`lfo`/`sin` werken in Hz van het audiosignaal. Audio-ingangen `adc` en -uitgangen `dac` zijn -1..1. Waar = 1, onwaar = 0; elke waarde ongelijk aan 0 is waar. MIDI-kanalen zijn 0..15, `midi.pitch` is een nootnummer (gebruik `mtof` voor Hz), `midi.cc`/`midi.vel` zijn 0..1, `midi.bend` is -1..1.
+Alle waarden zijn float32; de graph draait per sample (samplerate, standaard 48 kHz), dus `z` is een sample vertraging en `phasor`/`lfo`/`sin` werken in Hz van het audiosignaal. Audio-ingangen `adc` en -uitgangen `dac` zijn -1..1. Waar = 1, onwaar = 0; elke waarde ongelijk aan 0 is waar. MIDI-kanalen zijn 0..15, de pitch van `midi.note` is een nootnummer (gebruik `mtof` voor Hz), `midi.cc` en de vel van `midi.note` zijn 0..1, `midi.bend` is -1..1.
 
 ## DaisySP
 

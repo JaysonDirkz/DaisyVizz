@@ -67,7 +67,9 @@ specs
         * number box
         * VU meter verticaal (gewoon een simpele balk zonder getallen)
     * MIDI IO:
-        - gateout, pitchout, velout = [midi.note ch]
+        - gateout, pitchout, velout = [midi.note ch]: de laatst ingedrukte noot (laat je een noot los terwijl er nog een
+          ingedrukt is, dan gaat pitch terug naar die noot). Vervangt midi.gate, midi.pitch en midi.vel: een oude patch krijgt
+          bij het laden midi.note met de draad op de goede uitgang. In de code editor: `gate, pitch, vel = midi.note(0)`
         - midi.cc
         - midi.nrpn
         - midi.pitchbend

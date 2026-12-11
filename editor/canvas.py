@@ -19,7 +19,7 @@ from compiler import LEARN_WIDGETS, is_expr, midi_bind, number_ports, port_nr, s
 from textmode import TextError, box_from_text, box_to_text, code_subpatch, expr_graph
 import subfiles
 from compiler import PARAM, SYSTEM_CONSTS, copy_def, rename_name, subst_expr, walk_patchers
-from compiler import GraphError, eval_expr, macro_error
+from compiler import GraphError, eval_expr, macro_error, OLD_NOTE
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, visible_inputs
 from protocol import SPEC
 import router
@@ -71,7 +71,7 @@ NAMES = LOOKUP    # getypte naam (kleine letters, incl. aliassen) -> node-spec
 # In- en uitgangen van de MCU: deze boxes krijgen een eigen kleur in de editor
 AUDIO_IO = {"adc", "dac", "mc.adc", "mc.dac"}
 # MIDI-boxes: wat er geleerd/gekoppeld kan worden. 'cc' = kanaal + controllernummer, 'note'/'bend' = alleen het kanaal
-MIDI_BIND = {"midi.cc": "cc", "midi.ccout": "cc", "midi.pitch": "note", "midi.vel": "note", "midi.gate": "note",
+MIDI_BIND = {"midi.cc": "cc", "midi.ccout": "cc", "midi.note": "note", "midi.pitch": "note", "midi.vel": "note", "midi.gate": "note",
              "midi.noteout": "note", "midi.bend": "bend", "midi.in": "raw",
              "midi.nrpn": "nrpn", "midi.nrpnout": "nrpn"}
 MIDI_OUT = {"midi.ccout", "midi.noteout", "midi.nrpnout"}
@@ -149,6 +149,7 @@ def parse_box_text(text, loopvars=()):
     return spec, args
 
 
+MIDI_NOTE_OUTS = ("gate", "pitch", "vel")
 FREE_NOT = {"in", "out", "blk", "sub", "for", "return", "if", "param", "loop", "comment"}   # nooit een parameternaam
 PORT_WORDS = {"in": "inlet", "inlet": "inlet", "out": "outlet", "outlet": "outlet"}
 
@@ -181,6 +182,9 @@ def _parse_own(text, loopvars=()):
         close = difflib.get_close_matches(tokens[0].lower(), list(NAMES), n=3, cutoff=0.5)
         hint = f" - bedoel je: {', '.join(close)}?" if close else ""
         raise BoxTextError(f"onbekende node '{tokens[0]}'{hint}")
+    if spec["name"] in OLD_NOTE:                     # midi.gate/pitch/vel: nu een uitgang van midi.note
+        raise BoxTextError(f"{spec['name']} is nu midi.note ch, uitgang {OLD_NOTE[spec['name']] + 1} "
+                           f"({MIDI_NOTE_OUTS[OLD_NOTE[spec['name']]]})")
     name, args = display_name(spec), []
     rest = tokens[1:]
     if spec["strs"]:                                  # leidende woorden: buffernaam, modus
@@ -258,7 +262,8 @@ def suggestions(text, limit=8, subs=()):
            and (LOOKUP.get(s.lower()) is None or legacy_only(s))]
     if own:
         return (own + [x for x in suggestions(text, limit) if x[0] not in {o[0] for o in own}])[:limit]
-    shown = [k for k in NAMES if k not in {o.lower() for o in NAMES[k]["legacy"]} and NAMES[k]["kind"] != "expr"]   # oude namen (ladder) niet tonen
+    shown = [k for k in NAMES if k not in {o.lower() for o in NAMES[k]["legacy"]} and NAMES[k]["kind"] != "expr"
+             and NAMES[k]["name"] not in OLD_NOTE]   # oude namen (ladder) niet tonen
     keys = [k for k in shown if k.startswith(t)] or [k for k in shown if t in k] \
         or difflib.get_close_matches(t, shown, n=limit, cutoff=0.6)
     best = {}

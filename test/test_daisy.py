@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sim7 import Harness7, ref_op7, ref_bufidx, f32, SR                         # noqa: E402
 import protocol as proto                                            # noqa: E402
-from compiler import Graph, GraphError, Device, LOOKUP, TYPES, build_mc_table  # noqa: E402
+from compiler import Graph, GraphError, Device, LOOKUP, TYPES, build_mc_table, flatten  # noqa: E402
 
 PASS = FAIL = 0
 
@@ -584,6 +584,56 @@ def test_audio():
 
 
 # ---- 4. MIDI ----------------------------------------------------------------------------------------------
+def test_midi_note():
+    """midi.note: een box met gate, pitch en vel (klapt open tot midi.gate/pitch/vel); oude losse boxes worden midi.note."""
+    import copy
+    from compiler import convert_old_notes
+    g = Graph()
+    mn = g.add_node("midi.note", [1.0])
+    for k in range(3):
+        g.connect(mn, g.add_node("dac", [float(k)]), 0, k)
+    m2 = g.add_node("midi.note")                                # kanaal via een draad
+    g.connect(g.add_node("adc", [0]), m2, 0); g.connect(m2, g.add_node("dac", [3]), 0, 1)
+    h, dev, c = setup(g)
+    h.adc(0, [2.0])
+
+    def run():
+        o = h.run(1)
+        return o[0][0], o[1][0], o[2][0], o[3][0]
+    ok("midi.note: begin alles 0", run() == (0.0, 0.0, 0.0, 0.0))
+    h.cmd("MIDI 145 60 100")                                    # noot-aan op kanaal 1
+    gt, p, v, p2 = run()
+    ok("midi.note: gate 1, pitch 60, vel 100/127", gt == 1 and p == 60 and close(v, 100 / 127) and p2 == 0, str((gt, p, v, p2)))
+    h.cmd("MIDI 146 3 90")                                      # kanaal 2 via de draad
+    ok("midi.note: kanaal via een draad", run()[3] == 3)
+    h.cmd("MIDI 129 60 0")
+    gt, p, v, _ = run()
+    ok("midi.note: loslaten: gate 0, pitch blijft", gt == 0 and p == 60, str((gt, p)))
+    ok("midi.note: alleen de gebruikte uitgangen worden instructies", sorted(TYPES[n["type"]]["name"] for n in flatten(g)[0].nodes.values()
+       if TYPES[n["type"]]["name"].startswith("midi.")) == ["midi.gate", "midi.pitch", "midi.pitch", "midi.vel"])
+    # een noot-uit die nooit aankomt: de noot blijft ingedrukt en pitch gaat bij het loslaten van een andere noot terug naar die
+    # noot (zo gaf de Daisy pitch 0 toen main.cpp soms MIDI-bytes kwijtraakte)
+    h.cmd("MIDI 145 0 100"); h.cmd("MIDI 145 2 100"); h.cmd("MIDI 129 2 0")
+    ok("kern: ingedrukte noot 0 blijft staan als zijn noot-uit ontbreekt", run()[:2] == (1.0, 0.0))
+    h.cmd("MIDI 129 0 0")
+    h.close()
+    old = Graph()                                               # oude patch: losse boxes
+    pi = old.add_node("midi.pitch", [0.0]); ga = old.add_node("midi.gate", [0.0])
+    old.connect(pi, old.add_node("dac", [0]), 0); old.connect(ga, old.add_node("dac", [1]), 0)
+    new = Graph.from_dict(old.to_dict())
+    ok("oude midi.pitch/midi.gate -> midi.note, draad op uitgang pitch/gate",
+       [TYPES[n["type"]]["name"] for n in new.nodes.values()].count("midi.note") == 2 and sorted(new.outlets.values()) == [1], str(new.outlets))
+    ok("omgezet: zelfde programma", Device().compile(new, dry=True).program == Device().compile(old, dry=True).program)
+    h2, dev2, c2 = setup(old)
+    d = get_dump(h2)
+    dev3, _ = connect(h2)
+    g3 = dev3.adopt(d["plen"], d["watch"], bytes(d["prog"][:d["plen"]]), d["cells"], bytes(full_meta_flat(c2, dev2)), d.get("ctrl", 0))
+    ok("adopt: midi.pitch/gate van de MCU komen terug als midi.note", sorted(TYPES[n["type"]]["name"] for n in g3.nodes.values()
+       if TYPES[n["type"]]["name"].startswith("midi.")) == ["midi.note", "midi.note"]
+       and dev3.compile(g3, dry=True).program == c2.program)
+    h2.close()
+
+
 def test_midi():
     g = Graph()
     cc = g.add_node("midi.cc", [1, 74]); pitch = g.add_node("midi.pitch", [1]); vel = g.add_node("midi.vel", [1])
@@ -1385,7 +1435,7 @@ def test_block_diff(n_graphs=40):
 
 
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core, test_block_diff):
+    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core, test_block_diff):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001
