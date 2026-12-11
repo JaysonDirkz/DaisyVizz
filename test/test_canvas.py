@@ -1,4 +1,5 @@
 """Tests voor de Pd-achtige canvas-logica (geen GUI nodig). Draaien: python3 -I test/test_canvas.py"""
+import json
 import sys
 from pathlib import Path
 
@@ -1524,6 +1525,54 @@ try:
 except Exception as ex:
     err9 = str(ex)
 check("subpatch zonder time_ms: fout met de naam van de subpatch", err9 is not None and err9.startswith("echo: 'time_ms'"), err9)
+
+# ---- parameter hernoemen: het gebruik gaat mee ---------------------------------------------------------------------------
+cv = Canvas()
+rf = make(cv, "fb 0.5", 0, 0)
+rm = make(cv, "* fb", 0, 60)
+rx = make(cv, "wrap(, , fb * 2)", 0, 120)
+rs = make(cv, "echo wrap(in(0), , fb)", 0, 180)
+rs2 = make(cv, "echo fb=0.7", 200, 180)                     # deze box geeft zelf fb: binnen hem blijft fb van hem
+rl = make(cv, "for i 0 fb*8", 300, 0)
+cv.sel = {rf}; cv.edit_selected()
+check("parameter hernoemen", cv.commit_edit("gain 0.5") and "gain" in cv.msg, cv.msg)
+check("... [* fb] wordt [* gain]", cv.text_of(rm) == "* gain", cv.text_of(rm))
+check("... ook de tekst van een expressiebox", cv.text_of(rx) == "wrap(, , gain * 2)", cv.text_of(rx))
+check("... ook een loopgrens", cv.graph.nodes[rl]["args"][2] == {"expr": "gain*8"}, cv.graph.nodes[rl]["args"])
+check("... een gedeelde subpatch waar een andere box zelf fb geeft: inhoud blijft, de box krijgt fb=gain",
+      cv.text_of(rs) == "echo fb=gain" and "gain" not in json.dumps(cv.graph.nodes[rs]["sub"].to_dict()), cv.text_of(rs))
+check("... en het compileert", flat5(Graph.from_dict(cv.graph.to_dict())) is not None)
+check("... niet in een subpatch-box die zelf fb geeft", "gain" not in json.dumps(cv.graph.nodes[rs2]["sub"].to_dict())
+      and cv.graph.nodes[rs2]["params"] == {"fb": 0.7})
+cv.undo()
+check("undo zet de oude naam overal terug", cv.text_of(rm) == "* fb" and cv.text_of(rx) == "wrap(, , fb * 2)", (cv.text_of(rm), cv.text_of(rx)))
+cv.sel = {rs2}; cv.edit_selected()
+check("waarde van een subpatch-box hernoemen", cv.commit_edit("echo amt=0.7") and cv.graph.nodes[rs2]["params"] == {"amt": 0.7}, cv.msg)
+check("... in de subpatch (beide boxen: zelfde inhoud)", all("amt" in json.dumps(cv.graph.nodes[u]["sub"].to_dict()) for u in (rs, rs2)))
+check("... de andere box (die fb van buiten gebruikte) krijgt amt=fb", cv.text_of(rs) == "echo amt=fb", cv.text_of(rs))
+check("... en het compileert", flat5(Graph.from_dict(cv.graph.to_dict())) is not None)
+
+# ---- draden: ronde bochten en boogjes bij kruisingen ------------------------------------------------------------------
+from canvas import HOP_R, WIRE_R, wire_hops, wire_shape  # noqa: E402
+L = [(0, 0), (0, 50), (100, 50), (100, 100)]
+sh = wire_shape(L)
+check("draad: begin en eind blijven", sh[0] == (0, 0) and sh[-1] == (100, 100))
+check("draad: geen scherpe hoek meer", (0, 50) not in sh and (100, 50) not in sh, sh)
+check("draad: de bocht begint WIRE_R voor de hoek", (0, 50 - WIRE_R) in sh and (WIRE_R, 50) in sh, sh)
+short = wire_shape([(0, 0), (0, 6), (100, 6)])
+check("draad: korte stukken: kleinere bocht", (0, 3.0) in short, short)
+routes = {"h": [(0, 50), (200, 50)], "v": [(100, 0), (100, 100)], "v2": [(108, 0), (108, 100)], "t": [(160, 50), (160, 100)]}
+hops = wire_hops(routes)
+check("kruising: alleen het horizontale stuk springt", set(hops) == {"h"} and hops["h"] == {0: [100, 108]}, hops)
+check("raakt alleen (T): geen boogje", 160 not in hops["h"][0])
+hs = wire_shape(routes["h"], hops["h"])
+top = min(p[1] for p in hs)
+check("boogje naar boven, HOP_R hoog", abs(top - (50 - HOP_R)) < 1e-9, top)
+check("twee kruisingen dicht bij elkaar: een boogje", sum(1 for p, q in zip(hs, hs[1:]) if p[1] == 50 and q[1] < 50) == 1)
+check("zelfde uitgang: geen boogje", wire_hops(routes, {"h": 1, "v": 1, "v2": 1}) == {})
+back = wire_shape([(200, 50), (0, 50)], {0: [100]})
+xs = [p[0] for p in back]
+check("boogje op een draad naar links: de x loopt af", xs == sorted(xs, reverse=True), xs)
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

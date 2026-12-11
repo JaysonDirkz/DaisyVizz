@@ -45,7 +45,9 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   blijft de toestand van alle nodes behouden.
 - **Draad**: sleep vanaf de uitgang (onderrand) naar een ingang (bovenrand) of op de box zelf (dichtstbijzijnde ingang).
   Klik op een draad om hem te selecteren. Draden lopen met rechte hoeken om de boxes heen: omlaag uit de uitgang, van boven
-  in de ingang, met minstens 4 px ruimte langs een box (en zo min mogelijk bochten). Tijdens het slepen van een box lopen
+  in de ingang, met minstens 4 px ruimte langs een box (en zo min mogelijk bochten). De bochten zijn afgerond, en waar een
+  horizontaal stuk een verticale draad kruist springt het er met een klein boogje overheen (zoals in een elektrisch schema;
+  niet bij draden uit dezelfde uitgang). Tijdens het slepen van een box lopen
   draden gewoon door die box heen (zo kun je hem met Shift in een draad zetten); bij het loslaten lopen ze er weer omheen.
   Een draad die nergens langs kan wordt een rechte lijn. Draden die over hetzelfde stuk zouden lopen worden naast elkaar
   gelegd (5 px uit elkaar, of minder in een smalle doorgang), in de volgorde die zo min mogelijk kruisingen geeft;
@@ -108,6 +110,10 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   gebruiken die nergens een waarde krijgen (`[echo wrap(in(0), , time_ms) * fb]`); de box geeft ze: `[echo time_ms=6 fb=0.5]`.
   Twee echo-boxen delen de inhoud, elk met eigen waarden; een waarde van de box wint van een parameter met dezelfde naam.
   Ontbreekt een waarde, dan geeft compileren een fout. In de tekstmodus: `param fb = 0.5` en `echo(x, time_ms: 6, fb: 0.5)`.
+  **Hernoemen** (`[fb 0.5]` wordt `[gain 0.5]`, of `[echo time_ms=6]` wordt `[echo tm=6]`) hernoemt ook waar de naam gebruikt
+  wordt: in boxes, expressieboxen, loopgrenzen en subpatches. Geeft een andere box van een gedeelde subpatch zelf een waarde
+  met die naam, dan blijft de inhoud gelijk en krijgt de box die de parameter van buiten gebruikte `fb=gain` (of `tm=time_ms`).
+  Ctrl+Z zet alles terug.
 - **In- en uitgangen:** `[in 0]`, `[in 1 mix]`, `[out 0]`: het nummer bepaalt de in-/uitgang van de subpatch-box, niet de plek.
   Een gat (`[in 0]` en `[in 2]`) of twee keer hetzelfde nummer geeft een fout; zonder nummer krijgt hij het eerste vrije. Oude
   patches krijgen bij het laden nummers van links naar rechts (zoals hun volgorde was).

@@ -34,6 +34,7 @@ specs
       een parameter mag niet heten als een node
     - een parameterbox heeft een uitgang, net als een constante
     - een parameter zonder waarde is een fout ("echo: 'fb' heeft hier geen waarde")
+    - hernoemen van een parameter (of van een waarde van een subpatch-box) hernoemt ook waar hij gebruikt wordt
     - tekstmodus: `param fb = 0.5` in de main; een subpatch-aanroep geeft ze bij naam: `echo(x, time_ms: 6, fb: 0.5)`
 * welke objecten (nodes)?
     * alle c++ operators:

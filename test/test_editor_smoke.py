@@ -59,7 +59,10 @@ class FakeDPG(types.ModuleType):
     def set_value(self, t, v): self.values[t] = v
     def configure_item(self, t, **kw): self.config.setdefault(t, {}).update(kw)
     def get_item_rect_size(self, i): return [1000, 600]
-    def get_item_rect_min(self, i): return [0, 0]
+    def get_item_rect_min(self, i):
+        if i == "area":                             # zoals de echte: een child window heeft geen rect_min
+            raise KeyError("rect_min")
+        return [0, 0]
     def get_mouse_pos(self, local=True): return list(self.pos)
     def set_x_scroll(self, i, v): self.scroll[0] = v
     def set_y_scroll(self, i, v): self.scroll[1] = v
@@ -442,7 +445,7 @@ drag((cv.outlet_anchor(q)[0], cv.outlet_anchor(q)[1] + 1), cv.inlet_anchor(p, 0)
 frame(10)
 check("lus tussen twee boxes: een draad vertraagd", cv.delays == {(q, p, 0)}, cv.delays)
 check("vertraagde draad wordt oranje getekend",
-      any(d[0] == "draw_line" and d[2].get("color") == editor.ORANGE for d in fake.draws))
+      any(d[0] in ("draw_line", "draw_polyline") and d[2].get("color") == editor.ORANGE for d in fake.draws))
 check("melding noemt de vertraagde draad", "vertraging" in ed.note, ed.note)
 drag((cv.outlet_anchor(p)[0], cv.outlet_anchor(p)[1] + 1), cv.inlet_anchor(p, 0))   # zelfdraad
 frame(10)
@@ -507,7 +510,7 @@ fake.keys_down = {340}                                   # shift
 tx, ty = mid[0] - 20 + 0.0, mid[1] - 10
 fake.pos = [x + 20 + (tx - x), y + 10 + (ty - y)]; frame()
 check("tijdens slepen met Shift: voorbeeld van de draad (groen)",
-      any(d[0] == "draw_line" and d[2].get("color") == editor.GREEN for d in fake.draws))
+      any(d[0] in ("draw_line", "draw_polyline") and d[2].get("color") == editor.GREEN for d in fake.draws))
 fake.down = False; frame(); fake.keys_down = set()
 check("Shift+loslaten plaatst de box in de draad", (ab, ng, 0) in cv.graph.links and (ng, c2, 0) in cv.graph.links, cv.graph.links)
 frame(10)
@@ -645,6 +648,13 @@ fake.keys_down = set()
 check("Ctrl+scrollwiel zoomt in", ed.zoom > 1.2, ed.zoom)
 check("... rond de muis: het punt onder de muis blijft staan",
       abs(fake.scroll[0] - (200 * ed.zoom - 200)) < 1e-6 and abs(fake.scroll[1] - (100 * ed.zoom - 100)) < 1e-6, fake.scroll)
+frame(2)
+z0 = ed.zoom; fake.scroll = [100.0, 50.0]; ed.pending_scroll = None
+fake.pos = [300 * z0, 200 * z0]                             # canvaspunt onder de muis: wereld (300, 200)
+ed.wheel = 1.0; fake.keys_down = {341}; frame(1); fake.keys_down = set()
+check("Ctrl+scrollwiel vanaf een gescrolde plek: het punt onder de muis blijft staan",
+      abs(fake.scroll[0] - (100 + 300 * (ed.zoom - z0))) < 1e-6 and abs(fake.scroll[1] - (50 + 200 * (ed.zoom - z0))) < 1e-6,
+      (fake.scroll, ed.zoom, z0))
 frame(2)
 z = ed.zoom
 u0 = next(iter(cv.graph.nodes)); bx, by, bw, bh = cv.rect(u0)
@@ -1263,6 +1273,89 @@ check("terug naar licht", editor.BG == editor.PALETTES["licht"]["BG"] and editor
 editor.PREFS_PATH = os.path.join(tempfile.mkdtemp(), "nee", "prefs.json")   # map bestaat niet: niet bewaren, geen fout
 edk2.set_dark(False)
 check("voorkeuren niet te schrijven: geen fout", editor.load_prefs() == {})
+# ---- parameters in de editor: hernoemen, opslaan, tekstmodus, uitklappen, undo ------------------------------------------
+ed = editor.Editor(); ed.build(); ed.link = FakeLink(); ed.link.events.put(("pong", PONG)); ed.poll_events(); cv = ed.cv
+ed.set_autosave(True)
+
+
+def mk(t, x, y):
+    cv.new_box(x, y)
+    ok = cv.commit_edit(t)
+    if not ok:
+        cv.cancel_edit()
+    return max(cv.graph.nodes) if ok else None
+
+
+def edit(u, t):
+    cv.sel = {u}; cv.edit_selected()
+    ok = cv.commit_edit(t)
+    if not ok:
+        cv.cancel_edit()
+    ed.mark_dirty(0.0)
+    return ok
+
+
+def settle(n=3):
+    for _ in range(n):
+        CLOCK[0] += 4; frame(3)
+
+
+def compiles():
+    try:
+        editor.flatten(cv.root)
+        return True
+    except editor.GraphError as ex:
+        return str(ex)
+
+
+try:
+    pa = mk("adc 0", 0, 0); pd = mk("dac 0", 0, 300)
+    pf = mk("fb 0.5", 200, 0); pm = mk("* fb", 0, 100)
+    pe = mk("echo wrap(in(0), , time_ms) * fb", 100, 150)
+    cv.graph.connect(pa, pm, 0); cv.graph.connect(pm, pd, 0); cv.graph.connect(pa, pe, 0); cv.graph.connect(pe, pd, 0)
+    check("param-editor: box met waarden", edit(pe, "echo time_ms=6"), cv.msg)
+    ed.mark_dirty(0.0); settle()
+    check("param-editor: compileert", ed.compiled is not None and not ed.dirty and "fout" not in ed.note, ed.note)
+    ok1 = edit(pf, "fbx 0.5"); settle()
+    check("main-parameter hernoemen: het gebruik gaat mee", ok1 and cv.graph.nodes[pm]["args"] == [{"expr": "fbx"}],
+          cv.graph.nodes[pm]["args"])
+    check("... ook in de subpatch, en het compileert", compiles() is True and "fbx" in json.dumps(cv.graph.nodes[pe]["sub"].to_dict()), compiles())
+    edit(pf, "fb 0.5"); settle()
+    check("... terug: compileert weer", compiles() is True and cv.graph.nodes[pm]["args"] == [{"expr": "fb"}], compiles())
+    pe2 = mk("echo time_ms=9", 300, 150)
+    ok2 = edit(pe, "echo tm=6"); settle()
+    check("waarde van een subpatch-box hernoemen: ook in de subpatch en de andere box", ok2 and compiles() is True
+          and cv.graph.nodes[pe2]["params"] == {"tm": 9.0} and "tm" in json.dumps(cv.graph.nodes[pe2]["sub"].to_dict()),
+          (compiles(), cv.graph.nodes[pe2].get("params")))
+    edit(pe, "echo time_ms=6"); settle()
+    check("... en terug", compiles() is True and cv.graph.nodes[pe2]["params"] == {"time_ms": 9.0}, compiles())
+    cv.graph.remove_node(pe2)
+    n_b = len(ed.link.batches); ed.save_now()
+    check("opslaan met parameters", decode(ed.link.batches[-1])[-1][0] == proto.CMD["SAVE"], ed.note)
+    saved_pf = cv.graph.nodes.pop(pf); cv.graph.prune_links(); ed.mark_dirty(0.0); settle()
+    check("parameter weg: geen crash bij automatisch opslaan", compiles() is not True, compiles())
+    ed.save_now()
+    check("Bewaar nu met een fout: niet bewaard, melding", "niet bewaard" in ed.note or "niets te bewaren" in ed.note, ed.note)
+    cv.graph.nodes[pf] = saved_pf; ed.mark_dirty(0.0); settle()
+    cv.undo(); ed.mark_dirty(0.0); settle()
+    cv.redo(); ed.mark_dirty(0.0); settle()
+    check("undo/redo van een parameter: geen crash", True)
+    key_t = editor.KEY_T
+    fake.keys_down = {341}; fake.pressed = {key_t}; frame(); fake.pressed = set(); fake.keys_down = set(); frame(3)
+    check("Ctrl+T naar tekst met parameters", ed.text_mode, ed.note)
+    fake.keys_down = {341}; fake.pressed = {key_t}; frame(); fake.pressed = set(); fake.keys_down = set(); frame(3)
+    check("... en terug: parameters en waarden heel", not ed.text_mode and cv.graph.nodes[pe].get("params") == {"time_ms": 6.0}
+          and any(n["args"] == ["fb", 0.5] for n in cv.graph.nodes.values()), [(n["args"], n.get("params")) for n in cv.graph.nodes.values()])
+    cv.sel = {pe}
+    check("subpatch met waarden uitklappen", cv.explode() is not False, cv.msg)
+    ed.mark_dirty(0.0); settle()
+    check("... compileert nog (time_ms is ingevuld)", compiles() is True, compiles())
+    cv.sel = {pf}; cv.copy_selection(); cv.paste((400, 400)); ed.mark_dirty(0.0); settle()
+    check("parameter kopieren en plakken: geen crash (dubbele naam is een fout)", True, ed.note)
+except Exception as ex:
+    import traceback; traceback.print_exc()
+    check("parameters in de editor: geen uitzondering", False, repr(ex))
+
 for pal in editor.PALETTES.values():
     check("palet compleet: " + ("licht" if pal is editor.PALETTES["licht"] else "donker"), set(pal) == set(editor.PALETTES["licht"]))
 

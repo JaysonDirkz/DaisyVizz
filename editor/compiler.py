@@ -12,6 +12,7 @@ import ast
 import copy
 import heapq
 import json
+import re
 import math
 import struct
 import zlib
@@ -94,6 +95,22 @@ def eval_expr(text, env=None):
         return float(ev(ast.parse(text, mode="eval")))
     except (SyntaxError, ZeroDivisionError, ValueError, TypeError):
         raise GraphError(f"'{text}' is geen geldige uitdrukking")
+
+
+def subst_expr(a, values):
+    """Argument a met de namen uit `values` (naam -> getal of {"expr": ...}) ingevuld; blijft er geen naam over, dan een getal."""
+    if not is_expr(a) or not values:
+        return a
+    def rep(m):
+        v = values.get(m.group(0))
+        if v is None:
+            return m.group(0)
+        return f"({v['expr']})" if is_expr(v) else repr(float(v))
+    t = re.sub(r"(?<![\w.])[A-Za-z_]\w*(?![\w(])", rep, a["expr"])
+    try:
+        return eval_expr(t, {})
+    except GraphError:
+        return {"expr": t}
 
 
 def arg_value(a, env=None):
@@ -1068,6 +1085,48 @@ INSTANCE_KEYS = ("val", "learn")                     # per subpatch-box eigen: s
 def sub_name(node):
     """De naam van een patcher-box (het eerste tekstargument), of None."""
     return next((a for a in node["args"] if isinstance(a, str)), None)
+
+
+def rename_name(g, old, new, keep=frozenset()):
+    """Hernoemt een parameternaam overal waar hij in graph g gebruikt wordt: in uitdrukkingen ({"expr": ...}), waarden van
+    parameterboxen en subpatch-boxen, de tekst van expressieboxen, en dieper in subpatches, loops en expressieboxen. Waar de
+    naam iets anders betekent stopt het: een subpatch-box die zelf een waarde voor `old` geeft, een loop met `old` als
+    variabele, of een graph met een eigen parameterbox `old`. In subpatches met een naam uit `keep` (een andere box van
+    dezelfde subpatch geeft zelf een waarde voor `old`, dus de gedeelde inhoud moet blijven) krijgt de box `old=new`.
+    Geeft het aantal gewijzigde plekken."""
+    pat = re.compile(rf"(?<![\w.]){re.escape(old)}(?![\w(])")
+    count = 0
+
+    def ex(a):
+        nonlocal count
+        if is_expr(a) and pat.search(a["expr"]):
+            count += 1
+            return {"expr": pat.sub(new, a["expr"])}
+        return a
+
+    for n in g.nodes.values():
+        kind = TYPES[n["type"]]["kind"]
+        if kind == "param":
+            n["args"] = n["args"][:1] + [ex(a) for a in n["args"][1:]]
+        elif kind == "expr" and n["args"] and isinstance(n["args"][0], str):
+            t = pat.sub(new, n["args"][0])
+            if t != n["args"][0]:
+                count += 1
+                n["args"] = [t] + n["args"][1:]
+        else:
+            n["args"] = [ex(a) for a in n["args"]]
+        if n.get("params"):
+            n["params"] = {k: ex(v) for k, v in n["params"].items()}
+        sub = n.get("sub")
+        if kind == "sub" and sub_name(n) in keep and old not in (n.get("params") or {}):
+            n["params"] = {**(n.get("params") or {}), old: {"expr": new}}
+            count += 1
+            continue
+        if sub is None or old in (n.get("params") or {}) or kind == "loop" and n["args"][:1] == [old] \
+                or any(TYPES[m["type"]]["kind"] == "param" and m["args"][:1] == [old] for m in sub.nodes.values()):
+            continue
+        count += rename_name(sub, old, new, keep)
+    return count
 
 
 def walk_patchers(g, path=()):

@@ -512,5 +512,11 @@ for txt, frag in [("param fb = adc(0)\n", "vaste waarde"), ("param fb = 1\nparam
 me = str(err("sub e(a) {\n    return a * k\n}\ndac(0) = e(adc(0))\n"))
 check("sub gebruikt k, de box geeft hem niet: fout bij het compileren", me is not None and "e: 'k' heeft hier geen waarde" in me, me)
 
+ps = "sub e(x) {\n    param q = 2\n    return x * q * k\n}\n\ndac(0) = e(adc(0), k: 1)\n"
+check("param in een sub: bruikbaar in die sub", err(ps) is None, err(ps))
+roundtrip(text_to_graph(ps).graph, "param in een sub: heen-en-terug")
+check("param a = b, param b = 1: volgorde maakt niet uit", err("param a = b\nparam b = 1\ndac(0) = adc(0) * a\n") is None)
+check("param a = a: fout", err("param a = a\n") is not None)
+
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

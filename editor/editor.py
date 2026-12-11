@@ -39,7 +39,7 @@ import dearpygui.dearpygui as dpg
 
 import canvas as canvas_mod
 import dropfiles
-from canvas import (BOX_ROUND, IO_GAP_Y, IO_R, CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions)
+from canvas import (BOX_ROUND, IO_GAP_Y, IO_R, CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions, wire_shape)
 from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WIDGETS, arg_names, build_mc_table, flatten, pack_patch,
                       patch_offset, to_raw, unpack_patch, walk_fids)
 from link import SerialLink, list_port_names, list_port_labels
@@ -576,11 +576,14 @@ class Editor:
         self.zoom = max(ZOOM_MIN, min(ZOOM_MAX, old * ZOOM_STEP ** w))
         if self.zoom == old:
             return
-        try:                                                    # positie van de muis binnen het zichtbare deel
-            sx, sy = dpg.get_mouse_pos(local=False)
-            ax, ay = dpg.get_item_rect_min("area")
-            ox, oy = self._canvas_offset()
-            self._set_scroll((world[0] * self.zoom + ox - (sx - ax), world[1] * self.zoom + oy - (sy - ay)))
+        # het punt onder de muis (op het canvas: world * old) moet onder de muis blijven: de scrollpositie schuift mee met
+        # wat dat punt opschuift. (get_item_rect_min werkt niet op een child window: daarom niet via schermcoordinaten.)
+        try:
+            if self.pending_scroll is not None:
+                sx0, sy0 = self.pending_scroll
+            else:
+                sx0, sy0 = dpg.get_x_scroll("area"), dpg.get_y_scroll("area")
+            self._set_scroll((sx0 + world[0] * (self.zoom - old), sy0 + world[1] * (self.zoom - old)))
         except Exception:
             self.pending_scroll = None
 
@@ -786,15 +789,32 @@ class Editor:
             self.cv.sel, self.cv.sel_links = set(), {link}
             self.cv.delete_selection()
 
-    def _dashed(self, p, q, col, on=6.0, off=4.0, z=1.0, thick=1.5):
-        dx, dy = q[0] - p[0], q[1] - p[1]
-        length = (dx * dx + dy * dy) ** 0.5
-        t = 0.0
-        while t < length:
-            e = min(t + on * z, length)
-            dpg.draw_line((p[0] + dx * t / length, p[1] + dy * t / length),
-                          (p[0] + dx * e / length, p[1] + dy * e / length), color=col, thickness=thick, parent="canvas")
-            t += (on + off) * z
+    def _dashed_poly(self, pts, col, on=6.0, off=4.0, z=1.0, thick=1.5):
+        """Streepjeslijn langs een reeks punten; het patroon loopt door over de bochten."""
+        on, off = on * z, off * z
+        phase = 0.0                                          # hoe ver we in het patroon (on + off) zijn
+        dash = []
+        for p, q in zip(pts, pts[1:]):
+            L = math.hypot(q[0] - p[0], q[1] - p[1])
+            t = 0.0
+            while t < L:
+                drawing = phase < on
+                step = min(L - t, (on - phase) if drawing else (on + off - phase))
+                a = (p[0] + (q[0] - p[0]) * t / L, p[1] + (q[1] - p[1]) * t / L)
+                t += step
+                b = (p[0] + (q[0] - p[0]) * t / L, p[1] + (q[1] - p[1]) * t / L)
+                if drawing:
+                    if not dash:
+                        dash.append(a)
+                    dash.append(b)
+                phase += step
+                if phase >= on and dash:
+                    dpg.draw_polyline(dash, color=col, thickness=thick, parent="canvas")
+                    dash = []
+                if phase >= on + off - 1e-9:
+                    phase = 0.0
+        if len(dash) > 1:
+            dpg.draw_polyline(dash, color=col, thickness=thick, parent="canvas")
 
     def view_value(self, uid):
         """De waarde die een getalbox of meter van de MCU terugkreeg (None als er nog niets bekend is)."""
@@ -823,18 +843,17 @@ class Editor:
 
         fs = 13 * z
 
-        for link, route in cv.routes().items():               # draden met rechte hoeken om de boxes heen
+        for link, route in cv.wire_shapes().items():          # draden om de boxes heen: ronde bochten, boogjes bij kruisingen
             sel = link in cv.sel_links
             blk = link in cv.graph.block_delays
             col = SEL if sel else (BLOCK_WIRE if blk else (ORANGE if link in cv.delays else WIRE))
             pts = [P(q) for q in route]
-            for p, q in zip(pts, pts[1:]):
-                if blk:                                       # blokvertraging: lange streepjes, dikker
-                    self._dashed(p, q, col, on=10.0, off=4.0, z=z, thick=(3.0 if sel else 2.5) * z)
-                elif link in cv.delays:
-                    self._dashed(p, q, col, z=z, thick=1.5 * z)
-                else:
-                    dpg.draw_line(p, q, color=col, thickness=(2.5 if sel else 1.5) * z, parent="canvas")
+            if blk:                                           # blokvertraging: lange streepjes, dikker
+                self._dashed_poly(pts, col, on=10.0, off=4.0, z=z, thick=(3.0 if sel else 2.5) * z)
+            elif link in cv.delays:
+                self._dashed_poly(pts, col, z=z, thick=1.5 * z)
+            else:
+                dpg.draw_polyline(pts, color=col, thickness=(2.5 if sel else 1.5) * z, parent="canvas")
 
         pulse = 0.5 + 0.5 * math.sin(now * 2 * math.pi * 1.5)  # MIDI-learn: de box knippert
         for uid in sorted(cv.graph.nodes):
@@ -905,9 +924,8 @@ class Editor:
         d = cv.drag
         if d and d["kind"] == "move" and (_any_down(KEYS_SHIFT) or d.get("shift_seen")):   # welke draden de box (groep) zou krijgen
             for link in cv.insert_preview(set(d["orig"])).values():
-                pts = [P(q) for q in cv.link_points(link)]
-                for p, q in zip(pts, pts[1:]):
-                    dpg.draw_line(p, q, color=GREEN, thickness=3 * z, parent="canvas")
+                pts = [P(q) for q in wire_shape(cv.link_points(link))]
+                dpg.draw_polyline(pts, color=GREEN, thickness=3 * z, parent="canvas")
         if self.sugg and self._sugg_rect:
             sx, sy, sw, sh = self._sugg_rect
             dpg.draw_rectangle(P((sx, sy)), P((sx + sw, sy + sh)), color=BOX_LINE, fill=WIDGET_FILL, parent="canvas")
@@ -1455,7 +1473,11 @@ class Editor:
             return
         if now - self._meta_check > 0.3:                      # boxes verplaatst? dan ook de posities bewaren
             self._meta_check = now
-            if self.autosave and self.save_at is None and self.meta_bytes() != self._meta_sent:
+            try:
+                changed = self.meta_bytes() != self._meta_sent
+            except GraphError:                                 # de patch heeft nu een fout: niets bewaren
+                changed = False
+            if self.autosave and self.save_at is None and changed:
                 self.schedule_save()
         if self.save_at is not None and now >= self.save_at:
             self.save_now()
@@ -1464,7 +1486,11 @@ class Editor:
         self.save_at = None
         if not self.link or self.pong is None or self.dirty or self.compiled is None:
             return self.set_msg("nog niet verbonden of nog niet gestuurd: niets te bewaren")
-        meta, old, C = self.meta_bytes(), self._meta_sent, proto.META_CHUNK
+        try:
+            meta = self.meta_bytes()
+        except GraphError as e:
+            return self.set_msg(f"niet bewaard: de patch heeft een fout ({e})")
+        old, C = self._meta_sent, proto.META_CHUNK
         if old is not None and len(old) != len(meta):
             old = None
         # alleen de stukken die veranderd zijn (de meta is 16 kB); weet de editor niet wat er staat, dan alles

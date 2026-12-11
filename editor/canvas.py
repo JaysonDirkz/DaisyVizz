@@ -17,7 +17,7 @@ from typing import Optional
 
 from compiler import LEARN_WIDGETS, is_expr, midi_bind, number_ports, port_nr, share_subpatches, sub_name
 from textmode import TextError, box_from_text, box_to_text, code_subpatch, expr_graph
-from compiler import PARAM, SYSTEM_CONSTS, copy_def, walk_patchers
+from compiler import PARAM, SYSTEM_CONSTS, copy_def, rename_name, subst_expr, walk_patchers
 from compiler import GraphError, eval_expr
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, visible_inputs
 from protocol import SPEC
@@ -49,6 +49,8 @@ IO_R = 4.0        # straal van het rondje van een in-/uitgang (zweeft boven of o
 IO_GAP_Y = 2      # ruimte tussen de box en het rondje
 IO_PAD_Y = 8 + IO_GAP_Y + 2 * IO_R   # extra raakzone buiten de box bij in- en uitgangen (het rondje en wat ruimte)
 BOX_ROUND = 4     # afronding van de hoeken van een box
+WIRE_R = 8        # straal van de bochten in een draad (kleiner als de stukken ernaast kort zijn)
+HOP_R = 5         # straal van het boogje waarmee een horizontaal stuk over een verticale draad springt
 RESIZE_ZONE = 5   # raakzone langs de rechter (en bij schuif/getalbox onder-) rand om een box te schalen
 SLIDER_MIN_W, SLIDER_MIN_H = 24, 50
 SNAP_D = 6        # bij het slepen van een box: uitlijnen op andere boxes binnen zoveel pixels
@@ -324,6 +326,88 @@ def free_offset(rects, others):
     return None
 
 
+def wire_hops(routes, nets=None):
+    """{draad: {stuk: [x, ...]}}: waar een horizontaal stuk een verticaal stuk van een andere draad kruist (zoals in een
+    elektrisch schema springt het horizontale stuk eroverheen). Draden uit dezelfde uitgang (zelfde `nets`-waarde) zijn
+    hetzelfde signaal: daar geen boogje. Een kruising vlak bij een bocht of een uiteinde telt niet."""
+    nets = nets or {}
+    vert = []
+    for l, pts in routes.items():
+        for p, q in zip(pts, pts[1:]):
+            if p[0] == q[0] and p[1] != q[1]:
+                vert.append((l, p[0], min(p[1], q[1]), max(p[1], q[1])))
+    out = {}
+    room = HOP_R + 1
+    for l, pts in routes.items():
+        for k, (p, q) in enumerate(zip(pts, pts[1:])):
+            if p[1] != q[1] or p[0] == q[0]:
+                continue
+            x0, x1, y = min(p[0], q[0]), max(p[0], q[0]), p[1]
+            xs = sorted(x for m, x, a, b in vert if m != l and (nets.get(m, m) != nets.get(l, l))
+                        and x0 + room + (WIRE_R if k > 0 else 0) <= x <= x1 - room - (WIRE_R if k < len(pts) - 2 else 0)
+                        and a + 1 < y < b - 1)
+            if xs:
+                out.setdefault(l, {})[k] = sorted(set(xs))
+    return out
+
+
+def wire_shape(pts, hops=None, r=WIRE_R, hop=HOP_R, steps=6):
+    """De punten van een draad om te tekenen: bochten afgerond (straal r, hooguit de halve lengte van de stukken ernaast)
+    en een halfrond boogje (straal hop, naar boven) op elke x in hops[stuk]. Kruisingen die dicht bij elkaar liggen krijgen
+    een gezamenlijk, breder boogje."""
+    hops = hops or {}
+    n = len(pts)
+    if n < 2:
+        return list(pts)
+    cut = [0.0] * n                                             # per hoekpunt: zoveel gaat er van de stukken ernaast af
+    for i in range(1, n - 1):
+        a, b, c = pts[i - 1], pts[i], pts[i + 1]
+        la, lc = math.hypot(b[0] - a[0], b[1] - a[1]), math.hypot(c[0] - b[0], c[1] - b[1])
+        cut[i] = min(r, la / 2, lc / 2) if la and lc else 0.0
+
+    def along(p, q, d):
+        L = math.hypot(q[0] - p[0], q[1] - p[1])
+        return p if not L else (p[0] + (q[0] - p[0]) * d / L, p[1] + (q[1] - p[1]) * d / L)
+
+    out = [pts[0]]
+    for k in range(n - 1):
+        p, q = pts[k], pts[k + 1]
+        L = math.hypot(q[0] - p[0], q[1] - p[1])
+        s, e = along(p, q, cut[k]), along(p, q, L - cut[k + 1])
+        if k > 0 and cut[k]:                                    # de bocht bij p: kwadratische bezier met p als hoekpunt
+            a = along(pts[k - 1], p, math.hypot(p[0] - pts[k - 1][0], p[1] - pts[k - 1][1]) - cut[k])
+            for j in range(1, steps):
+                t = j / steps
+                out.append(((1 - t) ** 2 * a[0] + 2 * (1 - t) * t * p[0] + t * t * s[0],
+                            (1 - t) ** 2 * a[1] + 2 * (1 - t) * t * p[1] + t * t * s[1]))
+        out.append(s)
+        xs = hops.get(k)
+        if xs and p[1] == q[1]:
+            groups = []                                         # kruisingen die elkaars boogje raken: een boogje
+            for x in xs:
+                if groups and x - groups[-1][1] <= 2 * hop + 2:
+                    groups[-1][1] = x
+                else:
+                    groups.append([x, x])
+            right = q[0] > p[0]
+            if not right:
+                groups = [[b_, a_] for a_, b_ in reversed(groups)]
+            y = p[1]
+            for g0, g1 in groups:
+                cx, half = (g0 + g1) / 2, abs(g1 - g0) / 2 + hop
+                for j in range(steps * 2 + 1):                  # halve ellips, hoogte hop, in de looprichting
+                    th = math.pi * j / (steps * 2)
+                    ang = math.pi - th if right else th
+                    out.append((cx + half * math.cos(ang), y - hop * math.sin(ang)))
+        out.append(e)
+    out.append(pts[-1])
+    clean = [out[0]]
+    for pt in out[1:]:
+        if pt != clean[-1]:
+            clean.append(pt)
+    return clean
+
+
 def _midpoint(pts):
     """Het punt halverwege de lengte van een draad."""
     segs = [(p, q, math.hypot(q[0] - p[0], q[1] - p[1])) for p, q in zip(pts, pts[1:])]
@@ -446,6 +530,7 @@ class Canvas:
         self._paste_n = 0
         self._routes = (None, {})  # (sleutel van de indeling, {draad: punten}): alle routes van de zichtbare graph
         self._route_cache = {}    # (graph, draad) -> (p, q, boxes in het zoekgebied, gebied, punten)
+        self._shapes = (None, {})  # (de routes waar ze bij horen, {draad: punten om te tekenen})
         self._rect_memo = {}      # (graph, uid) -> (sleutel, rechthoek)
         self._renamed = []        # paden van subpatches die in de lopende bewerking een andere naam kregen
 
@@ -954,6 +1039,17 @@ class Canvas:
         out = router.nudge(out, {l: (l[0], o) for l, o in links}, list(rects.values()))   # draden niet over elkaar
         self._route_cache = {**{k: v for k, v in self._route_cache.items() if k[0] != id(g)}, **cache}
         self._routes = (key, out)
+        return out
+
+    def wire_shapes(self):
+        """{draad: punten om te tekenen}: routes() met afgeronde bochten en boogjes over kruisende draden."""
+        routes = self.routes()
+        if self._shapes[0] is routes:
+            return self._shapes[1]
+        g = self.graph
+        hops = wire_hops(routes, {l: (l[0], g.outlet_of(l)) for l in routes})
+        out = {l: wire_shape(pts, hops.get(l)) for l, pts in routes.items()}
+        self._shapes = (routes, out)
         return out
 
     # ---- hit-testing ----------------------------------------------------------
@@ -1694,10 +1790,14 @@ class Canvas:
         for u in real:
             m = sub.nodes[u]
             x, y = m["pos"]
-            nu = g.add_node(TYPES[m["type"]]["name"], list(m["args"]), (px + x - mx, py + y - my))
+            vals = n.get("params") or {}                     # de waarden van de box: invullen in wat eruit komt
+            nu = g.add_node(TYPES[m["type"]]["name"], [subst_expr(a, vals) for a in m["args"]], (px + x - mx, py + y - my))
             for k in ("val", "w", "h", "learn"):
                 if m.get(k) is not None:
                     g.nodes[nu][k] = m[k]
+            if m.get("sub") is not None and TYPES[m["type"]]["kind"] == "sub" and (vals or m.get("params")):
+                own = {k: subst_expr(v, vals) for k, v in (m.get("params") or {}).items()}
+                g.nodes[nu]["params"] = {**{k: v for k, v in vals.items() if k not in own}, **own}   # geërfd en eigen
             if m.get("sub") is not None:
                 g.nodes[nu]["sub"] = Graph.from_dict(m["sub"].to_dict())
             new[u] = nu
@@ -1980,6 +2080,9 @@ class Canvas:
             self.msg = str(e.args[0]) if isinstance(e, TextError) else str(e)
             return False
         self.msg = ""
+        before = self.graph.nodes.get(ed.uid) if ed.uid is not None else None
+        old_param = before["args"][0] if before is not None and TYPES[before["type"]]["kind"] == "param" else None
+        old_values = dict(before.get("params") or {}) if before is not None else {}
         sub = expr_graph(args[0], self.names(args[0])) if spec["kind"] == "expr" else None   # de nodes van een expressiebox
         if named and named[2] is not None:
             sub = named[2]                                     # [naam code] of [naam]: de inhoud van de subpatch
@@ -2046,6 +2149,30 @@ class Canvas:
                     target["params"] = new_params
                 else:
                     target.pop("params", None)
+                self.events.append(("structure",))
+        if old_param is not None and spec["kind"] == "param" and args[0] != old_param:
+            keep = {sub_name(m) for _p, _g, m in walk_patchers(self.root) if old_param in (m.get("params") or {})}
+            n_ = rename_name(self.graph, old_param, args[0], keep)   # een parameter hernoemd: waar hij gebruikt wordt ook
+            if n_:
+                self.msg = f"'{old_param}' heet nu '{args[0]}' (ook op {n_} plek{'ken' if n_ > 1 else ''} waar hij gebruikt wordt)"
+                self.events.append(("structure",))
+        if spec["kind"] == "sub" and before is not None and old_values:
+            gone, came = set(old_values) - set(new_params), set(new_params) - set(old_values)
+            if len(gone) == 1 and len(came) == 1:             # een waarde van de subpatch-box hernoemd: ook in de subpatch
+                o_, n_new = gone.pop(), came.pop()
+                name, k_ = sub_name(self.graph.nodes[ed.uid]), 0
+                for _p, _g, m in walk_patchers(self.root):
+                    if sub_name(m) != name:
+                        continue
+                    k_ += rename_name(m["sub"], o_, n_new) if not any(
+                        TYPES[x["type"]]["kind"] == "param" and x["args"][:1] == [o_] for x in m["sub"].nodes.values()) else 0
+                    if m is self.graph.nodes[ed.uid]:
+                        continue
+                    if o_ in (m.get("params") or {}):           # de andere boxen van deze subpatch: zelfde nieuwe naam
+                        m["params"] = {(n_new if k == o_ else k): v for k, v in m["params"].items()}
+                    else:                                       # die gebruikten de parameter van buiten: blijft zo
+                        m["params"] = {**(m.get("params") or {}), n_new: {"expr": o_}}
+                self.msg = f"'{o_}' heet nu '{n_new}' in subpatch {name}"
                 self.events.append(("structure",))
         if spec["kind"] == "port":
             number_ports(self.graph, deep=False)              # [in] zonder nummer: het eerste vrije

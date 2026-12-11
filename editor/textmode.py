@@ -1105,6 +1105,8 @@ class _Builder:
             if any(TYPES[n["type"]]["kind"] == "param" and n["args"][:1] == [st.name] for n in self.g.nodes.values()):
                 raise TextError(f"parameter '{st.name}' staat er twee keer", st.line)
             self.make(PARAM, [st.name, self.num(v)], st.key, st.line)
+            if st.name not in self.loopvars:                   # vanaf hier (en in een sub) een vast getal
+                self.loopvars.append(st.name)
             return
         if isinstance(st, Assign):
             for t in st.targets:
