@@ -365,7 +365,8 @@ def wire_hops(routes, nets=None):
 
 
 def wire_shape(pts, hops=None, r=WIRE_R, hop=HOP_R, steps=6):
-    """De punten van een draad om te tekenen: bochten afgerond (straal r, hooguit de halve lengte van de stukken ernaast)
+    """De punten van een draad om te tekenen: bochten afgerond (straal r, hooguit de halve lengte van de stukken ernaast;
+    van het eerste en laatste stuk mag de hele lengte, daar zit geen andere bocht)
     en een halfrond boogje (straal hop, naar boven) op elke x in hops[stuk]. Kruisingen die dicht bij elkaar liggen krijgen
     een gezamenlijk, breder boogje."""
     hops = hops or {}
@@ -376,7 +377,7 @@ def wire_shape(pts, hops=None, r=WIRE_R, hop=HOP_R, steps=6):
     for i in range(1, n - 1):
         a, b, c = pts[i - 1], pts[i], pts[i + 1]
         la, lc = math.hypot(b[0] - a[0], b[1] - a[1]), math.hypot(c[0] - b[0], c[1] - b[1])
-        cut[i] = min(r, la / 2, lc / 2) if la and lc else 0.0
+        cut[i] = min(r, la if i == 1 else la / 2, lc if i == n - 2 else lc / 2) if la and lc else 0.0
 
     def along(p, q, d):
         L = math.hypot(q[0] - p[0], q[1] - p[1])
@@ -538,6 +539,7 @@ class Canvas:
         self.msg = ""
         self.events = []          # ("structure",) of ("param", uid); de GUI leest ze met pop_events()
         self.delays = set()       # links die een sample vertraging hebben (de GUI zet dit na elke compilatie)
+        self.delay_wires = {}     # id(graph) -> zulke draden per (sub)graph, ook in subpatches (idem)
         self.clipboard_json = ""
         self.clipboard = None     # blijft bewaard bij laden van een andere patch
         self._paste_n = 0
@@ -1000,8 +1002,8 @@ class Canvas:
         return x if n <= 1 else x + (w - IO_W) * min(k, n - 1) / (n - 1)
 
     def inlet_anchor(self, uid, slot):
-        """Waar een draad op een ingang aankomt: de bovenkant van het rondje boven de box."""
-        return (self.inlet_x(uid, slot) + IO_W / 2, self.rect(uid)[1] - IO_GAP_Y - 2 * IO_R)
+        """Waar een draad op een ingang aankomt: het midden van het rondje boven de box."""
+        return (self.inlet_x(uid, slot) + IO_W / 2, self.rect(uid)[1] - IO_GAP_Y - IO_R)
 
     def outlet_x(self, uid, j=0):
         x, _, w, _ = self.rect(uid)
@@ -1009,9 +1011,9 @@ class Canvas:
         return x if n <= 1 else x + (w - IO_W) * j / (n - 1)
 
     def outlet_anchor(self, uid, j=0):
-        """Waar een draad uit een uitgang vertrekt: de onderkant van het rondje onder de box."""
+        """Waar een draad uit een uitgang vertrekt: het midden van het rondje onder de box."""
         _, y, _, h = self.rect(uid)
-        return (self.outlet_x(uid, j) + IO_W / 2, y + h + IO_GAP_Y + 2 * IO_R)
+        return (self.outlet_x(uid, j) + IO_W / 2, y + h + IO_GAP_Y + IO_R)
 
     def link_points(self, link):
         """Hoekpunten van een draad: met rechte hoeken om de boxes heen (zie routes())."""

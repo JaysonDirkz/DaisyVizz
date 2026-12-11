@@ -1243,6 +1243,7 @@ class Compiled:
     ctrl: set = field(default_factory=set)        # de boxen in dat blokdeel
 
     owner: dict = field(default_factory=dict)     # box in een subpatch -> patcher-box op het hoogste niveau
+    delay_wires: dict = field(default_factory=dict)   # id(graph) -> draden in die (sub)graph die bij een vertraagde draad horen
     boxes_used: int = 0                           # bezette uitgangscellen (boxes) na dit programma
     cells_used: int = 0                           # bezette cellen in totaal
 
@@ -1300,7 +1301,8 @@ class Device:
     # ---- compileren -------------------------------------------------------
     def compile(self, graph: Graph, dry=False) -> Compiled:
         s = copy.deepcopy(self._s)
-        flat, owner = flatten(graph)                  # subpatches opengeklapt: de MCU ziet alleen gewone boxes
+        prov = {}
+        flat, owner = flatten(graph, prov)            # subpatches opengeklapt: de MCU ziet alleen gewone boxes
         try:
             c = self._compile(flat, s)
         except GraphError as e:
@@ -1308,6 +1310,9 @@ class Device:
                 e.inner_uid, e.uid = e.uid, owner[e.uid]
             raise
         c.owner = owner
+        for fl in c.delays:                           # de vertraagde draden terug naar de (sub)graphs: ook daar oranje
+            for gid, l in prov.get(fl, ()):
+                c.delay_wires.setdefault(gid, set()).add(l)
         unused = s.free | s.pend                      # pend: net vrijgekomen, dit programma gebruikt ze niet meer
         c.cells_used = self.cells - len(unused)
         c.boxes_used = self.out_cells - sum(1 for x in unused if x < self.out_cells)

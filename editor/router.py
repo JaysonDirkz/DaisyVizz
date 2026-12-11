@@ -15,6 +15,7 @@ MARGIN = 4         # ruimte tussen een draad en een box (canvas.GAP >= 2 * MARGI
 BEND = 24          # kosten van een bocht, in pixels lengte: minder bochten gaat voor een iets kortere weg
 REGION = 160       # zoekgebied rond begin en eind; groeit als er geen weg gevonden wordt
 MAX_EXPAND = 6000   # A*: maximaal zoveel stappen per poging (geen weg: dan snel opgeven, het wordt een rechte lijn)
+BEND_R = 8         # zoveel hoogte heeft een afgeronde bocht nodig (canvas.WIRE_R)
 GREED = 1.6        # A*: gewicht van de schatting (1 = altijd het kortste pad, groter = sneller)
 
 
@@ -56,15 +57,17 @@ def simplify(pts):
 
 def _candidates(a, b, obs):
     """Eenvoudige vormen van a (onder de uitgang) naar b (boven de ingang), elk met een voorkeursgetal voor gelijke kosten
-    (zodat de keuze vast ligt): rechte lijn, Z-vorm (horizontaal zo dicht mogelijk boven de ingang) en een omweg via een
-    kolom naast een box."""
+    (zodat de keuze vast ligt): rechte lijn, Z-vorm en een omweg via een
+    kolom naast een box. De Z-vorm legt het horizontale stuk liefst midden tussen de twee boxes; staat daar een box in de
+    weg, dan zo dicht mogelijk bij het midden."""
     (ax, ay), (bx, by) = a, b
     out = []
     if ax == bx:
         out.append(([a, b], 0))
     if by >= ay:                                    # omlaag: Z-vorm, horizontaal op hoogte y
-        ys = {ay, by} | {v for o in obs for v in (o[1], o[3]) if ay <= v <= by}
-        out += [([a, (ax, y), (bx, y), b], by - y) for y in sorted(ys)]
+        mid = round((ay + by) / 2)
+        ys = {ay, by, mid} | {v for o in obs for v in (o[1], o[3]) if ay <= v <= by}
+        out += [([a, (ax, y), (bx, y), b], abs(y - mid)) for y in sorted(ys)]
     xs = {ax, bx} | {v for o in obs for v in (o[0], o[2])}
     for x in sorted(xs):                             # omweg: onder de bron opzij, langs kolom x, boven de bestemming terug
         out.append(([a, (x, ay), (x, by), b], abs(x - (ax + bx) / 2)))
@@ -144,6 +147,9 @@ def route_region(p, q, rects):
     obs_all = [_inflate(r, MARGIN) for r in rects]
     # een obstakel waar het begin- of eindpunt in ligt (boxes vlak tegen elkaar) telt niet mee: anders is er nooit een weg
     obs_all = [o for o in obs_all if not (o[0] < a[0] < o[2] and o[1] < a[1] < o[3]) and not (o[0] < b[0] < o[2] and o[1] < b[1] < o[3])]
+    short = _short(p, q, obs_all)
+    if short is not None:
+        return short
     pad = REGION
     for _ in range(4):
         box = (min(a[0], b[0]) - pad, min(a[1], b[1]) - pad, max(a[0], b[0]) + pad, max(a[1], b[1]) + pad)
@@ -158,6 +164,34 @@ def route_region(p, q, rects):
             return simplify([p] + found + [q]), box
         pad *= 3
     return [p, q], None
+
+
+def _short(p, q, obs_all):
+    """Een draad naar een ingang die maar net lager (of net hoger) ligt dan de uitgang: te weinig plek voor de gewone
+    stukjes STUB. Past er nog een bocht van BEND_R boven en onder: omlaag, opzij op halve hoogte, omlaag. Anders (geen
+    plek meer voor de bochten, of de ingang ligt hoger): vanaf het rondje opzij, halverwege omlaag of omhoog, opzij naar
+    het rondje, zolang daar niets in de weg staat. Staat er een box in de weg: zo dicht
+    mogelijk bij het midden. None als het niet past of niet nodig is (dan de gewone weg)."""
+    dx, dy = abs(q[0] - p[0]), q[1] - p[1]
+    if dx <= 2 * MARGIN and abs(dy) < 2 * STUB:     # de rondjes liggen (bijna) recht boven elkaar: een recht lijntje
+        return [p, q], (min(p[0], q[0]) - MARGIN, min(p[1], q[1]) - MARGIN, max(p[0], q[0]) + MARGIN, max(p[1], q[1]) + MARGIN)
+    if dy <= -2 * STUB or dy >= 2 * STUB or not dx:
+        return None
+    box = (min(p[0], q[0]) - REGION, min(p[1], q[1]) - REGION, max(p[0], q[0]) + REGION, max(p[1], q[1]) + REGION)
+    obs = [o for o in obs_all if o[0] < box[2] and o[2] > box[0] and o[1] < box[3] and o[3] > box[1]
+           and not (o[0] < p[0] < o[2] and o[1] < p[1] < o[3]) and not (o[0] < q[0] < o[2] and o[1] < q[1] < o[3])]
+    if dy >= 2 * BEND_R:
+        mid = round((p[1] + q[1]) / 2)
+        cands = [[p, (p[0], mid), (q[0], mid), q]]
+    else:
+        mid = round((p[0] + q[0]) / 2)
+        lo, hi = min(p[0], q[0]), max(p[0], q[0])
+        xs = {mid} | {v for o in obs for v in (o[0], o[2]) if lo < v < hi}
+        cands = [[p, (x, p[1]), (x, q[1]), q] for x in sorted(xs, key=lambda v: (abs(v - mid), v))]
+    for pts in cands:
+        if not _path_blocked(pts, obs):
+            return simplify(pts), box
+    return None
 
 
 def route(p, q, rects):

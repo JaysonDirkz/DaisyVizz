@@ -459,6 +459,15 @@ check("melding noemt de vertraagde draad", "vertraging" in ed.note, ed.note)
 drag((cv.outlet_anchor(p)[0], cv.outlet_anchor(p)[1] + 1), cv.inlet_anchor(p, 0))   # zelfdraad
 frame(10)
 check("zelfdraad komt in de graph en is vertraagd", (p, p, 0) in cv.graph.links and (p, p, 0) in cv.delays, cv.delays)
+pu = cv.graph.add_node("patcher", [], (400, 100)); frame()
+cv.enter(pu); frame()
+ctrl_n(100, 100); type_enter("+ 1")
+ctrl_n(100, 200); type_enter("*  0.5")
+a_, b_ = sorted(cv.graph.nodes)
+cv.graph.connect(a_, b_, 0); cv.graph.connect(b_, a_, 0); ed.mark_dirty(0); fake.draws.clear(); frame(10)
+check("feedbackdraad in een subpatch is ook oranje", any(d[0] in ("draw_line", "draw_polyline") and d[2].get("color") == editor.ORANGE
+      for d in fake.draws) and cv.delay_wires.get(id(cv.graph)) == {(b_, a_, 0)}, (cv.delay_wires, cv.graph.links))
+cv.leave(); frame()
 sent = program_of(ed.link.batches[-1]) if ed.link.batches else None
 check("lus-programma is naar de MCU gegaan", any(program_of(b) for b in ed.link.batches))
 ed.pong = None

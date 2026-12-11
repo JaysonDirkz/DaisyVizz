@@ -875,14 +875,15 @@ class Editor:
 
         fs = 13 * z
 
+        delayed = cv.delay_wires.get(id(cv.graph), set())     # vertraagde draden in de graph die je ziet (ook in een subpatch)
         for link, route in cv.wire_shapes().items():          # draden om de boxes heen: ronde bochten, boogjes bij kruisingen
             sel = link in cv.sel_links
             blk = link in cv.graph.block_delays
-            col = SEL if sel else (BLOCK_WIRE if blk else (ORANGE if link in cv.delays else WIRE))
+            col = SEL if sel else (BLOCK_WIRE if blk else (ORANGE if link in delayed else WIRE))
             pts = [P(q) for q in route]
             if blk:                                           # blokvertraging: lange streepjes, dikker
                 self._dashed_poly(pts, col, on=10.0, off=4.0, z=z, thick=(3.0 if sel else 2.5) * z)
-            elif link in cv.delays:
+            elif link in delayed:
                 self._dashed_poly(pts, col, z=z, thick=1.5 * z)
             else:
                 dpg.draw_polyline(pts, color=col, thickness=(2.5 if sel else 1.5) * z, parent="canvas")
@@ -1392,7 +1393,7 @@ class Editor:
         self.update_room(c)
         self.err_until = {u: v for u, v in self.err_until.items() if v != float("inf")}
         self.cell_uid = c.uid_of_cell()
-        self.cv.delays = c.delays
+        self.cv.delays, self.cv.delay_wires = c.delays, c.delay_wires
         if self.link:
             fresh = self.device._need_reset                    # na een RESET de instellingen opnieuw sturen
             try:
@@ -1472,7 +1473,7 @@ class Editor:
             self.adopt_settings(d["watch"])
             self._saved_snapshot = self._snapshot()
             self.cv.fix_overlaps()                              # overlappende boxes uit elkaar (Ctrl+Z zet ze terug)
-            self.compiled, self.cell_uid, self.cv.delays = c, c.uid_of_cell(), c.delays
+            self.compiled, self.cell_uid, self.cv.delays, self.cv.delay_wires = c, c.uid_of_cell(), c.delays, c.delay_wires
             self.ovl = d.get("ovl", 0) if d.get("ovl", 0) < len(OVL_LABELS) else 0
             dpg.set_value(self.ovl_combo, OVL_LABELS[self.ovl])
             self._meta_sent = bytes(d["meta"])                  # wat er nu werkelijk in de meta van de MCU staat
