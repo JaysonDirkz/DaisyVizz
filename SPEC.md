@@ -137,6 +137,12 @@ tekstmodus
     - optellen over de herhalingen: `mix = 0` voor de loop, `mix = mix + ...` erin (zie de versieregel bij feedback)
     - in de nodes wordt een loop een loop-box (een soort subpatch met kop `for i 0 8`); binnenin staat één kopie met `i` als constante;
       een wijziging binnenin geldt voor alle kopieën en de tekst krijgt de loop terug
+    - `0..8` is 0 t/m 7 (tot, zonder 8); hoogstens 256 keer; van en tot mogen een buitenste loopvariabele gebruiken (`for j in 0..i + 1`)
+    - namen van buiten die de loop leest worden inlets van de loop-box; namen die de loop een waarde geeft en die buiten bestaan of
+      erna gebruikt worden, outlets. Een inlet en outlet met dezelfde naam geven hun waarde door aan de volgende kopie (`mix`)
+    - in de nodes: typ `for i 0 8`; binnenin mag een argument `i` gebruiken (`dac i+2`, `const i`), en `inlet mix` / `outlet mix`
+      geven de naam; een loop deelt niets met andere loops (geen naam als bij subpatches)
+    - bedieningsboxen in een loop hebben één stand voor alle kopieën
 * commentaar:
     - `//` in de tekst wordt in de nodes een commentaarbox (alleen in de editor, gaat niet naar de mcu)
     - terug naar tekst komt het commentaar boven de regel van de box die er het dichtst onder staat

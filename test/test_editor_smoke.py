@@ -1195,6 +1195,9 @@ check("sub die nergens gebruikt wordt: melding", "ongebruikt" in edt.note, edt.n
 type_code("// uitleg\ndac(0) = adc(0)\n")
 check("// in de tekst: een commentaarbox in de nodes", any(_T[n["type"]]["name"] == "comment" and n["args"] == ["uitleg"]
                                                        for n in edt.cv.root.nodes.values()))
+type_code("for i in 0..3 {\n    dac(i) = adc(i)\n}\n")
+check("for in de tekst: een loop-box in de nodes", any(_T[n["type"]]["name"] == "for" and n["args"] == ["i", 0.0, 3.0]
+                                                       for n in edt.cv.root.nodes.values()))
 tkey(editor.KEY_T, ctrl=True)
 
 # darkmode-schakelaar: canvaskleuren wisselen en de keuze wordt onthouden

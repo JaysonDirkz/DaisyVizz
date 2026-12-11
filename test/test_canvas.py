@@ -703,6 +703,28 @@ from compiler import Device as D4  # noqa: E402
 check("commentaar: compileert (en wordt overgeslagen)", D4().compile(cv.root, dry=True) is not None)
 cv.begin_edit(cm); check("commentaar bewerken", cv.commit_edit("// anders") and cv.graph.nodes[cm]["args"] == ["anders"])
 
+# ---- loop-box ----------------------------------------------------------------------------------------------------------
+from compiler import flatten as flat4  # noqa: E402
+cv = Canvas()
+lp = make(cv, "for i 0 4", 10, 10)
+check("for i 0 4: een loop-box", TYPES_BY_NAME(cv.graph.nodes[lp]) == "for" and cv.graph.nodes[lp]["args"] == ["i", 0.0, 4.0]
+      and cv.graph.nodes[lp].get("sub") is not None)
+check("loop-box: menu openen en kop wijzigen", [w for w, _ in cv.menu_items(*cv.rect(lp)[:2])] == ["enter", "rename", "delete"])
+check("buiten een loop: i is geen getal", perr("dac i+2") is not None)
+check("loop openen", cv.enter(lp) and cv.loop_vars() == ["i"])
+la = make(cv, "adc i+2", 10, 10)
+check("in een loop: een argument met i", cv.graph.nodes[la]["args"] == [{"expr": "i+2"}] and cv.text_of(la) == "adc i+2")
+cv.new_box(10, 300)
+check("in een loop: een onbekende naam is een fout", not cv.commit_edit("dac j+2") and "loopvariabele" in cv.msg, cv.msg)
+cv.cancel_edit()
+ld = make(cv, "dac i+2", 10, 100)
+cv.graph.connect(la, ld, 0)
+cv.leave()
+fl = flat4(cv.root)[0]
+check("loop-box: uitgerold, met i ingevuld", sorted(n["args"][0] for n in fl.nodes.values() if TYPES_BY_NAME(n) == "dac") == [2.0, 3.0, 4.0, 5.0])
+cv.begin_edit(lp); cv.commit_edit("for i 0 2")
+check("kop wijzigen: minder kopieen", sorted(TYPES_BY_NAME(n) for n in flat4(cv.root)[0].nodes.values()).count("dac") == 2)
+
 # ---- keuzelijst ---------------------------------------------------------------------------------
 check("suggesties: prefix", [x[0] for x in suggestions("cli")] == ["clip"])
 check("suggesties: leeg en na spatie niets", suggestions("") == [] and suggestions("clip ") == [] and suggestions("clip 0") == [])

@@ -342,6 +342,62 @@ check("commentaar uit de nodes: boven de regel van de box eronder", t.index("// 
       and t.index("// tweede") > t.index("dac(0) = a") and t.rstrip().endswith("// onderaan"), t)
 check("commentaar: leeg mag", "//" in graph_to_text(text_to_graph("//\ndac(0) = 1\n").graph)[0])
 
+# ---- for-loops: een loop-box, de compiler rolt hem uit -------------------------------------------------------------------
+LTXT = "mix = 0\nfor i in 0..4 {\n    // kanaal\n    dac(i + 2) = dsy.svf(adc(i + 2), 200 * (i + 1), 0.5)\n    mix = mix + adc(i) * i\n}\ndac(0) = mix\n"
+lb = text_to_graph(LTXT)
+loops = [n for n in lb.graph.nodes.values() if names(lb.graph).get(next(u for u, m in lb.graph.nodes.items() if m is n)) == "for"]
+check("for: een loop-box met for i 0 4", len(loops) == 1 and loops[0]["args"] == ["i", 0.0, 4.0], [n["args"] for n in loops])
+lbody = loops[0]["sub"]
+check("for: binnenin een kopie, i in de argumenten", sorted(n["args"][0]["expr"] for n in lbody.nodes.values()
+                                                            if names(lbody)[next(u for u, m in lbody.nodes.items() if m is n)] in ("adc", "dac")
+                                                            and n["args"] and isinstance(n["args"][0], dict)) == ["i", "i+2", "i+2"])
+check("for: mix gaat erin en eruit (doorgeven)", [lbody.nodes[u]["args"] for u in sorted(lbody.nodes) if names(lbody)[u] in ("inlet", "outlet")]
+      == [["mix"], ["mix"]])
+lflat = flatten(lb.graph)[0]
+check("for: uitgerold tot 4 kopieen", sorted(names(lflat).values()).count("dsy.svf") == 4
+      and sorted(n["args"][0] for n in lflat.nodes.values() if TYPES[n["type"]]["name"] == "dac") == [0.0, 2.0, 3.0, 4.0, 5.0])
+check("for: het doorgeven is een keten van + (geen lus)", len(lflat.analyze().broken) == 0)
+check("for: compileert", not isinstance(program(lb.graph), str), program(lb.graph))
+lt = roundtrip(lb.graph, "for: heen-en-terug")
+check("for: de tekst heeft de loop terug", "for i in 0..4 {" in lt and "    mix = mix + adc(i) * i" in lt and lt.index("// kanaal") < lt.index("dac(i + 2)"), lt)
+lb2 = text_to_graph(LTXT.replace("0..4", "0..6"), lb.graph, lb.keys)
+check("for: een ander aantal houdt de boxes binnenin", set(lb2.graph.nodes) == set(lb.graph.nodes)
+      and set(next(n for n in lb2.graph.nodes.values() if n.get("sub"))["sub"].nodes) == set(lbody.nodes)
+      and sorted(names(flatten(lb2.graph)[0]).values()).count("dsy.svf") == 6)
+for label, txt in [
+        ("genest", "s = 0\nfor i in 0..3 {\n    for j in 0..i + 1 {\n        s = s + adc(j) * (i + 1)\n    }\n}\ndac(0) = s\n"),
+        ("loop in een sub", "sub bank(x) {\n    acc = 0\n    for k in 0..3 {\n        acc = acc + dsy.svf(x, 100 * (k + 1))\n    }\n    return acc\n}\ndac(0) = bank(adc(0))\n"),
+        ("sub in een loop", "sub half(x) {\n    return x * 0.5\n}\nfor i in 0..4 {\n    dac(i) = half(adc(i))\n}\n"),
+        ("0 keer: de waarde gaat er ongewijzigd door", "m = adc(0)\nfor i in 0..0 {\n    m = m * 2\n}\ndac(0) = m\n"),
+        ("alleen lezen van buiten", "g = adc(9)\nfor i in 2..6 {\n    dac(i) = adc(i) * g\n}\n")]:
+    gl = text_to_graph(txt).graph
+    check(f"for {label}: compileert", not isinstance(program(gl), str), program(gl))
+    roundtrip(gl, f"for {label}: heen-en-terug")
+gs = text_to_graph("s = 0\nfor i in 0..3 {\n    for j in 0..i + 1 {\n        s = s + adc(j)\n    }\n}\ndac(0) = s\n").graph
+check("geneste loop: 1 + 2 + 3 kopieen", sorted(names(flatten(gs)[0]).values()).count("adc") == 6)
+for txt, frag, ln in [
+        ("for i in 0..4 {\n    dac(i) = adc(i)\n", "ontbreekt", 1),
+        ("x = adc(0)\nfor i in 0..x {\n    dac(i) = 1\n}\n", "vaste getallen", 2),
+        ("for i in 0..4 {\n    for i in 0..2 {\n        dac(i) = 1\n    }\n}\n", "al gebruikt", 2),
+        ("for i in 0..1000 {\n    dac(0) = 1\n}\n", "hoogstens", 1),
+        ("for i in 0..4 {\n    sub a(x) {\n    }\n}\n", "sub in een loop", 2),
+        ("for 3 in 0..4 {\n}\n", "loopvariabele", 1)]:
+    e = err(txt)
+    check(f"for-fout: {frag}", e is not None and frag in str(e) and e.line == ln, (e, getattr(e, "line", None)))
+# een loop-box uit de node-editor: inlet en outlet met dezelfde naam geven door
+g = Graph()
+c0 = g.add_node("const", [0.0], (0, 0))
+L = g.add_node("for", ["i", 0.0, 4.0], (0, 50))
+lb_ = g.nodes[L]["sub"]
+im = lb_.add_node("inlet", ["mix"], (0, 0)); la = lb_.add_node("adc", [{"expr": "i+2"}], (100, 0))
+ls = lb_.add_node("dsy.svf", [], (100, 40)); lp = lb_.add_node("+", [], (0, 80)); lo = lb_.add_node("outlet", ["mix"], (0, 120))
+ld = lb_.add_node("dac", [{"expr": "i+2"}], (200, 120))
+lb_.connect(la, ls, 0); lb_.connect(im, lp, 0); lb_.connect(ls, lp, 1); lb_.connect(lp, lo, 0); lb_.connect(ls, ld, 0)
+g.connect(c0, L, 0)
+g.connect(L, g.add_node("dac", [0.0], (0, 200)), 0)
+t = roundtrip(g, "loop-box uit de nodes: heen-en-terug")
+check("loop-box uit de nodes: mix = 0 ... mix = mix + ...", t.startswith("mix = 0") and "mix = mix + " in t, t)
+
 # patches van de gebruiker (als ze naast deze repository staan): heen-en-terug
 for f in sorted((ROOT.parent / "projects").glob("*/*.json")):
     try:

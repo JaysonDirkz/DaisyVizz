@@ -8,9 +8,11 @@ constante-cel (waarde uit het argument of de standaardwaarde). Toestand van node
 cellen aan de bovenkant van de ruimte (eerst out_cells..cells-1, daarna ook ongebruikte boxcellen). Een `Device` houdt bij welke cellen waarvoor in gebruik zijn, zodat een
 herhaalde compilatie alleen verschillen hoeft te sturen en de toestand van ongewijzigde nodes blijft bestaan.
 """
+import ast
 import copy
 import heapq
 import json
+import math
 import struct
 import zlib
 from dataclasses import dataclass, field
@@ -34,6 +36,60 @@ for _k in ("widget", "viewer", "dsp", "mc", "hidden_inputs", "internal", "arg"):
     COMMENT.pop(_k, None)
 TYPES[COMMENT["id"]] = COMMENT
 LOOKUP["comment"] = LOOKUP["//"] = COMMENT
+# loop-box: ook alleen in de editor. Binnenin staat een kopie; de compiler rolt hem uit (for i 0 8: i = 0..7)
+LOOP = dict(COMMENT, id=-2, cname="LOOP", name="for", aliases=["loop"], kind="loop", strs=[{"name": "var"}],
+            nums=[{"name": "van", "default": 0}, {"name": "tot", "default": 4}],
+            doc="loop-box: for i 0 8 herhaalt de inhoud voor i = 0..7 (de compiler maakt 8 kopieen). Een argument mag i gebruiken "
+                "(dac i+2); een inlet en outlet met dezelfde naam geven hun waarde door aan de volgende kopie (mix = mix + ...)")
+TYPES[LOOP["id"]] = LOOP
+LOOKUP["for"] = LOOKUP["loop"] = LOOP
+MAX_LOOP = 256                                     # hoogstens zoveel kopieen per loop-box
+LOOP_MUL = 1000                                    # nummering van de kopieen in de platte graph
+
+
+# ---- argumenten met een uitdrukking in loopvariabelen: {"expr": "i + 2"} --------------------------------------------------
+def is_expr(a) -> bool:
+    return isinstance(a, dict) and "expr" in a
+
+
+_BIN = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b,
+        ast.Div: lambda a, b: a / b, ast.Mod: lambda a, b: math.fmod(a, b), ast.FloorDiv: lambda a, b: a // b}
+
+
+def eval_expr(text, env=None):
+    """Rekent een uitdrukking met loopvariabelen uit (+ - * / % en haakjes). env None: onbekende namen tellen als 0 (om te
+    controleren zonder loop eromheen)."""
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
+            return n.value
+        if isinstance(n, ast.BinOp) and type(n.op) in _BIN:
+            return _BIN[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd)):
+            v = ev(n.operand)
+            return -v if isinstance(n.op, ast.USub) else v
+        if isinstance(n, ast.Name):
+            if env is None:
+                return 0
+            if n.id not in env:
+                raise GraphError(f"'{n.id}' bestaat hier niet (in een argument mag alleen een loopvariabele)")
+            return env[n.id]
+        raise GraphError(f"'{text}': alleen getallen, loopvariabelen, + - * / % en haakjes")
+    try:
+        return float(ev(ast.parse(text, mode="eval")))
+    except (SyntaxError, ZeroDivisionError, ValueError, TypeError):
+        raise GraphError(f"'{text}' is geen geldige uitdrukking")
+
+
+def arg_value(a, env=None):
+    return eval_expr(a["expr"], env) if is_expr(a) else a
+
+
+def port_name(g, u):
+    """De naam van een inlet/outlet (tekstargument, of de naam uit de tekstmodus)."""
+    n = g.nodes[u]
+    return next((a for a in n["args"] if isinstance(a, str)), None) or n.get("name")
 BIND = next(n for n in SPEC["nodes"] if n["name"] == "midi.bind")
 TMP_GET = next(n for n in SPEC["nodes"] if n["name"] == "tmp.get")     # blokuitvoering: buffer -> cel in een eiland
 TMP_PUT = next(n for n in SPEC["nodes"] if n["name"] == "tmp.put")     # cel -> buffer in een eiland
@@ -210,7 +266,8 @@ def mc_role(spec):
 
 
 def split_args(args):
-    """Leidende tekstargumenten (buffernaam, modus) en de getallen erachter."""
+    """Leidende tekstargumenten (buffernaam, modus) en de getallen erachter (een uitdrukking in een loopvariabele telt als 0)."""
+    args = [arg_value(a) for a in args]
     k = 0
     while k < len(args) and isinstance(args[k], str):
         k += 1
@@ -254,7 +311,7 @@ def ports_of(sub, kind):
 def n_inputs_of(node, spec) -> int:
     if spec.get("hidden_inputs"):
         return 0
-    if spec["kind"] == "sub":
+    if spec["kind"] in ("sub", "loop"):
         return len(ports_of(node["sub"], "inlet"))
     if mc_role(spec) == "combine":
         return int(node["args"][0]) if node["args"] else int(spec["args"][0]["default"])
@@ -264,7 +321,7 @@ def n_inputs_of(node, spec) -> int:
 def n_outlets_of(node, spec) -> int:
     if spec.get("viewer") or spec["name"] == "outlet" or spec["kind"] == "comment":
         return 0
-    if spec["kind"] == "sub":
+    if spec["kind"] in ("sub", "loop"):
         return len(ports_of(node["sub"], "outlet"))
     if mc_role(spec) == "split":
         return len(node["args"]) + 1                 # een uitgang per groep plus een voor de rest
@@ -484,7 +541,7 @@ class Graph:
             uid = self._next_uid
         self._next_uid = max(self._next_uid, uid + 1)
         self.nodes[uid] = {"type": spec["id"], "args": list(args or []), "pos": tuple(pos)}
-        if spec["kind"] == "sub":
+        if spec["kind"] in ("sub", "loop"):
             self.nodes[uid]["sub"] = Graph()
         return uid
 
@@ -723,15 +780,23 @@ def flatten(root: "Graph", prov=None):
     Geeft (platte graph, {nummer van een box in een subpatch: nummer van de patcher-box op het hoogste niveau}).
     Een draad met een vaste vertraging blijft vertraagd, ook als hij via een inlet of outlet loopt.
     prov (een dict): vult platte draad -> [(id(graph), draad), ...]: de draden in de (sub)graphs waar hij uit bestaat."""
-    if not any(TYPES[n["type"]]["kind"] in ("sub", "comment") for n in root.nodes.values()):
+    if not any(TYPES[n["type"]]["kind"] in ("sub", "comment", "loop") for n in root.nodes.values()):
         if prov is not None:
             for l in root.links:
                 prov[l] = [(id(root), l)]
         return root, {}
 
     class Ctx:
-        def __init__(self, g, base, parent, puid, top):
+        def __init__(self, g, base, parent, puid, top, env=None, copies=None):
             self.g, self.base, self.parent, self.puid, self.top, self.children = g, base, parent, puid, top, {}
+            self.env = env or {}                           # loopvariabelen
+            self.copies = copies                           # in een loop: alle kopieen (deze is copies[k])
+            self.k = len(copies) if copies is not None else 0
+
+    def carried(g, u):
+        """Een inlet van een loop met een outlet met dezelfde naam: de waarde komt uit de vorige kopie."""
+        nm = port_name(g, u)
+        return nm and next((o for o in ports_of(g, "outlet") if port_name(g, o) == nm), None)
 
     def fid(ctx, u):
         return u if ctx.base is None else (ctx.base + 1) * FLAT_BASE + u
@@ -741,23 +806,51 @@ def flatten(root: "Graph", prov=None):
     def build(ctx):
         for u, n in ctx.g.nodes.items():
             kind = TYPES[n["type"]]["kind"]
+            top = ctx.top if ctx.top is not None else u
             if kind == "sub":
-                ctx.children[u] = Ctx(n["sub"], fid(ctx, u), ctx, u, ctx.top if ctx.top is not None else u)
+                ctx.children[u] = Ctx(n["sub"], fid(ctx, u), ctx, u, top, ctx.env)
                 build(ctx.children[u])
+            elif kind == "loop":                               # uitrollen: een kopie per waarde van de loopvariabele
+                try:
+                    var = next((a for a in n["args"] if isinstance(a, str)), None)
+                    lo, hi = int(arg_value(n["args"][1], ctx.env)), int(arg_value(n["args"][2], ctx.env))
+                except (GraphError, IndexError) as e:
+                    raise GraphError(f"loop: {e}" if isinstance(e, GraphError) else "loop: geef for naam van tot", fid(ctx, u))
+                if not var:
+                    raise GraphError("loop: geef de naam van de loopvariabele (for i 0 8)", fid(ctx, u))
+                if hi - lo > MAX_LOOP:
+                    raise GraphError(f"loop: hoogstens {MAX_LOOP} keer", fid(ctx, u))
+                copies = []
+                for k in range(lo, max(lo, hi)):
+                    c = Ctx(n["sub"], fid(ctx, u) * LOOP_MUL + (k - lo), ctx, u, top, dict(ctx.env, **{var: k}), copies)
+                    copies.append(c)
+                    build(c)
+                ctx.children[u] = copies
             elif kind not in ("port", "comment"):              # commentaar gaat niet naar de MCU
-                flat.nodes[fid(ctx, u)] = {k: (list(v) if k == "args" else v) for k, v in n.items()}
+                f = fid(ctx, u)
+                flat.nodes[f] = {k: (list(v) if k == "args" else v) for k, v in n.items()}
+                if any(is_expr(a) for a in n["args"]):
+                    try:
+                        flat.nodes[f]["args"] = [arg_value(a, ctx.env) for a in n["args"]]
+                    except GraphError as e:
+                        raise GraphError(str(e), f)
                 if ctx.top is not None:
-                    owner[fid(ctx, u)] = ctx.top
+                    owner[f] = ctx.top
 
     def resolve(ctx, u, out, seen):
         """De echte box (en uitgang) die uiteindelijk de waarde levert, door inlets en patcher-uitgangen heen, en de draden
         waar dat langs ging: (box, uitgang, [(ctx, draad), ...])."""
         sp = TYPES[ctx.g.nodes[u]["type"]]
-        if sp["kind"] not in ("sub", "port"):
+        if sp["kind"] not in ("sub", "port", "loop"):
             return (fid(ctx, u), out, [])
         if (id(ctx), u, out) in seen:
             return None
         seen.add((id(ctx), u, out))
+        if sp["name"] == "inlet" and ctx.copies is not None and ctx.k > 0 and carried(ctx.g, u) is not None:
+            prev, o = ctx.copies[ctx.k - 1], carried(ctx.g, u)          # doorgeven: de outlet van de vorige kopie
+            link = next((l for l in prev.g.links if l[1] == o and l[2] == 0), None)
+            r = resolve(prev, link[0], prev.g.outlet_of(link), seen) if link else None
+            return r and (r[0], r[1], r[2] + [(prev, link)])
         if sp["name"] == "inlet" and ctx.parent is not None:
             k = ports_of(ctx.g, "inlet").index(u)
             link = next((l for l in ctx.parent.g.links if l[1] == ctx.puid and l[2] == k), None)
@@ -770,12 +863,28 @@ def flatten(root: "Graph", prov=None):
             link = next((l for l in child.g.links if l[1] == outs[out] and l[2] == 0), None)
             r = resolve(child, link[0], child.g.outlet_of(link), seen) if link else None
             return r and (r[0], r[1], r[2] + [(child, link)])
+        if sp["kind"] == "loop":
+            body, copies = ctx.g.nodes[u]["sub"], ctx.children[u]
+            outs = ports_of(body, "outlet")
+            if out >= len(outs):
+                return None
+            if not copies:                                    # 0 keer: een doorgegeven waarde komt er ongewijzigd uit
+                nm = port_name(body, outs[out])
+                ins = ports_of(body, "inlet")
+                k = next((j for j, i in enumerate(ins) if nm and port_name(body, i) == nm), None)
+                link = next((l for l in ctx.g.links if l[1] == u and l[2] == k), None) if k is not None else None
+                r = resolve(ctx, link[0], ctx.g.outlet_of(link), seen) if link else None
+                return r and (r[0], r[1], r[2] + [(ctx, link)])
+            last = copies[-1]
+            link = next((l for l in last.g.links if l[1] == outs[out] and l[2] == 0), None)
+            r = resolve(last, link[0], last.g.outlet_of(link), seen) if link else None
+            return r and (r[0], r[1], r[2] + [(last, link)])
         return None
 
     def wire(ctx):
         for link in ctx.g.links:
             s, d, slot = link
-            if TYPES[ctx.g.nodes[d]["type"]]["kind"] in ("sub", "port"):
+            if TYPES[ctx.g.nodes[d]["type"]]["kind"] in ("sub", "port", "loop"):
                 continue
             src = resolve(ctx, s, ctx.g.outlet_of(link), set())
             if src is None:
@@ -792,7 +901,8 @@ def flatten(root: "Graph", prov=None):
             if prov is not None:
                 prov[fl] = [(id(c.g), l) for c, l in path]
         for child in ctx.children.values():
-            wire(child)
+            for c in (child if isinstance(child, list) else [child]):
+                wire(c)
 
     top = Ctx(root, None, None, None, None)
     build(top)
@@ -816,6 +926,8 @@ def walk_patchers(g, path=()):
         n = g.nodes[u]
         if TYPES[n["type"]]["kind"] == "sub":
             out.append((path + (u,), g, n))
+            out += walk_patchers(n["sub"], path + (u,))
+        elif TYPES[n["type"]]["kind"] == "loop":           # een loop-box deelt niets, maar subpatches erin wel
             out += walk_patchers(n["sub"], path + (u,))
     return out
 
@@ -2093,13 +2205,24 @@ def patch_offset(meta_bytes: int):
     return PATCH_OFF if meta_bytes >= PATCH_OFF + 256 else None
 
 
-def walk_fids(g: Graph, base=None):
-    """(nummer in de platte graph, node) voor alle boxes, ook die in subpatches (zelfde nummering als flatten)."""
+def walk_fids(g: Graph, base=None, env=None):
+    """(nummer in de platte graph, node) voor alle boxes, ook die in subpatches (zelfde nummering als flatten). Een box in
+    een loop-box komt een keer per kopie."""
+    env = env or {}
     for u, n in g.nodes.items():
         f = u if base is None else (base + 1) * FLAT_BASE + u
         yield f, n
-        if n.get("sub") is not None:
-            yield from walk_fids(n["sub"], f)
+        if n.get("sub") is None:
+            continue
+        if TYPES[n["type"]]["kind"] != "loop":
+            yield from walk_fids(n["sub"], f, env)
+            continue
+        try:
+            var, lo, hi = n["args"][0], int(arg_value(n["args"][1], env)), int(arg_value(n["args"][2], env))
+        except (GraphError, IndexError, TypeError):
+            continue
+        for k in range(lo, min(hi, lo + MAX_LOOP)):
+            yield from walk_fids(n["sub"], f * LOOP_MUL + (k - lo), dict(env, **{var: k}))
 
 
 def pack_patch(root: Graph, c: Compiled, bufs: dict, extra=None) -> bytes:

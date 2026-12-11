@@ -1779,6 +1779,14 @@ class Editor:
         new = {u for u in built.new if u in root.nodes}
         if new:
             cv._untangle(new, set(root.nodes) - new)        # nieuwe boxes niet over andere heen
+        keep = cv.path
+        try:                                                # in subs en loops: boxes die echt overlappen uit elkaar
+            for path in cv._graph_paths():
+                if path:
+                    cv.path = path
+                    cv._untangle(set(cv.graph.nodes), set(), gap=0)
+        finally:
+            cv.path = keep
         cv._end()
         self.tm_keys = built.keys
         if cv._key(root.to_dict()) != before:

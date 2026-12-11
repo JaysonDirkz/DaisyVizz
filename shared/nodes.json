@@ -1525,8 +1525,14 @@
    "cname": "INLET",
    "name": "inlet",
    "kind": "port",
+   "strs": [
+    {
+     "name": "naam",
+     "optional": true
+    }
+   ],
    "inputs": [],
-   "doc": "ingang van het subpatch: de plek van deze box (van links naar rechts) bepaalt de ingang van de patcher-box",
+   "doc": "ingang van het subpatch: de plek van deze box (van links naar rechts) bepaalt de ingang van de patcher-box. Een naam is optioneel; in een loop-box geeft een inlet met dezelfde naam als een outlet de waarde door aan de volgende kopie",
    "out": "wat aan deze ingang van het subpatch hangt",
    "id": 75,
    "targets": [
@@ -1537,6 +1543,12 @@
    "cname": "OUTLET",
    "name": "outlet",
    "kind": "port",
+   "strs": [
+    {
+     "name": "naam",
+     "optional": true
+    }
+   ],
    "inputs": [
     {
      "name": "v",

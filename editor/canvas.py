@@ -9,11 +9,13 @@ import itertools
 import json
 import math
 import random
+import re
 import time
 from dataclasses import dataclass
 from typing import Optional
 
-from compiler import LEARN_WIDGETS, midi_bind, share_subpatches, sub_name
+from compiler import LEARN_WIDGETS, is_expr, midi_bind, share_subpatches, sub_name
+from compiler import GraphError, eval_expr
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of
 from protocol import SPEC
 import router
@@ -73,7 +75,12 @@ def display_name(spec):
 
 
 def fmt_arg(v):
+    if is_expr(v):                                   # uitdrukking in een loopvariabele (i+2)
+        return v["expr"].replace(" ", "")
     return v if isinstance(v, str) else f"{float(v):g}"
+
+
+EXPR_TOKEN = re.compile(r"[A-Za-z_0-9.+*/%()-]+")
 
 
 def box_text(spec, args):
@@ -89,8 +96,9 @@ def box_width(text, n_inputs=0):
     return max(MIN_W, len(text) * CHAR_W + 2 * TEXT_PAD, need)
 
 
-def parse_box_text(text):
-    """'clip 0 0.5' -> (node-spec, [0.0, 0.5]). Gooit BoxTextError met een leesbare melding."""
+def parse_box_text(text, loopvars=()):
+    """'clip 0 0.5' -> (node-spec, [0.0, 0.5]). Gooit BoxTextError met een leesbare melding.
+    loopvars: de loopvariabelen op deze plek (in een loop-box): dan mag een getal ook een uitdrukking zijn (dac i+2)."""
     st = text.strip()
     if st.startswith("//") or st.lower().split(" ")[0] == "comment":      # commentaar: de rest is de tekst (met spaties)
         rest = st[2:] if st.startswith("//") else st[len("comment"):]
@@ -123,6 +131,16 @@ def parse_box_text(text):
         except ValueError:
             v = float("nan")
         if not math.isfinite(v):
+            names = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", t))
+            if loopvars and names and names <= set(loopvars) and EXPR_TOKEN.fullmatch(t):
+                try:
+                    eval_expr(t, {k: 0 for k in loopvars})
+                except GraphError as e:
+                    raise BoxTextError(str(e))
+                args.append({"expr": t})
+                continue
+            if names and loopvars:
+                raise BoxTextError(f"'{t}' is geen getal (loopvariabele: {', '.join(loopvars)})")
             raise BoxTextError(f"'{t}' is geen getal")
         args.append(v)
     m = max_args(spec)
@@ -140,7 +158,7 @@ def parse_box_text(text):
             raise BoxTextError(err)
     if len(args) > m:
         raise BoxTextError(f"{name} heeft geen argumenten" if m == 0 else f"{name} heeft maar {m} argument(en)")
-    if spec["imm"] and len(args) > len(arg_slots(spec)):
+    if spec["imm"] and len(args) > len(arg_slots(spec)) and not is_expr(args[len(arg_slots(spec))]):
         v, count = args[len(arg_slots(spec))], SPEC["io"][spec["imm"]["io"]]
         if v != int(v) or not (0 <= v < count):
             raise BoxTextError(f"{name}: nummer moet 0 t/m {count - 1} zijn")
@@ -404,11 +422,21 @@ class Canvas:
     def enter(self, uid):
         """Opent een subpatch."""
         n = self.graph.nodes.get(uid)
-        if n is None or TYPES[n["type"]]["kind"] != "sub":
+        if n is None or TYPES[n["type"]]["kind"] not in ("sub", "loop"):
             return False
         self.path.append(uid)
         self.sel, self.sel_links, self.edit, self.drag, self.msg = set(), set(), None, None, ""
         return True
+
+    def loop_vars(self):
+        """De loopvariabelen van de loop-boxen waar het geopende subpatch in zit."""
+        out, g = [], self.root
+        for u in self.path:
+            n = g.nodes[u]
+            if TYPES[n["type"]]["kind"] == "loop":
+                out += [a for a in n["args"][:1] if isinstance(a, str)]
+            g = n["sub"]
+        return out
 
     def leave(self):
         if not self.path:
@@ -899,7 +927,7 @@ class Canvas:
             self.sel = {a}
             self.drag = {"kind": "value", "uid": a, "fine": shift, "y0": py, "v0": self.widget_value(a)}
         else:                           # box of inlet-zone: selecteren en verslepen, dubbelklik = bewerken
-            if ctrl and not shift and TYPES[self.graph.nodes[a]["type"]]["kind"] == "sub":
+            if ctrl and not shift and TYPES[self.graph.nodes[a]["type"]]["kind"] in ("sub", "loop"):
                 self.enter(a)                            # Ctrl+klik op een patcher opent hem ook
                 return
             if double:
@@ -1611,6 +1639,8 @@ class Canvas:
         if TYPES[self.graph.nodes[uid]["type"]]["kind"] == "sub":
             return [("explode", "Subpatch uitklappen"), ("enter", "Subpatch openen (Ctrl+klik)"),
                     ("rename", "Naam wijzigen (Enter, F2)"), dele]
+        if TYPES[self.graph.nodes[uid]["type"]]["kind"] == "loop":
+            return [("enter", "Loop openen (Ctrl+klik)"), ("rename", "Kop wijzigen (Enter, F2)"), dele]
         return [enc, ("rename", "Naam wijzigen (Enter, F2)"), dele]
 
     def menu_do(self, what):
@@ -1831,7 +1861,7 @@ class Canvas:
             self.cancel_edit()
             return True
         try:
-            spec, args = parse_box_text(text)
+            spec, args = parse_box_text(text, self.loop_vars())
         except BoxTextError as e:
             self.msg = str(e)
             return False
@@ -1850,6 +1880,8 @@ class Canvas:
             if node.get("sub") is not None and spec["kind"] == "sub" and sub_name(node) != next(
                     (a for a in args if isinstance(a, str)), None):
                 self._renamed.append(tuple(self.path) + (ed.uid,))    # andere naam: zie _share
+            if spec["kind"] in ("sub", "loop") and node.get("sub") is None:
+                node["sub"] = Graph()                           # een box wordt een loop-box of patcher: eerst leeg
             if node["type"] != spec["id"]:
                 node["type"], node["args"] = spec["id"], args
                 node.pop("val", None)
@@ -1860,8 +1892,8 @@ class Canvas:
                 node["args"] = args
                 if self.graph.prune_links():                    # minder ingangen/uitgangen (mc.combine, mc.split)
                     self.events.append(("structure",))
-                elif mc_role(TYPES[node["type"]]):
-                    self.events.append(("structure",))          # kanaalaantal of nummers wijzigen het programma
+                elif mc_role(TYPES[node["type"]]) or spec["kind"] == "loop" or self.loop_vars():
+                    self.events.append(("structure",))          # kanaalaantal, nummers of een loop wijzigen het programma
                 else:
                     self.events.append(("param", ed.uid))
         self.edit = None
