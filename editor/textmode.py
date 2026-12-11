@@ -648,7 +648,7 @@ def print_program(stmts):
 
 
 # ---- tekst -> graph ----------------------------------------------------------------------------------------------------------
-KEEP = ("pos", "w", "h", "val", "learn")             # wat een box van zijn oude versie overneemt
+KEEP = ("pos", "w", "h", "val", "learn", "synced")             # wat een box van zijn oude versie overneemt
 
 
 class Built:

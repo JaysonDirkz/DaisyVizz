@@ -34,8 +34,10 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **N**: nieuwe box op de muispositie (is een draad geselecteerd, dan komt de box midden op die draad en wordt erin geplaatst). Typ de naam en eventueel argumenten, bijvoorbeeld `0.8` (een los getal is een constante), `clip 0 0.5`,
   `+ 3`, `map 0 1 -1 1`, `adc 1`, `dac 0`, `slider 0 10`, `num`. Enter bevestigt, Esc annuleert. Ongeldige tekst blijft open met een melding;
   klik je ernaast, dan vervalt ongeldige tekst.
-- **Keuzelijst**: zodra je de naam typt klapt een lijst met passende nodes uit (met argumentnamen en uitleg). Pijltjes omhoog/omlaag
-  of klik kiezen, Enter of Tab neemt de naam over (en laat je de argumenten typen); Enter zonder keuze bevestigt de box.
+- **Keuzelijst**: zodra je de naam typt klapt een lijst met passende nodes en subpatches uit (met argumentnamen en uitleg); de
+  eerste is al gekozen. Pijltjes omhoog/omlaag of klik kiezen, Tab neemt de naam over (de cursor staat erachter, zodat je de
+  argumenten typt); nog een Tab bevestigt de box. Een actief tekstveld van Dear PyGui negeert nieuwe tekst, daarom wordt het
+  veld opnieuw gemaakt; de cursor zet de editor achteraan met een End-toets (alleen Windows, elders staat hij vooraan).
 - **DaisySP-objecten** heten `dsy.` + naam, bijv. `dsy.ladder`, `dsy.looper buf`, `dsy.osc 220` (zie [NODES.md](NODES.md#daisysp)).
   In de keuzelijst vind je ze ook zonder `dsy.` te typen (`lad` geeft `dsy.ladder`). Oude patches met namen zonder `dsy.` laden
   gewoon; de boxes krijgen dan de nieuwe naam (en worden iets breder, dus het laden zet ze waar nodig uit elkaar).
@@ -83,7 +85,17 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Tekstveld**: cursor en selectie met de muis (ook na opnieuw klikken in het veld: het veld ligt in een eigen venstertje boven het canvas), Ctrl+A selecteert alles; het veld groeit mee met wat je typt en elke keer dat je opnieuw bewerkt werkt het weer.
 - **COM-poort**: precies een poort wordt automatisch gekozen en na 100 ms verbonden; bij meerdere kies je er een in het uitklapmenu, dat verbindt meteen. *Ververs* leest de poorten opnieuw.
 - **Laden** vraagt eerst of een niet opgeslagen patch bewaard moet worden (zonder eerdere naam wordt het `patch.json`, of `patch-<tijd>.json` als die al bestaat).
-- **Opslaan als...** opent een bestandskiezer (in de map van het huidige bestand); de gekozen naam komt daarna in het bestandsveld.
+- **Projecten:** een patch staat in een projectmap: `delay/delay.json` met de map `delay/subpatchers/` ernaast. **Opslaan als...**
+  opent een bestandskiezer: kies een plek en typ een naam (`delay`), dan maakt de editor `delay/delay.json` en
+  `delay/subpatchers/`. Kies je een bestaande projectmap, dan komt de patch daarin (een project kan meer patches hebben).
+  **Opslaan** van een los bestand (zoals een oude `patch.json`) vraagt eerst om een projectmap (Opslaan als); openen gaat gewoon.
+- **Subpatches als bestanden:** bij elke keer opslaan schrijft de editor elke subpatch van de patch als
+  `subpatchers/<naam>.json` (nieuwe, en die je in deze patch veranderd hebt). `[naam]` typen haalt een subpatch uit die map als
+  hij nog niet in de patch zit; de namen staan ook in de suggesties. Een patch houdt zijn eigen kopie. Is het bestand
+  intussen veranderd (door een andere patch), dan wordt het niet overschreven: de box toont `echo *` met een gele rand, de
+  uitleg en de melding bij opslaan en laden zeggen wat er is ("het bestand is nieuwer" of "allebei veranderd"), en rechtsklik
+  geeft *Opnieuw laden uit bestand* (Ctrl+Z zet terug) of *Opslaan naar bestand (overschrijven)*. Standen van knoppen en
+  MIDI-learn in een subpatch horen bij de box en tellen niet als verandering.
 - **Openen...** opent een bestandskiezer om een patch te openen (net als Laden, dus met de vraag om eerst op te slaan); werkt op elk systeem.
 - **Slepen:** sleep een `.json`-patch uit de Verkenner op het venster om hem te openen (net als Laden). Op Windows getest; op Linux en
   macOS probeert de editor het via GLFW (de bibliotheek onder Dear PyGui). Dat is daar nog niet getest, en zonder OpenGL-context
@@ -299,6 +311,7 @@ Zie ook [SPEC.md](SPEC.md) (wat DaisyVizz moet kunnen) en [DESIGN.md](DESIGN.md)
 - `python3 test/test_daisysp.py`: de DaisySP-nodes met echte DaisySP-code (DaisySP in `$DAISYSP_DIR` of naast deze repository), plus een geheugencheck voor de Seed met `arm-none-eabi-g++` als die er is
 - `python3 test/test_daisy.py`: de bibliotheek (`test/harness7.cpp`, per sample, `test/sim7.py` met float-referenties): elke node tegen de referentie, audio in/uit, mc.adc/mc.dac, MIDI in/uit, learn,
   hot-patch, ongeldige programma's, programma > 255 bytes, u16-celadressen, opslaan/herstarten, dump -> adopt, CELLS bij een volle buffer. Vereist een `g++` voor de PC (niet de ARM-g++).
+- `python3 test/test_subfiles.py` (zonder C++): projectmappen, subpatches als bestand, `[naam]` uit een bestand, synchroon of niet, opnieuw laden en overschrijven.
 - `python3 test/test_patchstore.py` (zonder C++): `midi.in` met vier uitgangen (cellen, draden, adopt) en de complete patch in de meta: inpakken, terughalen met subpatches/namen/formaten/learn/buffernamen, zelfde programma en toestandscellen, weigeren bij een oudere patch.
 - `python3 test/test_canvas.py`: canvas-logica, inclusief insert in draden, raakzones, de keuzelijst, de router, overlap, het rechtsklikmenu, uitklappen, herverbinden van meerdere draden en snappen op in-/uitgangen
 - `python3 test/test_editor_smoke.py`: editor-glue met een nep-dearpygui. Dit controleert niet of de echte Dear
@@ -313,5 +326,5 @@ Zie ook [SPEC.md](SPEC.md) (wat DaisyVizz moet kunnen) en [DESIGN.md](DESIGN.md)
 De editor en de tests pakken het nieuwe type automatisch op.
 
 ## Let op
-- De keuzelijst-bediening met Tab/Enter en de focus van het tekstveld na overnemen zijn alleen met een nep-Dear PyGui getest.
+- De keuzelijst (pijltjes, Tab, cursor achteraan) is op Windows in het echte venster getest; op Linux en macOS nog niet.
 - Patchbestanden en boxnamen uit de eerste versie (`slew`, de oude `lfo`, `smooth`) zijn niet compatibel; `slide` vervangt `slew`.

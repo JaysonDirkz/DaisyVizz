@@ -344,9 +344,18 @@ check("Delete verwijdert de box en zijn draad", m not in cv.graph.nodes and cv.g
 check("na Delete wordt het nieuwe programma gestuurd", len(ed.link.batches) > n_b)
 
 # 9. opslaan en laden
-path = str(Path(tempfile.mkdtemp()) / "patch.json")
-fake.values[ed.file_name] = path
+loose = str(Path(tempfile.mkdtemp()) / "patch.json")
+fake.values[ed.file_name] = loose
+fake.config.pop("saveas_dlg", None)
 ed.save()
+check("Opslaan van een los bestand: vraagt om een projectmap (Opslaan als)", not os.path.exists(loose)
+      and fake.config.get("saveas_dlg", {}).get("show") is True, ed.note)
+ed.on_save_as("saveas_dlg", {"file_path_name": loose})
+path = os.path.join(os.path.dirname(loose), "patch", "patch.json")
+check("Opslaan als: een projectmap met de patch en subpatchers/", os.path.exists(path)
+      and os.path.isdir(os.path.join(os.path.dirname(path), "subpatchers")) and fake.values[ed.file_name] == path, ed.note)
+ed.save()
+check("Opslaan in een project: gewoon opslaan", "opgeslagen" in ed.note, ed.note)
 n_before = {u: (n["type"], n["args"], n["pos"]) for u, n in cv.graph.nodes.items()}
 ed2 = editor.Editor()
 ed2.build()
@@ -467,12 +476,18 @@ check("dropdown verschijnt bij typen", [x[0] for x in ed.sugg] == ["clip"], ed.s
 check("dropdown wordt getekend", any(d[0] == "draw_text" and d[1][1].startswith("clip") for d in fake.draws))
 fake.values["edit_input"] = "co"; frame()
 check("dropdown volgt de tekst", [x[0] for x in ed.sugg] == ["const", "comment", "counter"], ed.sugg)
+check("de eerste suggestie is standaard gekozen", ed.sugg_sel == 0, ed.sugg_sel)
 key(editor.KEY_DOWN); key(editor.KEY_DOWN)
-check("pijl omlaag kiest een regel", ed.sugg_sel == 1)
+check("pijl omlaag kiest een regel", ed.sugg_sel == 2, ed.sugg_sel)
 key(editor.KEY_UP)
-check("pijl omhoog", ed.sugg_sel == 0)
-key(editor.KEY_TAB); frame()
-check("Tab op een keuze neemt de naam over en bevestigt nog niet", fake.values["edit_input"] == "const " and cv.edit is not None and not cv.graph.nodes)
+check("pijl omhoog", ed.sugg_sel == 1, ed.sugg_sel)
+key(editor.KEY_UP); key(editor.KEY_UP)
+check("pijl omhoog stopt bij de eerste", ed.sugg_sel == 0, ed.sugg_sel)
+key(editor.KEY_DOWN)
+key(editor.KEY_TAB); frame(3)
+check("Tab op een keuze neemt de naam over en bevestigt nog niet", fake.values["edit_input"] == "comment " and cv.edit is not None
+      and cv.edit.text == "comment " and not cv.graph.nodes, (fake.values["edit_input"], cv.edit and cv.edit.text))
+fake.values["edit_input"] = "const "; frame()
 check("lijst verdwijnt na een spatie", ed.sugg == [])
 type_enter("const 0.3")
 check("tweede Enter bevestigt", len(cv.graph.nodes) == 1 and cv.edit is None)
@@ -942,10 +957,14 @@ ct.graph.connect(a1, m1, 0); ct.graph.connect(s1, m1, 1); ct.graph.nodes[s1]["va
 cc = ct.graph.add_node("midi.cc", [2, 74], (200, 10)); ct.graph.nodes[cc]["learn"] = {"kind": "cc", "ch": 2, "cc": 74}
 tmpd = tempfile.mkdtemp()
 edt.on_save_as("saveas_dlg", {"file_path_name": os.path.join(tmpd, "mijn.json.json")})
-saved = os.path.join(tmpd, "mijn.json")
-check("Opslaan als: schrijft het bestand (dubbele .json eraf)", os.path.exists(saved) and fake.values.get(edt.file_name) == saved, os.listdir(tmpd))
+saved = os.path.join(tmpd, "mijn", "mijn.json")
+check("Opslaan als: projectmap mijn/mijn.json (dubbele .json eraf)", os.path.exists(saved) and fake.values.get(edt.file_name) == saved, os.listdir(tmpd))
 edt.on_save_as("saveas_dlg", {"file_path_name": os.path.join(tmpd, "zonder")})
-check("Opslaan als: .json erbij als die ontbreekt", os.path.exists(os.path.join(tmpd, "zonder.json")), os.listdir(tmpd))
+check("Opslaan als: ook zonder .json", os.path.exists(os.path.join(tmpd, "zonder", "zonder.json")), os.listdir(tmpd))
+edt.on_save_as("saveas_dlg", {"file_path_name": os.path.join(tmpd, "mijn", "tweede")})
+check("Opslaan als in een bestaande projectmap: de patch komt erin", os.path.exists(os.path.join(tmpd, "mijn", "tweede.json")),
+      os.listdir(os.path.join(tmpd, "mijn")))
+edt.on_save_as("saveas_dlg", {"file_path_name": saved})
 text = open(saved, encoding="utf-8").read()
 edt2 = editor.Editor(); edt2.build(); edt2.link = None
 fake.clip = text
@@ -1355,6 +1374,25 @@ try:
 except Exception as ex:
     import traceback; traceback.print_exc()
     check("parameters in de editor: geen uitzondering", False, repr(ex))
+
+# ---- subpatches als bestanden: teken + kleur, melding bij laden en opslaan ----------------------------------------------
+eds = editor.Editor(); eds.build(); eds.link = None; cs = eds.cv
+pdir = tempfile.mkdtemp()
+eds.on_save_as("saveas_dlg", {"file_path_name": os.path.join(pdir, "proj")})
+cs.new_box(10, 10); cs.commit_edit("echo wrap(in(0), , 100)"); se = max(cs.graph.nodes)
+eds.save()
+check("project opslaan: subpatch als bestand", os.path.exists(os.path.join(pdir, "proj", "subpatchers", "echo.json")), eds.note)
+other = editor.Graph.from_dict(cs.graph.nodes[se]["sub"].to_dict()); other.add_node("+", [1.0], (300, 300))
+editor.subfiles.write(os.path.join(pdir, "proj", "subpatchers"), "echo", other)    # een andere patch veranderde echo
+CLOCK[0] += 2; eds.frame()
+cs.sel = set(); fake.draws.clear(); eds.draw()
+check("niet synchroon: de box toont 'echo *'", any(d[0] == "draw_text" and d[1][1] == "echo *" for d in fake.draws))
+check("... met een andere randkleur", any(d[0] == "draw_rectangle" and d[2].get("color") == editor.SYNC for d in fake.draws))
+check("... en een regel in de uitleg", any("niet synchroon" in l for l in eds.tip_lines(("box", se, 0))), eds.tip_lines(("box", se, 0)))
+eds.save()
+check("opslaan meldt wat niet synchroon is", "niet synchroon: echo (het bestand is nieuwer)" in eds.note, eds.note)
+eds.load()
+check("laden meldt het ook", "niet synchroon: echo" in eds.note, eds.note)
 
 for pal in editor.PALETTES.values():
     check("palet compleet: " + ("licht" if pal is editor.PALETTES["licht"] else "donker"), set(pal) == set(editor.PALETTES["licht"]))

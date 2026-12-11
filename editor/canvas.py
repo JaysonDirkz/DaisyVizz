@@ -17,6 +17,7 @@ from typing import Optional
 
 from compiler import LEARN_WIDGETS, is_expr, midi_bind, number_ports, port_nr, share_subpatches, sub_name
 from textmode import TextError, box_from_text, box_to_text, code_subpatch, expr_graph
+import subfiles
 from compiler import PARAM, SYSTEM_CONSTS, copy_def, rename_name, subst_expr, walk_patchers
 from compiler import GraphError, eval_expr
 from compiler import Graph, TYPES, LOOKUP, arg_names, arg_slots, max_args, mc_args_error, mc_role, n_inputs_of, n_outlets_of, ports_of, visible_inputs
@@ -236,11 +237,23 @@ def _number(tok):
     return v if math.isfinite(v) and tok.lower() not in ("inf", "nan", "infinity") else None
 
 
-def suggestions(text, limit=8):
-    """Keuzelijst bij het typen van de naam: [(naam, argumenten, uitleg)]. Alleen zolang je nog de naam typt."""
+def legacy_only(word):
+    """Is `word` alleen een oude naam van een node (zoals metro voor dsy.metro)? Die verliest van een subpatch met die naam."""
+    spec = LOOKUP.get(word.lower())
+    return spec is not None and word.lower() in {o.lower() for o in spec["legacy"]} \
+        and word.lower() != spec["name"].lower() and word.lower() not in {a.lower() for a in spec.get("aliases", [])}
+
+
+def suggestions(text, limit=8, subs=()):
+    """Keuzelijst bij het typen van de naam: [(naam, argumenten, uitleg)]. Alleen zolang je nog de naam typt. `subs`: namen
+    van subpatches in het project (bestanden in subpatchers/); die komen eerst als ze passen."""
     t = text.strip().lower()
     if not t or " " in text.lstrip() or _number(t.replace(",", ".")) is not None:
         return []
+    own = [(s, "", "subpatch") for s in subs if s.lower().startswith(t)
+           and (LOOKUP.get(s.lower()) is None or legacy_only(s))]
+    if own:
+        return (own + [x for x in suggestions(text, limit) if x[0] not in {o[0] for o in own}])[:limit]
     shown = [k for k in NAMES if k not in {o.lower() for o in NAMES[k]["legacy"]} and NAMES[k]["kind"] != "expr"]   # oude namen (ladder) niet tonen
     keys = [k for k in shown if k.startswith(t)] or [k for k in shown if t in k] \
         or difflib.get_close_matches(t, shown, n=limit, cutoff=0.6)
@@ -531,6 +544,7 @@ class Canvas:
         self._routes = (None, {})  # (sleutel van de indeling, {draad: punten}): alle routes van de zichtbare graph
         self._route_cache = {}    # (graph, draad) -> (p, q, boxes in het zoekgebied, gebied, punten)
         self._shapes = (None, {})  # (de routes waar ze bij horen, {draad: punten om te tekenen})
+        self.sub_folder = None     # de subpatchers-map van het project (None: geen project, geen bestanden)
         self._rect_memo = {}      # (graph, uid) -> (sleutel, rechthoek)
         self._renamed = []        # paden van subpatches die in de lopende bewerking een andere naam kregen
 
@@ -1850,8 +1864,11 @@ class Canvas:
         if len(self.sel) > 1:
             return [enc, dele]
         if TYPES[self.graph.nodes[uid]["type"]]["kind"] == "sub":
+            st = self.sub_status(uid)
+            files = [("sub_reload", "Opnieuw laden uit bestand"), ("sub_tofile", "Opslaan naar bestand (overschrijven)")] \
+                if st in subfiles.OUT_OF_SYNC or st == "lokaal" else []
             return [("explode", "Subpatch uitklappen"), ("enter", "Subpatch openen (Ctrl+klik)"),
-                    ("rename", "Naam wijzigen (Enter, F2)"), dele]
+                    ("rename", "Naam wijzigen (Enter, F2)")] + files + [dele]
         if TYPES[self.graph.nodes[uid]["type"]]["kind"] == "loop":
             return [("enter", "Loop openen (Ctrl+klik)"), ("rename", "Kop wijzigen (Enter, F2)"), dele]
         return [enc, ("rename", "Naam wijzigen (Enter, F2)"), dele]
@@ -1869,7 +1886,42 @@ class Canvas:
             return len(self.sel) == 1 and self.enter(next(iter(self.sel)))
         if what == "rename":
             return self.edit_selected()
+        if what in ("sub_reload", "sub_tofile") and len(self.sel) == 1:
+            u = next(iter(self.sel))
+            return self.reload_sub(u) if what == "sub_reload" else self.sub_to_file(u)
         return False
+
+    def sub_label(self, uid):
+        """De naam van een subpatch-box (voor de status van zijn bestand), anders None."""
+        n = self.graph.nodes.get(uid)
+        return sub_name(n) if n is not None and TYPES[n["type"]]["kind"] == "sub" else None
+
+    def sub_status(self, uid):
+        """Hoe subpatch-box uid zich verhoudt tot zijn bestand (zie subfiles.status), of None buiten een project."""
+        n = self.graph.nodes.get(uid)
+        if not self.sub_folder or n is None or TYPES[n["type"]]["kind"] != "sub":
+            return None
+        return subfiles.status(n, self.sub_folder)
+
+    @_action
+    def reload_sub(self, uid):
+        """Alle boxen van deze subpatch krijgen de inhoud uit het bestand (Ctrl+Z zet terug)."""
+        name = sub_name(self.graph.nodes[uid])
+        if not self.sub_folder or not subfiles.load_one(self.root, self.sub_folder, name, copy_def):
+            self.msg = f"geen bestand voor '{name}' in subpatchers"
+            return False
+        self.graph.prune_links()
+        self.msg = f"'{name}' opnieuw geladen uit subpatchers"
+        self.events.append(("structure",))
+        return True
+
+    def sub_to_file(self, uid):
+        """Overschrijft het bestand van deze subpatch met de versie uit de patch."""
+        name = sub_name(self.graph.nodes[uid])
+        if not self.sub_folder or not subfiles.save_one(self.root, self.sub_folder, name):
+            return False
+        self.msg = f"'{name}' opgeslagen in subpatchers (bestand overschreven)"
+        return True
 
     def patcher_names(self):
         """Alle namen van subpatches in de hele patch (ook geneste)."""
@@ -2083,6 +2135,7 @@ class Canvas:
         before = self.graph.nodes.get(ed.uid) if ed.uid is not None else None
         old_param = before["args"][0] if before is not None and TYPES[before["type"]]["kind"] == "param" else None
         old_values = dict(before.get("params") or {}) if before is not None else {}
+        old_sub = sub_name(before) if before is not None and TYPES[before["type"]]["kind"] == "sub" else None
         sub = expr_graph(args[0], self.names(args[0])) if spec["kind"] == "expr" else None   # de nodes van een expressiebox
         if named and named[2] is not None:
             sub = named[2]                                     # [naam code] of [naam]: de inhoud van de subpatch
@@ -2174,10 +2227,26 @@ class Canvas:
                         m["params"] = {**(m.get("params") or {}), n_new: {"expr": o_}}
                 self.msg = f"'{o_}' heet nu '{n_new}' in subpatch {name}"
                 self.events.append(("structure",))
+        if spec["kind"] == "sub" and (ed.uid is None or old_sub != args[0] or (named and named[2] is not None)):
+            self._sync_mark(self.graph.nodes[uid if ed.uid is None else ed.uid])   # nieuw, hernoemd of andere inhoud
         if spec["kind"] == "port":
             number_ports(self.graph, deep=False)              # [in] zonder nummer: het eerste vrije
         self.settle({uid} if ed.uid is None else {ed.uid})   # een nieuwe of bredere box raakt geen andere box
         return True
+
+    def _sync_mark(self, node):
+        """Een (nieuwe of hernoemde) subpatch-box: dezelfde 'synced' als de andere boxen met die naam, of die van het bestand
+        als de inhoud ermee gelijk is."""
+        name = sub_name(node)
+        other = next((m for _p, _g, m in walk_patchers(self.root) if m is not node and sub_name(m) == name
+                      and TYPES[m["type"]]["kind"] == "sub"), None)
+        if other is not None and other.get("synced"):
+            node["synced"] = other["synced"]
+            return
+        node.pop("synced", None)
+        fg = subfiles.read(self.sub_folder, name) if self.sub_folder else None
+        if fg is not None and subfiles.content_hash(fg) == subfiles.content_hash(node["sub"]):
+            node["synced"] = subfiles.content_hash(fg)
 
     def _sub_text(self, text, ed):
         """[naam] en [naam code] voor subpatches, of None (dan is het een gewone box). Geeft (spec, args, inhoud): inhoud is
@@ -2185,7 +2254,10 @@ class Canvas:
         BoxTextError. Een bestaande nodenaam ([clip 0 1]) is altijd de node."""
         word = text.split()[0]
         rest = text[len(word):].strip()
-        if not word.isidentifier() or LOOKUP.get(word.lower()) is not None or word.lower() in ("sub", "in", "out", "for", "loop") \
+        if word.isidentifier() and legacy_only(word) and (word in self.patcher_names() or self.sub_folder
+                                                          and subfiles.read(self.sub_folder, word) is not None):
+            pass                                              # oude nodenaam (metro), maar er is een subpatch metro: die wint
+        elif not word.isidentifier() or LOOKUP.get(word.lower()) is not None or word.lower() in ("sub", "in", "out", "for", "loop") \
                 or rest.startswith("=") and not rest.startswith("=="):
             return None                                       # een node, of code (x = ...): geen subpatch
         subs = {}
@@ -2201,12 +2273,16 @@ class Canvas:
             return LOOKUP["patcher"], [word], (None if same or word not in subs else subs[word]["sub"]), pairs
         value = self._param_value(rest)
         if value is not None:                                           # [fb 0.5]: een parameter
-            if word in subs:
+            if word in subs or self.sub_folder and subfiles.read(self.sub_folder, word) is not None:
                 raise BoxTextError(f"'{word}' is al een subpatch: kies een andere naam voor de parameter")
             mine = node is not None and TYPES[node["type"]]["kind"] == "param" and node["args"][:1] == [word]
             if not mine and any(TYPES[n["type"]]["kind"] == "param" and n["args"][:1] == [word] for n in self.graph.nodes.values()):
                 raise BoxTextError(f"parameter '{word}' bestaat hier al")
             return PARAM, [word, value], None
+        if not rest and word not in subs and not is_sub and self.sub_folder:
+            fg = subfiles.read(self.sub_folder, word)            # [naam] van een subpatch die als bestand in het project staat
+            if fg is not None:
+                return LOOKUP["patcher"], [word], fg
         if not rest:
             if is_sub and sub_name(node) == word:
                 return LOOKUP["patcher"], list(node["args"]), None      # niets veranderd
@@ -2221,6 +2297,8 @@ class Canvas:
             return None
         if word in subs:
             raise BoxTextError(f"'{word}' bestaat al: typ {word} voor nog een box van deze subpatch, of kies een andere naam")
+        if self.sub_folder and subfiles.read(self.sub_folder, word) is not None:
+            raise BoxTextError(f"'{word}' bestaat al als bestand in subpatchers: typ {word} om hem te gebruiken, of kies een andere naam")
         try:
             sp = box_from_text(rest, self.names(rest, True))[0] if ("(" in rest or "\n" in rest) else parse_box_text(rest, self.names(rest, True))[0]
         except (BoxTextError, TextError):

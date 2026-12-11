@@ -846,6 +846,7 @@ class Graph:
                            **({"learn": dict(n["learn"])} if n.get("learn") else {}),
                            **({"name": n["name"]} if n.get("name") else {}),        # naam in de tekstmodus
                            **({"params": dict(n["params"])} if n.get("params") else {}),   # [echo time_ms=6]
+                           **({"synced": n["synced"]} if n.get("synced") else {}),  # versie die hij met zijn bestand deelt
                            **({"sub": n["sub"].to_dict()} if n.get("sub") is not None else {}))
                       for u, n in sorted(self.nodes.items())],
             "links": [list(l) for l in self.links],
@@ -873,6 +874,8 @@ class Graph:
                 g.nodes[uid]["name"] = n["name"]
             if isinstance(n.get("params"), dict) and n["params"]:   # parameters van een subpatch-box
                 g.nodes[uid]["params"] = dict(n["params"])
+            if isinstance(n.get("synced"), str) and n["synced"]:     # subpatch-bestand: de laatst gedeelde versie
+                g.nodes[uid]["synced"] = n["synced"]
             if n.get("sub") is not None:
                 g.nodes[uid]["sub"] = Graph.from_dict(n["sub"])
         outs = {tuple(o[:3]): o[3] for o in data.get("outlets", [])}

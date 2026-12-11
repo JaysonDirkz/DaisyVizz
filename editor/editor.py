@@ -33,12 +33,14 @@ import json
 import math
 import os
 import queue
+import sys
 import time
 
 import dearpygui.dearpygui as dpg
 
 import canvas as canvas_mod
 import dropfiles
+import subfiles
 from canvas import (BOX_ROUND, IO_GAP_Y, IO_R, CHAR_W, TAG_CHAR_W, IO_H, IO_W, KNOB_HEAD, NUMBOX_TRI, SLIDER_HEAD, TEXT_PAD, Canvas, box_width, display_name, suggestions, wire_shape)
 from compiler import (Device, Graph, GraphError, LEARN_WIDGETS, TYPES, VALUE_WIDGETS, arg_names, build_mc_table, flatten, pack_patch,
                       patch_offset, to_raw, unpack_patch, walk_fids)
@@ -124,6 +126,7 @@ PALETTES = {
         "GUIDE": (255, 64, 160, 130),            # doorzichtige uitlijnlijn bij het slepen
         "RUBBER": (46, 108, 232, 40),
         "GREEN": (36, 168, 82, 255),
+        "SYNC": (190, 140, 0, 255),              # rand van een subpatch die niet synchroon is met zijn bestand
         "TIP_FILL": (255, 253, 225, 255),
         "WIDGET_FILL": (255, 255, 255, 255),     # binnenkant van schuif-, knop- en draadhandvatten en de suggestielijst
         # in- en uitgangen van de MCU: audio groen, MIDI lila, via MIDI-learn gekoppelde boxes oranje (rand en label in dezelfde tint)
@@ -147,6 +150,7 @@ PALETTES = {
         "GUIDE": (255, 90, 180, 150),
         "RUBBER": (96, 156, 255, 50),
         "GREEN": (70, 205, 115, 255),
+        "SYNC": (235, 190, 50, 255),
         "TIP_FILL": (66, 64, 50, 255),
         "WIDGET_FILL": (34, 35, 38, 255),
         "IO_FILL": {"audio": (36, 72, 48, 255), "midi": (64, 52, 94, 255), "learned": (92, 62, 28, 255)},
@@ -246,6 +250,21 @@ MOUSE_LEFT = getattr(dpg, "mvMouseButton_Left", 0)
 MOUSE_RIGHT = getattr(dpg, "mvMouseButton_Right", 1)
 
 
+def _press_end():
+    """Stuurt een End-toets naar het venster (alleen Windows): een opnieuw gemaakt tekstveld zet de cursor vooraan en Dear
+    PyGui kan de cursor niet zetten. Geeft False als het niet kan."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        VK_END, KEYUP = 0x23, 0x0002
+        ctypes.windll.user32.keybd_event(VK_END, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(VK_END, 0, KEYUP, 0)
+        return True
+    except Exception:
+        return False
+
+
 def _any_down(keys):
     return any(dpg.is_key_down(k) for k in keys)
 
@@ -269,6 +288,7 @@ class Editor:
         self._meta_sent = None
         self._meta_check = 0.0
         self.sugg, self.sugg_sel, self._sugg_text, self._sugg_rect = [], -1, None, None
+        self._end_in = 0                # frames tot de End-toets na het overnemen van een suggestie
         self._last_path = ()
         self.act = None                 # laatste ACTIVITY: {'in','out','t'}; MIDI-flitsen en cpu staan hieronder
         self.midi_t = {"in": 0.0, "out": 0.0}
@@ -304,6 +324,7 @@ class Editor:
         self._edit_at = None
         self._port_map = {}
         self.cur_path, self._saved_snapshot, self._load_pending = None, None, False
+        self.sub_status, self._sub_check = {}, 0.0      # subpatch-naam -> status t.o.v. zijn bestand (zie subfiles)
         self.auto_connect_at = None
         self._mc_warned = False
         self._canvas_size = (2000, 1200)
@@ -463,7 +484,7 @@ class Editor:
                 if KEY_DOWN is not None and dpg.is_key_pressed(KEY_DOWN):
                     self.sugg_sel = min(len(self.sugg) - 1, self.sugg_sel + 1)
                 if KEY_UP is not None and dpg.is_key_pressed(KEY_UP):
-                    self.sugg_sel = max(-1, self.sugg_sel - 1)
+                    self.sugg_sel = max(0, self.sugg_sel - 1)
                 if KEY_TAB is not None and dpg.is_key_pressed(KEY_TAB):
                     self.accept_suggestion(max(0, self.sugg_sel))
             elif KEY_TAB is not None and dpg.is_key_pressed(KEY_TAB):
@@ -630,6 +651,10 @@ class Editor:
             return
         text = self.sugg[idx][0] + " "
         dpg.set_value("edit_input", text)
+        if self.cv.edit is not None:                         # een actief veld negeert set_value: maak het opnieuw met deze tekst
+            self.cv.edit.text = text
+            self._shown_edit = None
+            self._end_in = 4                                 # daarna de cursor achter de tekst zetten (zie _press_end)
         self._sugg_text, self.sugg, self.sugg_sel = text, [], -1
         self._focus_in = 2                                   # het tekstveld houdt de focus om argumenten te typen
 
@@ -640,8 +665,9 @@ class Editor:
         text = dpg.get_value("edit_input") or ""
         if text != self._sugg_text:
             self._sugg_text = text
-            self.sugg = suggestions(text)
-            self.sugg_sel = -1
+            subs = set(self.cv.patcher_names()) | set(subfiles.names_in(self.cv.sub_folder) if self.cv.sub_folder else ())
+            self.sugg = suggestions(text, subs=sorted(subs))
+            self.sugg_sel = 0 if self.sugg else -1             # de eerste suggestie is altijd gekozen
         ed = self.cv.edit
         self._sugg_rect = (ed.x, ed.y + 26 / self.zoom, 300 / self.zoom, SUGG_ROW_H * len(self.sugg) / self.zoom) if self.sugg else None
 
@@ -700,6 +726,10 @@ class Editor:
             self._focus_in -= 1
             if self._focus_in == 0 and self.cv.edit is not None:
                 dpg.focus_item("edit_input")
+        if self._end_in:
+            self._end_in -= 1
+            if self._end_in == 0 and self.cv.edit is not None:
+                _press_end()
 
     def _edit_h(self, text):
         """Hoogte (pixels) van het tekstveld: een regel EDIT_H, elke regel meer EDIT_LINE."""
@@ -775,6 +805,8 @@ class Editor:
         dpg.configure_item("box_menu", show=False)
         depth = len(self.cv.path)
         self.cv.menu_do(what)
+        if what.startswith("sub_"):
+            self.refresh_sub_status()
         if len(self.cv.path) != depth:
             self.after_view_change()                            # subpatch geopend
 
@@ -862,7 +894,8 @@ class Editor:
             selected = uid in cv.sel
             io = cv.io_kind(uid)                              # audio/MIDI/geleerd: eigen kleur, ook als hij geselecteerd is
             learning = self.learning_here(uid)
-            line = RED if bad else (SEL if selected else IO_LINE.get(io, BOX_LINE))
+            out_of_sync = self.sub_status.get(cv.sub_label(uid)) in subfiles.OUT_OF_SYNC
+            line = RED if bad else (SEL if selected else (SYNC if out_of_sync else IO_LINE.get(io, BOX_LINE)))
             col = RED if bad else (SEL if selected else TEXT)
             fill = IO_FILL.get(io, BOX_SEL_FILL if selected else BOX_FILL)
             if learning:
@@ -898,6 +931,8 @@ class Editor:
                     dpg.draw_text(P((tx_, sy_ + (sh_ - 13) / 2)), tag, color=col, size=fs, parent="canvas")
             elif not editing:                                 # tijdens het bewerken staat het tekstveld erover
                 txt = cv.text_of(uid)
+                if out_of_sync:                               # niet synchroon met het bestand in subpatchers
+                    txt = txt.split(" ")[0] + " *" + txt[len(txt.split(" ")[0]):]
                 if cv.kind_of(uid).get("viewer"):
                     txt = self.view_text(uid)
                 dpg.draw_text(P((x + TEXT_PAD, y + (h - 13) / 2)), txt, color=col, size=fs, parent="canvas")
@@ -1105,18 +1140,44 @@ class Editor:
         return self._snapshot() != self._saved_snapshot
 
     def write_patch(self, path):
+        """Schrijft de patch. In een project (een map met subpatchers/) ook de subpatches die nieuw of hier veranderd zijn."""
+        left = {}
         try:
+            if subfiles.is_project(path):
+                left = subfiles.save_all(self.cv.root, subfiles.sub_dir(path))   # eerst: zet "synced" in de patch
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(dict(self.cv.root.to_dict(), update_hz=self.update_hz), f, indent=1)
         except OSError as e:
             self.set_msg(f"opslaan mislukt: {e}")
             return False
         self.cur_path, self._saved_snapshot = path, self._snapshot()
-        self.set_msg(f"opgeslagen: {path}")
+        self.set_project(path)
+        self.set_msg(f"opgeslagen: {path}" + self.sync_note(left))
         return True
 
+    def set_project(self, path):
+        """De subpatchers-map van het project van `path` (of geen, voor een los bestand)."""
+        self.cv.sub_folder = subfiles.sub_dir(path) if subfiles.is_project(path) else None
+        self.refresh_sub_status()
+
+    def refresh_sub_status(self):
+        self._sub_check = time.time()
+        self.sub_status = subfiles.statuses(self.cv.root, self.cv.sub_folder) if self.cv.sub_folder else {}
+
+    @staticmethod
+    def sync_note(left):
+        """Melding voor subpatches die niet synchroon zijn met hun bestand."""
+        if not left:
+            return ""
+        return "; niet synchroon: " + ", ".join(f"{k} ({subfiles.TEXT[v]})" for k, v in sorted(left.items())) + \
+            " - rechtsklik op de box: opnieuw laden of opslaan naar bestand"
+
     def save(self, *_):
-        self.write_patch(dpg.get_value(self.file_name))
+        path = dpg.get_value(self.file_name)
+        if not subfiles.is_project(path):                       # een los bestand: eerst een project van maken
+            self.set_msg("deze patch staat nog niet in een projectmap: kies een plek en een naam (Opslaan als)")
+            return self.save_as()
+        self.write_patch(path)
 
     def save_as(self, *_):
         """Opent de bestandskiezer in de map van het huidige bestand, met de huidige naam voorgevuld."""
@@ -1130,8 +1191,11 @@ class Editor:
             return
         while path.lower().endswith(".json.json"):            # de kiezer plakt het filter er soms nog eens achter
             path = path[:-5]
-        if not path.lower().endswith(".json"):
-            path += ".json"
+        path = subfiles.project_path(path)                   # <map>/<naam>/<naam>.json, of in een bestaand project
+        try:
+            os.makedirs(subfiles.sub_dir(path), exist_ok=True)
+        except OSError as e:
+            return self.set_msg(f"opslaan mislukt: {e}")
         if self.write_patch(path):
             dpg.set_value(self.file_name, path)
 
@@ -1197,9 +1261,10 @@ class Editor:
         dpg.set_value(self.update_input, self.update_hz)
         self.cv.set_graph(g)
         self.cur_path, self._saved_snapshot = path, self._snapshot()
+        self.set_project(path)
         self.cv.fix_overlaps()                  # na de momentopname: verschoven boxes tellen als niet opgeslagen (Ctrl+Z zet terug)
         self.cellvals.clear()
-        self.set_msg(f"geladen: {path}")
+        self.set_msg(f"geladen: {path}" + self.sync_note({k: v for k, v in self.sub_status.items() if v in subfiles.OUT_OF_SYNC}))
         self.mark_dirty()
 
     # ---- verbinding -------------------------------------------------------------------------
@@ -2018,6 +2083,10 @@ class Editor:
             lines.append("L = MIDI-learn")
         if self.pong and spec["id"] not in self.pong["supported"] and spec["kind"] in ("op", "mc", "delay"):
             lines.append("! niet beschikbaar op de MCU")
+        st = self.sub_status.get(self.cv.sub_label(uid))
+        if st in subfiles.OUT_OF_SYNC:
+            lines.append(f"* niet synchroon met subpatchers/{self.cv.sub_label(uid)}.json: {subfiles.TEXT[st]} "
+                         f"(rechtsklik: opnieuw laden of opslaan naar bestand)")
         return lines
 
     def update_tip(self):
@@ -2230,6 +2299,8 @@ class Editor:
         dropped = dropfiles.take()
         if dropped:
             self.open_dropped(dropped)
+        if self.cv.sub_folder and time.time() - self._sub_check > 1.0:   # ook een ander programma kan een bestand veranderen
+            self.refresh_sub_status()
         self.handle_input()
         self.update_text_mode()
         self.process_canvas_events()

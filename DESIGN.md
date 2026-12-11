@@ -186,6 +186,11 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   staat als `{"expr": "fb"}` in de args. Een parameterbox met een draad wordt een constante. De tekstmodus kent `Param`
   (`param fb = 0.5`) en named args bij een subpatch-aanroep die geen ingang zijn (`echo(x, time_ms: 6)`); in een sub is elke
   gelezen naam zonder waarde een parameter (`sub_params`). `graph_shape` telt een constante op een ingang als argument.
+  Subpatches als bestanden (`editor/subfiles.py`): een project is een map met `subpatchers/`; elke subpatch-box bewaart in
+  `synced` de hash (`content_hash`: de inhoud zonder standen, MIDI-learn en synced) die hij het laatst met zijn bestand deelde.
+  `status` vergelijkt inhoud, bestand en synced: nieuw, ok, lokaal (wordt geschreven), nieuwer of beide (niet synchroon,
+  wordt niet overschreven). `save_all` draait in `write_patch` voor het patchbestand geschreven wordt (synced staat er dan
+  in); de editor ververst de status elke seconde voor het `*`-teken en de gele rand.
   De tekstmodus schrijft hem als gewone expressie (`inline_exprs`; de buitenste node houdt de uid van de box, zodat
   heen en terug de box zijn uid en plek houdt). Terug leest `_Builder.boxed` (met `boxes=True`, de editor) de grootste
   expressie vanaf elke waarde: wat er niet in mag (een naam, een bedieningsbox, een subpatch, `in(n)`, `blk(...)`) wordt
@@ -211,6 +216,7 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
 python3 test/test_daisy.py        # kern tegen float-referenties, protocol, hot-patch, opslaan, dump/adopt (g++ voor de PC)
 python3 test/test_daisysp.py      # DaisySP-nodes, geheugenindeling, validatie, geheugenbudget op de Seed (DaisySP + arm-none-eabi-g++)
 python3 test/test_patchstore.py   # de complete patch in de meta
+python3 test/test_subfiles.py     # projectmappen en subpatches als bestand
 python3 test/test_canvas.py       # canvas-logica
 python3 test/test_editor_smoke.py # editor zonder echte GUI
 python3 test/test_textmode.py     # tekstmodus: lezen, schrijven, heen-en-terug (zelfde uid's en MCU-programma)
