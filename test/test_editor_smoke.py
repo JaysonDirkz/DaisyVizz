@@ -1174,7 +1174,8 @@ check("Ctrl+T: tekstmodus aan, het canvas weg", edt.text_mode and fake.config["t
 check("de tekst komt uit de graph", fake.values["code"].startswith("knob1 = knob(0, 2)"), fake.values["code"])
 type_code("knob1 = knob(0, 2)\nosc = dsy.osc(220) * knob1\ndac(0) = osc\n")
 names_ = sorted(_T[n["type"]]["name"] for n in edt.cv.root.nodes.values())
-check("tekst typen: na even wachten wordt het de graph", names_ == ["*", "dac", "dsy.osc", "knob"], names_)
+check("tekst typen: na even wachten wordt het de graph (dsy.osc(220) * knob1: een expressiebox)",
+      names_ == ["dac", "expr", "knob"], names_)
 check("... de knob houdt zijn uid (en stand)", knob_uid in edt.cv.root.nodes and edt.cv.root.nodes[knob_uid]["name"] == "knob1")
 check("... en gaat naar de MCU", edt.dirty or edt.compiled is not None)
 tframe(5)
@@ -1188,7 +1189,8 @@ check("met een fout in de tekst blijft de tekstmodus aan", edt.text_mode and "fo
 type_code("knob1 = knob(0, 2)\ndac(0) = dsy.osc(330) * knob1\n")
 tkey(editor.KEY_T, ctrl=True)
 check("fout opgelost: terug naar de nodes", not edt.text_mode and fake.config["area"].get("show") is True)
-check("Ctrl+Z in de nodes draait de tekstwijziging terug", edt.cv.undo() and len(edt.cv.root.nodes) == 4)
+check("Ctrl+Z in de nodes draait de tekstwijziging terug", edt.cv.undo()
+      and [n["args"][0] for n in edt.cv.root.nodes.values() if _T[n["type"]]["name"] == "expr"] == ["mul(dsy.osc(220), )"])
 edt.cv.set_graph(editor.Graph())
 tkey(editor.KEY_T, ctrl=True)
 edt.cv.set_graph(editor.Graph.from_dict({"version": 2, "nodes": [{"uid": 5, "type": "adc", "args": [1], "pos": [0, 0]},

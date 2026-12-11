@@ -173,7 +173,12 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   En de expressiebox (meerdere nodes op een regel, `wrap(adc(0) + 5, change())`, type `expr`, id -3): het tekstargument is de
   expressie, `sub` de nodes erin met een inlet per lege plek en een outlet per uitgang (`textmode.expr_graph`, dezelfde tekst
   geeft dezelfde uid's). `flatten()` klapt hem open als een subpatch (zelfde nummering); hij deelt niets en je opent hem niet.
-  De tekstmodus schrijft hem als gewone expressie (`inline_exprs`).
+  De tekstmodus schrijft hem als gewone expressie (`inline_exprs`; de buitenste node houdt de uid van de box, zodat
+  heen en terug de box zijn uid en plek houdt). Terug leest `_Builder.boxed` (met `boxes=True`, de editor) de grootste
+  expressie vanaf elke waarde: wat er niet in mag (een naam, een bedieningsbox, een subpatch, `in(n)`, `blk(...)`) wordt
+  een `_Ext`, een pin met een draad van buiten; met meer dan een node wordt het een expressiebox (`expr_graph` op de tekst
+  zonder de `_Ext`'s). `text_changes` vergelijkt `graph_shape` (de platte graph zonder nummers), omdat een expressiebox
+  anders genummerd openklapt dan losse boxes.
 - **Interne nodes** (`"internal": true`, nu alleen `midi.bind`) maakt de compiler zelf; ze zijn niet te typen en staan niet in de hulp of `NODES.md`.
   `midi.bind` (MIDI-learn op een bedieningsbox) staat vooraan in het programma en schrijft via een ingang-pointer in de cel van de box;
   zijn eigen cel onthoudt de laatst geziene MIDI-waarde + 1, zodat alleen een nieuw bericht de box zet. De MCU houdt daarvoor per kanaal

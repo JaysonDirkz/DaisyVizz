@@ -1315,7 +1315,7 @@ check("expressiebox: een pin per lege plek (hier de ingang van change)", cv.pins
 cv.graph.connect(ea, ex, 0); cv.graph.connect(ex, ed_, 0)
 G5 = Graph.from_dict(cv.graph.to_dict())
 names5 = sorted(TYPES_BY_NAME(n) for n in flat5(G5)[0].nodes.values())
-ref5 = t2g("dac(0) = wrap(adc(0) + 5, change(adc(1)), 1)").graph
+ref5 = t2g("dac(0) = wrap(adc(0) + 5, change(adc(1)), 1)", boxes=False).graph
 check("expressiebox klapt open tot dezelfde nodes als de tekst", names5 == sorted(TYPES_BY_NAME(n) for n in ref5.nodes.values()), names5)
 check("expressiebox compileert even groot als de tekstversie", len(D5().compile(G5).program) == len(D5().compile(ref5).program))
 check("expressiebox: opslaan en laden houdt de inhoud",

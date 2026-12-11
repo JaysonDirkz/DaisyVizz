@@ -11,7 +11,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "editor"))
 
 from compiler import LOOKUP, TYPES, Device, Graph, GraphError  # noqa: E402
-from textmode import TextError, graph_to_text, parse, print_program, text_to_graph  # noqa: E402
+from textmode import TextError, graph_shape, graph_to_text, parse, print_program  # noqa: E402
+from textmode import text_to_graph as _text_to_graph  # noqa: E402
+
+
+def text_to_graph(text, old=None, old_keys=None, boxes=False):
+    """De meeste tests hier kijken naar losse boxes; de editor maakt expressieboxen (boxes=True, onderaan getest)."""
+    return _text_to_graph(text, old, old_keys, boxes)
 
 failed = 0
 
@@ -408,6 +414,75 @@ for f in sorted((ROOT.parent / "projects").glob("*/*.json")):
     except Exception:
         continue
     roundtrip(g, f"heen-en-terug: {f.parent.name}/{f.name}")
+
+# ---- tekst -> nodes: een expressiebox per expressie (zoals de editor het doet) -------------------------------------------
+def kinds(g):
+    return sorted(("[" + n["args"][0] + "]") if TYPES[n["type"]]["kind"] == "expr" else TYPES[n["type"]]["name"]
+                  for n in g.nodes.values())
+
+
+def shape(g):
+    return graph_shape(g), len(program(g))
+
+
+def boxed_roundtrip(text, label):
+    """tekst -> expressieboxen -> tekst -> ...: zelfde vorm en regels als met losse boxes (de volgorde van de regels mag
+    anders), en daarna stabiel: zelfde tekst, uid's en plekken."""
+    loose = text_to_graph(text).graph
+    g = text_to_graph(text, boxes=True).graph
+    t, keys = graph_to_text(g)
+    tl, _ = graph_to_text(loose)
+    g2 = text_to_graph(t, g, keys, boxes=True).graph
+    t2, keys2 = graph_to_text(g2)
+    g3 = text_to_graph(t2, g2, keys2, boxes=True).graph
+    t3, _ = graph_to_text(g3)
+    ok = (shape(g) == shape(loose) and sorted(t.splitlines()) == sorted(tl.splitlines()) and t2 == t and t3 == t
+          and sorted(g3.nodes) == sorted(g2.nodes) and all(g3.nodes[u]["pos"] == g2.nodes[u]["pos"] for u in g2.nodes)
+          and shape(g2) == shape(g))
+    if not ok:
+        print(t)
+        print("---")
+        print(tl)
+    check(label, ok)
+    return g
+
+
+g = text_to_graph("dac(0) = wrap(adc(0) + 5, change(adc(1)), 1)\n", boxes=True).graph
+check("expressie met meerdere nodes: een expressiebox (adc erin)", kinds(g) == ["[wrap(adc(0) + 5, change(adc(1)), 1)]", "dac"], kinds(g))
+g = text_to_graph("x = adc(1)\ndac(0) = x * 0.5 + adc(0)\n", boxes=True).graph
+check("naam van een andere regel: een draad op een pin", kinds(g) == ["[mul(, 0.5) + adc(0)]", "adc", "dac"], kinds(g))
+by = {TYPES[n["type"]]["name"]: u for u, n in g.nodes.items()}
+check("... de draad gaat naar pin 0", (by["adc"], by["expr"], 0) in g.links, g.links)
+g = text_to_graph("x = adc(0)\ndac(0) = x * 0.5\n", boxes=True).graph
+check("een node per expressie: een gewone box", kinds(g) == ["*", "adc", "dac"], kinds(g))
+g = text_to_graph("k = knob(0, 1)\ndac(0) = adc(0) * k * 2\n", boxes=True).graph
+check("bedieningsbox blijft een eigen box met een draad", kinds(g) == ["[mul(adc(0), ) * 2]", "dac", "knob"], kinds(g))
+g = text_to_graph("dac(0) = adc(0) * 2 + blk(adc(1))\n", boxes=True).graph
+check("blk(...) op een ingang: die node blijft los", kinds(g) == ["+", "[adc(0) * 2]", "adc", "dac"], kinds(g))
+g = text_to_graph("f = dsy.svf(adc(0) * 2)\ndac(0) = f.band + f.high\n", boxes=True).graph
+e = next(n for n in g.nodes.values() if TYPES[n["type"]]["kind"] == "expr")
+check("box met meerdere uitgangen: draden vanaf band en high", sorted(g.outlet_of(l) for l in g.links if g.nodes[l[0]] is e) == [1, 2])
+g = text_to_graph("for i in 0..2 {\n    dac(i) = adc(i) * (i + 1) + 0.1\n}\n", boxes=True).graph
+body = next(n["sub"] for n in g.nodes.values() if n.get("sub") is not None)
+check("in een loop: expressiebox met de loopvariabele", kinds(body) == ["[adc(i) * (i + 1) + 0.1]", "dac"], kinds(body))
+for src, label in [
+        ("dac(0) = wrap(adc(0) + 5, change(adc(1)), 1)\n", "een box"),
+        ("x = adc(1)\ndac(0) = x * 0.5 + adc(0)\n", "draad naar een pin"),
+        ("x = x * 0.9 + adc(0)\ndac(0) = x\n", "feedback door de box zelf"),
+        ("low, , band = dsy.svf(adc(0) * 2, 440, 0.5)\ndac(0) = low\ndac(1) = band\n", "meerdere uitgangen"),
+        ("k = knob(0, 1)\ndac(0) = adc(0) * k * 2\n", "bedieningsbox"),
+        ("for i in 0..2 {\n    dac(i) = adc(i) * (i + 1) + 0.1\n}\n", "loop"),
+        ("sub v(a) {\n    return a * 0.5 + 1\n}\n\ndac(0) = v(adc(0) + adc(1))\n", "sub")]:
+    boxed_roundtrip(src, f"expressieboxen heen-en-terug: {label}")
+for f in sorted((ROOT.parent / "projects").glob("*/*.json")):
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        if data.get("version") != 2:
+            continue
+        txt, _ = graph_to_text(Graph.from_dict(data))
+    except Exception:
+        continue
+    boxed_roundtrip(txt, f"expressieboxen heen-en-terug: {f.parent.name}/{f.name}")
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

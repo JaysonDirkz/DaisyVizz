@@ -666,6 +666,7 @@ class _Shared:
         d = self.defs[name]
         self.stack.append(name)
         b = _Builder(self, self.old_defs.get(name), sub=name)
+        b.boxing = getattr(self, "boxing", True)
         b.block = d.body
         for k, p in enumerate(d.params):
             uid = b.inlet(k, d.line)
@@ -698,6 +699,7 @@ class _Builder:
         self.assigned = set()                # uitgangen die al een waarde kregen
         self.cur, self.groups = None, []     # de boxes die elke regel maakt (om commentaar bij te plaatsen)
         self.comments = []                   # (uid, nummer van de regel eronder in groups)
+        self.boxing = False                  # een expressie met meerdere nodes wordt een expressiebox (tekst -> nodes)
         self.loopvars = []                   # de loopvariabelen hier (in een loop-box)
         self.block = []                      # de regels van dit blok (om te zien welke namen een loop doorgeeft)
 
@@ -749,6 +751,10 @@ class _Builder:
     # -- waarden
     def value(self, e):
         """("lit", v) | ("str", s) | ("node", uid) | ("out", uid, uitgang) | ("pend", naam, attr) | ("blk", waarde)."""
+        if self.boxing and isinstance(e, (Call, Op, Member)):
+            b = self.boxed(e)
+            if b is not None:
+                return b
         if isinstance(e, Num):
             return ("lit", e.v)
         if isinstance(e, Str):
@@ -800,6 +806,75 @@ class _Builder:
             spec = LOOKUP[name]
             return ("node", self.node_from(spec, [(o, v) for o, v in zip(e.operands, vals)], {}, e))
         raise TextError("onbekende expressie", e.line)
+
+    def boxed(self, e):
+        """De grootste expressie vanaf e met meerdere nodes als een expressiebox, of None. Wat er niet in mag (een naam,
+        een bedieningsbox, een subpatch, blk(), in(n), ...) wordt een pin met een draad van buiten."""
+        def blk(x):                                         # blk(...) direct op een ingang: die node blijft los
+            return isinstance(x, Call) and x.fn.lower() == "blk"
+
+        def conv(x):
+            if x is None or isinstance(x, (Num, Str)):
+                return x
+            if isinstance(x, Call) and any(blk(a) for a in list(x.args) + list(x.named.values())) or \
+                    isinstance(x, Op) and any(blk(o) for o in x.operands):
+                return _Ext(x)
+            if isinstance(x, Name):
+                return x if x.name in self.loopvars else _Ext(x)
+            if isinstance(x, Call):
+                fn = x.fn.lower()
+                spec = FUNCS.get(fn)
+                if x.fn in self.sh.defs or fn in ("in", "out", "blk") or spec is None or not expr_ok(spec):
+                    return _Ext(x)
+                c = Call(x.fn, [None if a is None else conv(a) for a in x.args], {k: conv(v) for k, v in x.named.items()}, x.line)
+                args, pins = _pin_args(c, spec)
+                if any(isinstance(a, _Ext) and i not in pins for i, a in enumerate(args)) \
+                        or any(isinstance(v, _Ext) for v in c.named.values()):
+                    return _Ext(x)                         # een draad waar geen pin kan: de gewone weg (en zijn melding)
+                return c
+            if isinstance(x, Op):
+                ops = [conv(o) for o in x.operands]
+                if any(isinstance(o, _Ext) for o in ops):   # een draad op een operator: de functievorm (add(, 5))
+                    name = "?" if x.op == "?:" else (x.op if x.op in BINARY else UNARY[x.op[1]])
+                    return Call(text_name(LOOKUP[name]), ops, {}, x.line)
+                return Op(x.op, ops, x.line)
+            if isinstance(x, Member) and isinstance(x.base, Call):
+                b = conv(x.base)
+                if not isinstance(b, _Ext):
+                    return Member(b, x.attr, x.line)
+            return _Ext(x)
+
+        def fixed(x):                                       # wordt een getal (argument), geen node
+            return isinstance(x, Num) or (isinstance(x, Name) and x.name in self.loopvars) or \
+                (isinstance(x, Op) and (x.op in FOLD or x.op == "u-") and all(fixed(o) for o in x.operands))
+
+        def count(x):
+            if isinstance(x, Call):
+                return 1 + sum(count(a) for a in x.args if a is not None) + sum(count(v) for v in x.named.values())
+            if isinstance(x, Op):
+                return (0 if fixed(x) else 1) + sum(count(o) for o in x.operands)
+            if isinstance(x, Member):
+                return count(x.base)
+            return 0
+        t = conv(e)
+        if isinstance(t, _Ext) or count(t) < 2:
+            return None
+        text = print_expr(_strip_ext(t))
+        try:
+            sub = expr_graph(text, self.loopvars)
+        except TextError as err:
+            raise TextError(err.args[0], e.line)
+        uid = self.make(EXPR, [text], e.key, e.line)
+        self.g.nodes[uid]["sub"] = sub
+        for k, a in enumerate(_pin_order(t)):
+            if isinstance(a, _Ext):
+                v = self.value(a.e)
+                if v[0] in ("lit", "sym"):
+                    v = ("node", self.make(LOOKUP["const"], [self.num(v)], a.e.key, a.line))
+                elif v[0] == "str":
+                    raise TextError("tekst kan niet als ingang", a.line)
+                self.wires.append((v, uid, k, a.line))
+        return ("node", uid)
 
     @staticmethod
     def num(v):
@@ -1004,7 +1079,7 @@ class _Builder:
                 elif v[0] in ("str", "blk"):
                     raise TextError("blk() en tekst kunnen alleen als ingang" if v[0] == "blk" else "tekst kan niet in een naam",
                                     st.line)
-                if v[0] == "node" and (made or isinstance(st.expr, (Num, Call, Op))) and \
+                if v[0] == "node" and (made or isinstance(st.expr, (Num, Call, Op, Member))) and \
                         TYPES[self.g.nodes[v[1]]["type"]]["kind"] != "port":      # een box die op deze regel ontstaat
                     self.g.nodes[v[1]]["name"] = t
                 elif v[0] == "out" and isinstance(st.expr, Member) and isinstance(st.expr.base, Call):
@@ -1058,7 +1133,7 @@ class _Builder:
         on = self.old.nodes.get(cand) if cand is not None else None
         old_body = on["sub"] if on is not None and on["type"] == LOOP["id"] and on.get("sub") is not None else None
         child = _Builder(self.sh, old_body)
-        child.loopvars, child.block = self.loopvars + [st.var], st.body
+        child.loopvars, child.block, child.boxing = self.loopvars + [st.var], st.body, self.boxing
         for k, name in enumerate(ins):
             u = child.make(LOOKUP["inlet"], [name], st.key + ("in", name), st.line)
             child.inlets[k] = u
@@ -1134,7 +1209,7 @@ class _Builder:
                 forward.add(link)
         kind = {u: TYPES[n["type"]]["kind"] for u, n in g.nodes.items()}
         want = {l for l in forward if kind[l[0]] in ("op", "mc") and kind[l[1]] in ("op", "mc") and not delay_late(g, l)}
-        edge = {l for l in forward if kind[l[0]] in ("sub", "port", "loop") or kind[l[1]] in ("sub", "port", "loop")}
+        edge = {l for l in forward if kind[l[0]] in ("sub", "port", "loop", "expr") or kind[l[1]] in ("sub", "port", "loop", "expr")}
         try:
             g.fixed_delays = set()
             if _delayed(g) != want:
@@ -1215,6 +1290,12 @@ def out_names(n):
     sp = TYPES[n["type"]]
     if sp["kind"] == "sub":
         return [n["sub"].nodes[o].get("name") for o in ports_of(n["sub"], "outlet")]
+    if sp["kind"] == "expr":                             # de namen van de buitenste aanroep (bij meer dan een uitgang)
+        sub, outs = n["sub"], ports_of(n["sub"], "outlet")
+        src = next((l[0] for l in sub.links if outs and l[1] == outs[0]), None)
+        if len(outs) > 1 and src is not None:
+            return [o["name"] for o in TYPES[sub.nodes[src]["type"]]["outs"]]
+        return [None] * len(outs)
     return [o["name"] for o in sp["outs"]]
 
 
@@ -1222,9 +1303,10 @@ def _delayed(g):
     return set(g.analyze().broken)
 
 
-def text_to_graph(text, old=None, old_keys=None):
+def text_to_graph(text, old=None, old_keys=None, boxes=True):
     """Leest de tekst. old/old_keys: de vorige graph en zijn sleutels (uit graph_to_text of een vorige text_to_graph),
-    zodat boxes hun uid, plek, stand en MIDI-learn houden. Gooit TextError."""
+    zodat boxes hun uid, plek, stand en MIDI-learn houden. boxes: een expressie met meerdere nodes wordt een expressiebox
+    (False: losse boxes). Gooit TextError."""
     stmts = parse(text)
     defs, main = {}, []
     for st in stmts:
@@ -1237,7 +1319,9 @@ def text_to_graph(text, old=None, old_keys=None):
         else:
             main.append(st)
     sh = _Shared(old, old_keys, defs)
+    sh.boxing = boxes
     b = _Builder(sh, old)
+    b.boxing = boxes
     b.block = main
     for st in main:
         b.statement(st)
@@ -1813,33 +1897,54 @@ def _inline_exprs(g):
             continue
         sub = n["sub"]
         ins, outs = ports_of(sub, "inlet"), ports_of(sub, "outlet")
+        out_link = {j: next((l for l in sub.links if l[1] == o and l[2] == 0), None) for j, o in enumerate(outs)}
+        first = out_link.get(0)
+        outer = first[0] if first is not None and first[0] not in ins else None   # de buitenste node houdt de uid van de box
+        into = {l[2]: (l[0], g.outlet_of(l), l in g.fixed_delays) for l in g.links if l[1] == u}
+        out_of = [(l[1], l[2], g.outlet_of(l), l in g.fixed_delays) for l in g.links if l[0] == u and l[1] != u]
+        g.remove_node(u)
         new = {}
         for v, sn in sorted(sub.nodes.items()):
-            if TYPES[sn["type"]]["kind"] != "port":
+            if TYPES[sn["type"]]["kind"] == "port":
+                continue
+            if v == outer:
+                new[v] = u
+            else:
                 new[v] = g._next_uid
                 g._next_uid += 1
-                g.nodes[new[v]] = {"type": sn["type"], "args": list(sn["args"]), "pos": tuple(n["pos"])}
-        into = {l[2]: (l[0], g.outlet_of(l), l in g.fixed_delays) for l in g.links if l[1] == u}
-        out_of = [(l[1], l[2], g.outlet_of(l), l in g.fixed_delays) for l in g.links if l[0] == u]
-        g.remove_node(u)
+            g.nodes[new[v]] = {"type": sn["type"], "args": list(sn["args"]), "pos": tuple(n["pos"])}
+        if outer is not None and n.get("name"):
+            g.nodes[u]["name"] = n["name"]                   # de naam uit de tekstmodus (x = ...)
 
-        def source(s, o):
-            """(box, uitgang, vertraagd) in g voor bron s (uitgang o) in de expressie, of None (een open pin)."""
-            if s in new:
-                return new[s], o, False
-            k = ins.index(s) if s in ins else None
-            return into.get(k)
+        def inner(s_, o, seen):
+            """(box, uitgang, vertraagd) in g voor bron s_ (uitgang o) in de expressie, of None (een open pin)."""
+            if s_ in new:
+                return new[s_], o, False
+            return ext(ins.index(s_), seen) if s_ in ins else None
+
+        def ext(k, seen):
+            """Wat er van buiten op pin k komt; een draad van de box naar zichzelf (feedback) gaat via zijn uitgang."""
+            if k not in into or k in seen:
+                return None
+            s_, o, fx = into[k]
+            if s_ != u:
+                return s_, o, fx
+            r = out_src(o, seen | {k})
+            return r and (r[0], r[1], r[2] or fx)
+
+        def out_src(j, seen=frozenset()):
+            l = out_link.get(j)
+            return inner(l[0], sub.outlet_of(l), seen) if l else None
         for l in sub.links:
-            s, d, slot = l
+            s_, d, slot = l
             if d in new:
-                src = source(s, sub.outlet_of(l))
+                src = inner(s_, sub.outlet_of(l), frozenset())
                 if src is not None:
                     g.connect(src[0], new[d], slot, src[1])
                     if src[2]:
                         g.fixed_delays.add((src[0], new[d], slot))
         for d, slot, j, fixed in out_of:
-            link = next((l for l in sub.links if j < len(outs) and l[1] == outs[j] and l[2] == 0), None)
-            src = source(link[0], sub.outlet_of(link)) if link else None
+            src = out_src(j)
             if src is not None:
                 g.connect(src[0], d, slot, src[1])
                 if fixed or src[2]:
@@ -1949,6 +2054,33 @@ def program_of(g):
         return f"fout: {e}"
 
 
+def graph_shape(g):
+    """Wat een graph doet, zonder de nummers van de boxes: per box in de platte graph (type, args, wat er op elke ingang
+    komt, en of die draad vertraagd is), recursief. Een expressiebox of subpatch die anders genummerd openklapt, geeft
+    dezelfde vorm. Een graph die niet compileert: de foutmelding."""
+    try:
+        Device().compile(g, dry=True)
+    except GraphError as e:
+        return f"fout: {e}"
+    f, _ = flatten(g)
+    late = set(f.fixed_delays) | set(f.analyze().broken)      # vertraagd: zelf gekozen of door de analyse
+    into = {}
+    for l in f.links:
+        into.setdefault(l[1], []).append(l)
+    memo = {}
+
+    def h(u, seen=()):
+        if u in memo:
+            return memo[u]
+        if u in seen:
+            return "lus"
+        n = f.nodes[u]
+        ins = sorted((l[2], f.outlet_of(l), l in late, l in f.block_delays, h(l[0], seen + (u,))) for l in into.get(u, ()))
+        memo[u] = repr((n["type"], n["args"], ins))
+        return memo[u]
+    return sorted(h(u) for u in f.nodes)
+
+
 def text_changes(g, text, keys):
     """True als de tekst iets anders doet dan de graph (een lus door een subpatch zonder vertraging kan niet als tekst:
     de tekst geeft daar een sample vertraging)."""
@@ -1956,7 +2088,7 @@ def text_changes(g, text, keys):
         g2 = text_to_graph(text, g, keys).graph
     except TextError:
         return True
-    return program_of(g2) != program_of(g)
+    return graph_shape(g2) != graph_shape(g)
 
 
 # ---- boxtekst in de notatie van de tekst (voor boxes met meerdere nodes op een regel) ----------------------------------------
@@ -2039,6 +2171,67 @@ def box_from_text(text, loopvars=()):
 EXPR_NOT = ("sub", "port", "loop", "comment", "virtual", "expr")
 
 
+def expr_ok(spec):
+    """Mag deze node in een expressiebox?"""
+    return not (spec.get("widget") or spec.get("viewer") or spec["kind"] in EXPR_NOT or mc_role(spec) or spec["name"] in SINKS
+                or spec.get("internal"))
+
+
+class _Ext(Node):
+    """Een plek in een expressiebox die een draad van buiten krijgt (een naam, een bedieningsbox, een subpatch, ...)."""
+    def __init__(self, e):
+        self.e, self.line = e, e.line
+
+
+def _pin_args(x, spec):
+    """(argumenten van aanroep x aangevuld tot al zijn ingangen, de plekken die een pin zijn): een lege plek of een _Ext op een
+    ingang (niet op een tekstargument, een ingang bij naam of een getal achter de ingangen). Zelfde volgorde als expr_graph."""
+    nstr = 0
+    while nstr < len(x.args) and isinstance(x.args[nstr], Str):
+        nstr += 1
+    n_in = 0 if spec.get("hidden_inputs") else len(spec["inputs"])
+    named = {i for i, inp in enumerate(spec["inputs"]) if inp["name"] in x.named}
+    args = list(x.args) + [None] * max(0, nstr + n_in - len(x.args))
+    pins = {i for i, a in enumerate(args) if (a is None or isinstance(a, _Ext)) and 0 <= i - nstr < n_in and i - nstr not in named}
+    return args, pins
+
+
+def _pin_order(e):
+    """Wat er op elke pin van een expressiebox staat, op volgorde: None (open) of een _Ext."""
+    out = []
+
+    def walk(x):
+        if isinstance(x, Call):
+            args, pins = _pin_args(x, FUNCS[x.fn.lower()])
+            for i, a in enumerate(args):
+                if i in pins:
+                    out.append(a)
+                elif a is not None:
+                    walk(a)
+            for v in x.named.values():
+                walk(v)
+        elif isinstance(x, Op):
+            for o in x.operands:
+                walk(o)
+        elif isinstance(x, Member):
+            walk(x.base)
+    walk(e)
+    return out
+
+
+def _strip_ext(x):
+    """Dezelfde expressie met elke _Ext als lege plek (om te printen)."""
+    if isinstance(x, _Ext):
+        return None
+    if isinstance(x, Call):
+        return Call(x.fn, [None if a is None else _strip_ext(a) for a in x.args], {k: _strip_ext(v) for k, v in x.named.items()}, x.line)
+    if isinstance(x, Op):
+        return Op(x.op, [_strip_ext(o) for o in x.operands], x.line)
+    if isinstance(x, Member):
+        return Member(_strip_ext(x.base), x.attr, x.line)
+    return x
+
+
 def expr_graph(text, loopvars=()):
     """De inhoud van een expressiebox: de nodes van de expressie, een inlet per lege plek (van links naar rechts in de tekst,
     ook de ingangen die aan het einde van een aanroep ontbreken) en een outlet per uitgang van de buitenste aanroep.
@@ -2054,17 +2247,12 @@ def expr_graph(text, loopvars=()):
             spec = FUNCS.get(fn)
             if spec is None:
                 raise TextError(f"onbekende functie '{x.fn}'", 1)
-            if spec.get("widget") or spec.get("viewer") or spec["kind"] in EXPR_NOT or mc_role(spec) or spec["name"] in SINKS:
+            if not expr_ok(spec):
                 raise TextError(f"{text_name(spec)} kan niet in een box met meerdere nodes", 1)
-            nstr = 0
-            while nstr < len(x.args) and isinstance(x.args[nstr], Str):
-                nstr += 1
-            n_in = 0 if spec.get("hidden_inputs") else len(spec["inputs"])
-            named = {i for i, inp in enumerate(spec["inputs"]) if inp["name"] in x.named}
-            args = list(x.args) + [None] * max(0, nstr + n_in - len(x.args))
+            args, pins = _pin_args(x, spec)
             new = []
             for i, a in enumerate(args):
-                if a is None and 0 <= i - nstr < n_in and i - nstr not in named:
+                if i in pins:
                     new.append(Call("in", [Num(count[0])], {}, x.line))     # een lege plek: een pin
                     count[0] += 1
                 else:

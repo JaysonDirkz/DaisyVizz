@@ -101,8 +101,7 @@ specs van de node editor:
 * ESC deselecteerd de selectie
 
 boxexpressies (boxes met meerdere nodes op een regel)
-* stand: meerdere nodes in één box werkt (expressiebox); nog te doen: tekst -> nodes één box per expressie
-  (nu worden het na de tekstmodus losse boxen)
+* stand: werkt (expressiebox), ook tekst -> nodes met één box per expressie
 * zo'n box bevat een expressie in precies dezelfde notatie als de tekstmodus: C++-achtig, zonder ; op het einde
 * een open ingang is een pin:
     - een lege plek tussen komma's: `clip(, 0, 1)`
@@ -117,7 +116,9 @@ boxexpressies (boxes met meerdere nodes op een regel)
 * de box heeft de uitgang(en) van de buitenste aanroep
 * cpu per box telt de hele expressie op
 * van tekst naar nodes: elke expressie wordt één box; een naam uit een andere regel (`x`) wordt een draad naar de pin op die plek.
-  Een nieuwe box begint bij: een naam die meer dan eens gebruikt wordt, dac/out, bedieningsboxen, subpatches, feedback, `f.band`
+  Een nieuwe box begint bij: een naam die meer dan eens gebruikt wordt, dac/out, bedieningsboxen, subpatches, feedback, `f.band`,
+  en een node met `blk(...)` op een ingang (een blokvertraging kan niet op een pin van een expressiebox).
+  Een expressie met maar één node blijft een gewone box.
 * van nodes naar tekst: een box wordt zijn expressie, met op elke pin de naam of expressie van wat erop aangesloten is
 * oude patches laden zoals ze zijn (losse boxen); na een keer tekstmodus heen en terug worden losse boxen samengevoegd
 * een draad op een ingang die ook een getal heeft (oude patch): het getal vervalt (de draad won al)

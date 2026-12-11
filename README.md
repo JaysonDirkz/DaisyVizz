@@ -130,7 +130,8 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   uitgangen van svf). Niet in een expressiebox: bedieningsboxen, dac/midi-uitgangen, subpatches, loops, mc-boxen en namen van draden.
   cpu per box telt de hele expressie. Is het maar een node (`clip(, 0, 1)`), dan wordt het een gewone box in de gewone notatie
   (behalve met een lege plek: `if(, , 5)`). In de tekstmodus staat een expressiebox als gewone expressie; terug naar de nodes
-  worden het (nog) losse boxes.
+  wordt elke expressie met meer dan een node weer een expressiebox (een naam uit een andere regel wordt een draad op een pin;
+  bedieningsboxen, subpatches en `blk(...)` blijven eigen boxes).
 - Decimale komma mag (`0,5`). Namen zijn niet hoofdlettergevoelig; `add`, `mul`, `and`, `if` (voor `?`) enz. werken als alias.
 
 ## Multikanaals nodes (mc.*)
