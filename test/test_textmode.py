@@ -525,14 +525,18 @@ ct = "// uitleg\nparam t = 3\nosc1 = dsy.osc(440) * 0.5\nsub e(x) {\n    return 
 cb = text_to_graph(ct)
 cx, ck = graph_to_text(cb.graph, places=True)
 cl = cx.split("\n")
-check("@(x, y) achter elke regel met een box (ook commentaar, param, for en in een sub)",
-      all("@(" in l for l in cl if l.strip() and not l.strip().startswith(("sub ", "return", "}"))), cx)
+check("@(x, y) vooraan elke regel met een box (ook commentaar, param, for en in een sub)",
+      all(l.startswith("@(") for l in cl if l.strip() and not l.strip().startswith(("sub ", "return", "}"))), cx)
+code_col = {len(l) - len(l.split(")", 1)[1].lstrip()) if l.startswith("@(") else len(l) - len(l.lstrip()) for l in cl
+            if l.strip() and not l.strip().startswith(("return", "}"))}
+check("@(x, y) in een kolom van vaste breedte: de code begint overal op dezelfde plek (of ingesprongen)",
+      len({c for c in code_col}) <= 2 and min(code_col) >= len("@(000, 000)") + 2, cx)
 check("zonder places: geen @", "@" not in graph_to_text(cb.graph)[0])
-moved = "\n".join(re.sub(r"@\(.*\)", "@(500, 300)", l) if l.startswith("osc1") else l for l in cl)
+moved = "\n".join(re.sub(r"@\([^)]*\)", "@(500, 300)", l) if "osc1 =" in l else l for l in cl)
 mb = text_to_graph(moved, cb.graph, ck)
 mu = ck[next(k for k in ck if isinstance(k, tuple) and k and isinstance(k[0], tuple) and k[0][1] == "osc1")]
 check("@(x, y) aanpassen verplaatst de box", tuple(mb.graph.nodes[mu]["pos"]) == (500, 300), mb.graph.nodes[mu]["pos"])
-oline = {u for _sc, u in line_boxes(cx, ck).get(cl.index(next(l for l in cl if l.startswith("osc1"))) + 1, ())}
+oline = {u for _sc, u in line_boxes(cx, ck).get(cl.index(next(l for l in cl if "osc1 =" in l)) + 1, ())}
 check("de andere boxes van de regel schuiven mee, de rest blijft staan",
       all(tuple(mb.graph.nodes[u]["pos"]) == tuple(cb.graph.nodes[u]["pos"]) for u in cb.graph.nodes if u not in oline)
       and all(mb.graph.nodes[u]["pos"] != cb.graph.nodes[u]["pos"] for u in oline), oline)
@@ -544,11 +548,23 @@ check("@ achter commentaar: plek van de commentaarbox, niet in de tekst", any(n[
                                                                             for n in cm.nodes.values()))
 fg = text_to_graph("for i in 0..2 {  @(33, 44)\n    dac(i) = adc(i)\n}\n").graph
 check("@ achter for: plek van de loop-box", any(tuple(n["pos"]) == (33, 44) for n in fg.nodes.values()))
-for txt, frag in [("dac(0) = @(1, 2) adc(0)\n", "einde van de regel"), ("dac(0) = adc(0)  @(1, 2) + 1\n", "einde van de regel")]:
+lp2 = text_to_graph("@(10, 20)   a = adc(0) * 2\n            // los\n@(10, 90)   dac(0) = a  // uit\n@(5, 5)\n", boxes=False).graph
+ps2 = sorted(tuple(n["pos"]) for n in lp2.nodes.values() if TYPES[n["type"]]["name"] in ("*", "mul", "dac"))
+check("@ vooraan een regel: zelfde betekenis als achteraan (een lege regel met @ telt niet)",
+      (10, 20) in ps2 and (10, 90) in ps2, ps2)
+cm2 = text_to_graph("@(70, 80)  // hallo\ndac(0) = adc(0)\n").graph
+check("@ vooraan commentaar: plek van de commentaarbox", any(n["args"] == ["hallo"] and tuple(n["pos"]) == (70, 80)
+                                                            for n in cm2.nodes.values()))
+fg2 = text_to_graph("@(33, 44)  for i in 0..2 {\n               dac(i) = adc(i)\n           }\n").graph
+check("@ vooraan for: plek van de loop-box", any(tuple(n["pos"]) == (33, 44) for n in fg2.nodes.values()))
+rt = graph_to_text(text_to_graph(cx, cb.graph, ck).graph, places=True)[0]
+check("@ vooraan: heen en terug dezelfde tekst", rt == cx, rt)
+for txt, frag in [("dac(0) = @(1, 2) adc(0)\n", "einde van de regel"), ("dac(0) = adc(0)  @(1, 2) + 1\n", "einde van de regel"),
+                  ("@(1, 2) @(3, 4) dac(0) = adc(0)\n", "vooraan of aan het einde")]:
     e = err(txt)
     check(f"@-fout: {frag}", e is not None and frag in str(e), e)
 lb = line_boxes(cx, ck)
-check("line_boxes: de regel van osc1 heeft zijn box", any(u == mu for _sc, u in lb.get(cl.index(next(l for l in cl if l.startswith("osc1"))) + 1, ())), lb)
+check("line_boxes: de regel van osc1 heeft zijn box", any(u == mu for _sc, u in lb.get(cl.index(next(l for l in cl if "osc1 =" in l)) + 1, ())), lb)
 check("line_boxes: een regel in de sub hoort bij de sub", any(sc == ("sub", "e") for us in lb.values() for sc, _u in us), lb)
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))

@@ -894,8 +894,8 @@ pressk(89, ctrl=True)
 check("Ctrl+Y doet hem opnieuw", cvu.graph.nodes[1]["pos"] == (41, 50))
 pressk(90, ctrl=True, shift=True)
 check("Ctrl+Shift+Z = opnieuw/ongedaan volgens redo-stapel", cvu.graph.nodes[1]["pos"] == (41, 50))
-edu.on_align(None, "Links uitlijnen")
-check("uitlijnen via het menu; menu springt terug", len({cvu.graph.nodes[u]["pos"][0] for u in cvu.graph.nodes}) == 1 and fake.values[edu.align_combo] == editor.ALIGN_TITLE)
+edu.on_align(None, "Align Left")
+check("uitlijnen via het menu", len({cvu.graph.nodes[u]["pos"][0] for u in cvu.graph.nodes}) == 1)
 before = edu.zoom
 edu.fit_view(); frame_u = edu.draw
 check("alles in beeld verandert zoom/scroll", edu.pending_scroll is not None and 0.3 <= edu.zoom <= 1.5)
@@ -1155,9 +1155,9 @@ edo.clear_log(); edo.log_open = False
 edo.set_msg("iets gelukt"); edo.set_msg("iets gelukt"); edo.set_msg("versturen mislukt: test")
 check("meldingen: bewaard zonder dubbele", [t for _, t, _k in edo.log] == ["iets gelukt", "versturen mislukt: test"], list(edo.log))
 edo.update_log()
-check("meldingen: knop telt nieuwe fouten", fake.config[edo.log_btn]["label"] == "Meldingen (1)", fake.config.get(edo.log_btn))
+check("meldingen: knop telt nieuwe fouten", fake.config[edo.log_btn]["label"] == "Messages (1)", fake.config.get(edo.log_btn))
 edo.toggle_log(); edo.update_log()
-check("meldingen: openen zet de teller op 0", fake.config[edo.log_btn]["label"] == "Meldingen" and edo.log_open)
+check("meldingen: openen zet de teller op 0", fake.config[edo.log_btn]["label"] == "Messages" and edo.log_open)
 edo.cv.msg = "niet gekopieerd: test"; edo.draw()
 check("meldingen: canvasmeldingen gaan ook in de lijst", edo.log[-1][1] == "niet gekopieerd: test" and edo.log[-1][2] == "warn")
 edo.cv.msg = ""; edo.toggle_log(False)
@@ -1238,7 +1238,7 @@ knob_uid = max(edt.cv.root.nodes)
 tkey(editor.KEY_T, ctrl=True)
 check("Ctrl+T: tekstmodus aan, het canvas weg", edt.text_mode and fake.config["text_area"].get("show") is True
       and fake.config["area"].get("show") is False)
-check("de tekst komt uit de graph", fake.values["code"].startswith("knob1 = knob(0, 2)"), fake.values["code"])
+check("de tekst komt uit de graph", fake.values["code"].split("\n")[0].endswith("   knob1 = knob(0, 2)"), fake.values["code"])
 type_code("knob1 = knob(0, 2)\nosc = dsy.osc(220) * knob1\ndac(0) = osc\n")
 names_ = sorted(_T[n["type"]]["name"] for n in edt.cv.root.nodes.values())
 check("tekst typen: na even wachten wordt het de graph (dsy.osc(220) * knob1: een expressiebox)",
@@ -1264,7 +1264,7 @@ edt.cv.set_graph(editor.Graph.from_dict({"version": 2, "nodes": [{"uid": 5, "typ
                                                                   {"uid": 6, "type": "dac", "args": [2], "pos": [0, 60]}],
                                           "links": [[5, 6, 0]]}))
 tframe()
-check("een andere patch laden in de tekstmodus: de tekst volgt", fake.values["code"] == "adc1 = adc(1)  @(0, 0)\ndac(2) = adc1  @(0, 60)\n", fake.values["code"])
+check("een andere patch laden in de tekstmodus: de tekst volgt", fake.values["code"] == "@(0, 0)      adc1 = adc(1)\n@(0, 60)     dac(2) = adc1\n", fake.values["code"])
 
 type_code("knob1 = knob(0, 2)\nosc = dsy.osc(220) * knob1\ndac(0) = osc\nn = num(osc)\n")
 tframe(3)
@@ -1295,12 +1295,12 @@ fake.keys_down, fake.pressed = set(CTRL), {editor.KEY_T}; eds.frame(); fake.keys
 check("Ctrl+T nog eens: split, nodes en code allebei te zien", eds.view == "split" and not eds.text_mode
       and fake.config["area"].get("show") is True and fake.config["text_area"].get("show") is True
       and fake.config["split_bar"].get("show") is True and fake.config["gui_panel"].get("show") is False)
-check("de code: een regel per box, met @(x, y)", fake.values["code"] == "adc1 = adc(0)  @(40, 40)\ndac(0) = adc1  @(40, 140)\n",
+check("de code: een regel per box, met @(x, y)", fake.values["code"] == "@(40, 40)    adc1 = adc(0)\n@(40, 140)   dac(0) = adc1\n",
       fake.values["code"])
 cvs._begin(); cvs.graph.nodes[d_u]["pos"] = (100, 200); cvs._end(); eds.frame()
 check("split: een box verschuiven in de nodes verandert de code",
-      fake.values["code"] == "adc1 = adc(0)  @(40, 40)\ndac(0) = adc1  @(100, 200)\n", fake.values["code"])
-fake.values["code"] = "adc1 = adc(0)  @(40, 40)\ndac(0) = adc1  @(300, 320)\n"; fake.callbacks["code"](); CLOCK[0] += editor.CODE_DELAY + 0.05
+      fake.values["code"] == "@(40, 40)    adc1 = adc(0)\n@(100, 200)  dac(0) = adc1\n", fake.values["code"])
+fake.values["code"] = "@(40, 40)    adc1 = adc(0)\n@(300, 320)  dac(0) = adc1\n"; fake.callbacks["code"](); CLOCK[0] += editor.CODE_DELAY + 0.05
 eds.frame()
 check("split: @(x, y) aanpassen in de code verplaatst de box", tuple(cvs.graph.nodes[d_u]["pos"]) == (300, 320),
       cvs.graph.nodes[d_u]["pos"])
@@ -1312,6 +1312,25 @@ fake.mouse_clicked = True; eds.frame(); fake.mouse_clicked = False
 check("split: klik op een regel selecteert zijn boxes", d_u in cvs.sel, cvs.sel)
 eds.frame()
 check("split: geselecteerde boxes kleuren hun regelnummer", eds._gutter_key[3] == frozenset({2}), eds._gutter_key)
+fake.active.add("code")
+fake.pressed = {editor.KEY_UP}; eds.frame(); fake.pressed = set()
+check("split: pijltje omhoog in de code selecteert de boxes van die regel", cvs.sel == {a_u} and eds._code_cur[0] == 1,
+      (cvs.sel, eds._code_cur))
+fake.pressed = {editor.KEY_DOWN}; eds.frame(); fake.pressed = set()
+check("split: pijltje omlaag weer terug", cvs.sel == {d_u} and eds._code_cur[0] == 2, (cvs.sel, eds._code_cur))
+fake.pressed = {editor.KEY_LEFT}; eds._code_cur = (2, 0); eds.frame(); fake.pressed = set()
+check("split: pijltje links aan het begin van een regel gaat naar het einde van de vorige", cvs.sel == {a_u}
+      and eds._code_cur == (1, len(fake.values["code"].split("\n")[0])), (cvs.sel, eds._code_cur))
+fake.pressed = {editor.KEY_RIGHT}; eds.frame(); fake.pressed = set()
+check("split: pijltje rechts aan het einde gaat naar de volgende regel", cvs.sel == {d_u} and eds._code_cur == (2, 0), eds._code_cur)
+cvs.sel = {a_u}; eds.frame()
+check("split: dezelfde regel houden verandert de selectie in de nodes niet", cvs.sel == {a_u}, cvs.sel)
+old_code = fake.values["code"]
+fake.values["code"] = old_code.replace("dac(0) = adc1", "dac(0) = adc1 ")
+fake.callbacks["code"](); eds.frame()
+check("typen zet de cursor achter de wijziging", eds._code_cur[0] == 2, eds._code_cur)
+fake.values["code"] = old_code; fake.callbacks["code"](); CLOCK[0] += editor.CODE_DELAY + 0.05; eds.frame()
+fake.active.discard("code"); cvs.sel = {d_u}
 check("split: losse boxes in de nodes blijven losse boxes na een wijziging in de code", sorted(cvs.graph.nodes) == [a_u, d_u]
       and cvs.sel == {d_u}, (cvs.graph.nodes, cvs.sel))
 fake.keys_down, fake.pressed = set(CTRL), {editor.KEY_T}; eds.frame(); fake.keys_down, fake.pressed = set(), set()

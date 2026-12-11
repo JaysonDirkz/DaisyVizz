@@ -1593,5 +1593,19 @@ back = wire_shape([(200, 50), (0, 50)], {0: [100]})
 xs = [p[0] for p in back]
 check("boogje op een draad naar links: de x loopt af", xs == sorted(xs, reverse=True), xs)
 
+# dubbele draden: geen andere draad vlak naast een rondje of naast het vaste stuk van een andere draad
+pr_ = router.pin_rects((100.5, 50.0), (200.5, 150.0))
+check("pin_rects: rondje + stompje, het eind van het stompje op de rand", len(pr_) == 2
+      and pr_[0][1] + pr_[0][3] + router.MARGIN == 50.0 + router.STUB and pr_[1][1] - router.MARGIN == 150.0 - router.STUB, pr_)
+legs_ = {"a": [(10.0, 0.0), (10.0, 200.0), (300.0, 200.0), (300.0, 210.0)],    # lang vast beginstuk
+         "b": [(12.0, 100.0), (12.0, 160.0), (50.0, 160.0), (50.0, 170.0)]}    # 2 px ernaast, ander signaal
+nl_ = router.nudge(legs_, {"a": 1, "b": 2}, [])
+def _vx(pts, y):
+    return [p[0] for p, q in zip(pts, pts[1:]) if p[0] == q[0] and min(p[1], q[1]) < y < max(p[1], q[1])]
+check("nudge: lang vast stuk naast een ander vast stuk gaat na het stompje opzij",
+      abs(_vx(nl_["a"], 130)[0] - _vx(nl_["b"], 130)[0]) >= router.MIN_SPACING
+      and nl_["a"][0] == legs_["a"][0] and nl_["a"][1] == (10.0, router.STUB) and nl_["b"] == legs_["b"], nl_)
+check("nudge: met een knikje blijven het rechte hoeken", orthogonal(nl_["a"]), nl_["a"])
+
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)

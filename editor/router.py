@@ -19,6 +19,17 @@ BEND_R = 8         # zoveel hoogte heeft een afgeronde bocht nodig (canvas.WIRE_
 GREED = 1.6        # A*: gewicht van de schatting (1 = altijd het kortste pad, groter = sneller)
 
 
+PIN_R = 4          # straal van een rondje (canvas.IO_R)
+
+
+def pin_rects(p, q):
+    """Obstakels (x, y, w, h) voor het rondje van uitgang p en ingang q en hun rechte stukje STUB, zodat andere draden er
+    MARGIN vanaf blijven. Ze reiken precies tot het eind van het stukje (na het opblazen met MARGIN): dat punt ligt op de
+    rand, dus de draden van dat rondje zelf kunnen er gewoon verder."""
+    return ((p[0] - 1, p[1] - PIN_R, 2, PIN_R + STUB - MARGIN),
+            (q[0] - 1, q[1] - STUB + MARGIN, 2, PIN_R + STUB - MARGIN))
+
+
 def _inflate(r, m):
     x, y, w, h = r
     return (x - m, y - m, x + w + m, y + h + m)     # (links, boven, rechts, onder)
@@ -209,6 +220,7 @@ def in_region(box, rects):
 
 # ---- draden die over hetzelfde stuk lopen naast elkaar leggen ---------------------------------------------------------
 SPACING = 5        # afstand tussen draden die naast elkaar lopen
+MIN_SPACING = 3    # ook als er minder ruimte is tussen de boxes: dichterbij lijken twee draden een dubbele draad
 CLEAR = 2          # zo dicht mag een uitgespreide draad bij een box komen
 TOL = 2            # stukken die zo dicht bij elkaar liggen tellen als hetzelfde spoor
 
@@ -306,11 +318,11 @@ def _nudge_v(routes, nets, rects):
         fx = [k for k, t in enumerate(order) if t["fixed"]]
         if fx:                                              # het vaste spoor blijft staan, de rest gaat er links en rechts naast
             k0, c0 = fx[0], order[fx[0]]["x"]
-            sl = min(SPACING, (c0 - L) / k0) if k0 else 0
-            sr = min(SPACING, (R - c0) / (n - 1 - k0)) if n - 1 - k0 else 0
+            sl = max(MIN_SPACING, min(SPACING, (c0 - L) / k0)) if k0 else 0
+            sr = max(MIN_SPACING, min(SPACING, (R - c0) / (n - 1 - k0))) if n - 1 - k0 else 0
             pos = [c0 - (k0 - k) * sl if k < k0 else c0 + (k - k0) * sr for k in range(n)]
         else:
-            s = min(SPACING, max(0.0, (R - L) / (n - 1)))
+            s = max(MIN_SPACING, min(SPACING, (R - L) / (n - 1)))
             start = min(max(c - s * (n - 1) / 2, L), R - s * (n - 1)) if R - L >= s * (n - 1) else c - s * (n - 1) / 2
             pos = [start + k * s for k in range(n)]
         for t, x in zip(order, pos):
@@ -322,12 +334,48 @@ def _nudge_v(routes, nets, rects):
         pts[i + 1] = (x, pts[i + 1][1])
 
 
+def _split_legs(routes, nets):
+    """Het eerste en laatste stuk zitten vast aan een rondje en schuiven niet. Loopt zo'n lang stuk vlak naast een vast stuk
+    van een andere draad (dat leek een dubbele draad), dan blijft alleen het stompje STUB vast: de rest wordt een eigen stuk
+    dat _nudge_v opzij kan leggen (met een klein knikje bij het stompje). Het langste van de twee wordt gesplitst."""
+    legs = []                                            # (draad, i, x, laag, hoog): vaste verticale stukken
+    for link, pts in routes.items():
+        n = len(pts)
+        for i in sorted({0, n - 2}):
+            if n >= 2 and pts[i][0] == pts[i + 1][0] and pts[i][1] != pts[i + 1][1]:
+                legs.append((link, i, pts[i][0], min(pts[i][1], pts[i + 1][1]), max(pts[i][1], pts[i + 1][1])))
+    split = {}
+    for k, (l1, i1, x1, lo1, hi1) in enumerate(legs):
+        for l2, i2, x2, lo2, hi2 in legs[k + 1:]:
+            if nets[l1] == nets[l2] or abs(x1 - x2) >= SPACING or min(hi1, hi2) - max(lo1, lo2) <= TOL:
+                continue
+            for l, i, lo, hi in sorted(((l1, i1, lo1, hi1), (l2, i2, lo2, hi2)), key=lambda c: c[2] - c[3]):
+                if len(routes[l]) > 2 and hi - lo > STUB + 2 * BEND_R:   # een rechte draad van rondje naar rondje niet
+                    split.setdefault(l, set()).add(i)
+                    break
+    for l, idx in split.items():
+        pts = routes[l]
+        for i in sorted(idx, reverse=True):              # achteraan eerst: de nummers vooraan blijven kloppen
+            (x, y1), (_, y2) = pts[i], pts[i + 1]
+            d = 1 if y2 > y1 else -1
+            if i == 0:
+                s = (x, y1 + d * STUB)
+                pts[1:1] = [s, s]                        # [p, s, s, ...]: s -> volgende punt kan opzij
+            else:
+                s = (x, y2 - d * STUB)
+                pts[i + 1:i + 1] = [s, s]                # [..., s, s, q]
+
+
 def nudge(routes, nets, rects):
     """Legt draden die (deels) over hetzelfde stuk lopen naast elkaar, SPACING uit elkaar en binnen de vrije ruimte tussen
     de boxes; eerst de verticale stukken, dan de horizontale. Draden uit dezelfde uitgang (zelfde `nets`-waarde) blijven
     samen lopen. Geeft nieuwe puntenlijsten; `routes` blijft onveranderd."""
     out = {l: list(p) for l, p in routes.items()}
-    _nudge_v(out, nets, rects)
+    _split_legs(out, nets)
+    for _ in range(2):                                   # nog een keer: een verschoven spoor kan vlak bij een ander komen
+        _nudge_v(out, nets, rects)
     T = {l: [(y, x) for x, y in p] for l, p in out.items()}     # gespiegeld: horizontaal wordt verticaal
-    _nudge_v(T, nets, [(y, x, h, w) for x, y, w, h in rects])
+    _split_legs(T, nets)
+    for _ in range(2):
+        _nudge_v(T, nets, [(y, x, h, w) for x, y, w, h in rects])
     return {l: simplify([(x, y) for y, x in p]) if len(p) > 2 else routes[l] for l, p in T.items()}

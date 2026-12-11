@@ -19,10 +19,10 @@ Bediening
   bedieningsboxen   "knob 0 1", "toggle", "trigger", "numbox" (sleep over het getal), "meter" (VU-meter); een klik
                     bedient toggle/trigger, slepen verplaatst ze; bij knob/numbox sleep je de box aan de kop/het driehoekje
   tekstveld         muis (cursor, selectie), Ctrl+A = alles selecteren; de box houdt zijn grootte
-  Ctrl+T            weergave: nodes -> code -> split (nodes links, code rechts). De code editor toont de hele patch als
-                    C++-achtige tekst (textmode.py) met @(x, y) achter elke regel; in 'code' staan de bedieningsboxen in
+  Ctrl+T            weergave: nodes -> code -> split (code links, nodes rechts). De code editor toont de hele patch als
+                    C++-achtige tekst (textmode.py) met @(x, y) vooraan elke regel; in 'code' staan de bedieningsboxen in
                     een paneel ernaast
-De vernieuwsnelheid van de getalboxen staat in de werkbalk (hij gaat als SETTINGS naar de MCU).
+De vernieuwsnelheid van de getalboxen staat in het menu Device (values/s; hij gaat als SETTINGS naar de MCU).
 Bij het verbinden vraagt de editor, als er zowel in de MCU als hier een graph staat, welke je wilt houden. De graph
 wordt (na 10 s rust) in het geheugen van de MCU bewaard en start weer bij een herstart, ook als de editor dicht is.
 Draden mogen terug naar eerdere boxes of naar de box zelf (feedback). Zo'n draad leest de waarde van de vorige sample
@@ -60,7 +60,7 @@ DOUBLE_CLICK_S = 0.4
 ERR_SHOW_S = 3.0
 TIP_DELAY = 0.7                       # seconden stilhouden boven een box voor de uitleg
 LOAD_WARN = 85                        # % belasting waarbij de statusregel rood wordt
-OVL_LABELS = ["overbelast: rafelig", "overbelast: stilte", "overbelast: herhalen", "overbelast: halve snelheid"]
+OVL_LABELS = ["overload: ragged", "overload: silence", "overload: repeat", "overload: half speed"]
 PROF_WARN = 10                        # % van een blok waarbij het profiler-getal bij een box rood wordt
 ERROR_WORDS = ("niet gestuurd", "fout", "mislukt", "verbroken", "geen antwoord", "antwoordde niet", "kies eerst")
 HELP_KEYS = [
@@ -84,8 +84,8 @@ HELP_KEYS = [
     ("Delete", "selectie of geselecteerde draden verwijderen"),
     ("B / rechtsklik op een draad", "blokvertraging aan/uit: de draad levert de bron een blok (48 samples) later, blauw gestreept; "
                                     "een lus erdoor rekent per blok (veel sneller dan per sample) en de draad telt als een box"),
-    ("cpu per box", "vinkje in de werkbalk: de MCU meet elke seconde hoeveel van een blok elke box kost en zet dat boven de box (een patcher telt zijn inhoud op); steekproeven, dus de getallen schommelen wat; kost bijna niets"),
-    ("overbelast: ...", "keuzelijst in de werkbalk: wat de audio doet als de patch te zwaar is (een blok rekent langer dan het duurt): rafelig doorrekenen, een blok stilte, het vorige blok herhalen of op halve snelheid (octaaf lager); de editor blijft werken, en haal je een box weg dan herstelt alles. Wordt op de MCU bewaard"),
+    ("CPU per Box", "vinkje in het menu View: de MCU meet elke seconde hoeveel van een blok elke box kost en zet dat boven de box (een patcher telt zijn inhoud op); steekproeven, dus de getallen schommelen wat; kost bijna niets"),
+    ("overload: ...", "keuzelijst in het menu Device: wat de audio doet als de patch te zwaar is (een blok rekent langer dan het duurt): rafelig doorrekenen, een blok stilte, het vorige blok herhalen of op halve snelheid (octaaf lager); de editor blijft werken, en haal je een box weg dan herstelt alles. Wordt op de MCU bewaard"),
     ("L", "MIDI-learn voor de geselecteerde midi-box of bedieningsbox: de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
     ("Shift+L", "MIDI-learn van de geselecteerde bedieningsboxen loskoppelen"),
     ("F", "alles in beeld"),
@@ -93,9 +93,9 @@ HELP_KEYS = [
     ("Shift+scrollwiel", "horizontaal schuiven"),
     ("Ctrl+scrollwiel", "zoomen rond de muis"),
     ("F1", "dit hulpvenster"),
-    ("Ctrl+T", "weergave wisselen: nodes, code of split (nodes links, code rechts; de rand ertussen kun je slepen). De code "
-               "editor is C++-achtig: osc1 = dsy.osc(440) * 0.5, dac(0) = osc1 (zie SPEC.md); @(x, y) achter een regel is de "
-               "plek van zijn box, die je kunt aanpassen. In split kiest een klik op een regel zijn boxes, en geselecteerde "
+    ("Ctrl+T", "weergave wisselen: nodes, code of split (code links, nodes rechts; de rand ertussen kun je slepen). De code "
+               "editor is C++-achtig: osc1 = dsy.osc(440) * 0.5, dac(0) = osc1 (zie SPEC.md); @(x, y) vooraan een regel is de "
+               "plek van zijn box, die je kunt aanpassen. In split kiest een klik op een regel (of de pijltjes) zijn boxes, en geselecteerde "
                "boxes kleuren hun regelnummer. In 'code' staan de bedieningsboxen in een paneel ernaast"),
 ]
 CODE_DELAY = 0.3                      # seconden na de laatste toets in de code editor: dan lezen en (als het klopt) sturen
@@ -103,6 +103,7 @@ PANEL_W = 270                         # breedte van het paneel met bedieningsbox
 VIEWS = ("nodes", "code", "split")    # de weergaven (Ctrl+T wisselt in deze volgorde)
 GUTTER_W = 40                         # breedte van de kolom met regelnummers naast de code
 CODE_PAD_Y = 3                        # ruimte boven de eerste regel in het tekstveld (FramePadding van Dear PyGui)
+CODE_PAD_X = 4                        # ruimte links van de eerste letter in het tekstveld
 SPLIT_BAR_W = 8                       # de sleepbare rand tussen nodes en code
 SPLIT_MIN = 200                       # zo smal kan een helft van de split hooguit worden
 
@@ -242,10 +243,11 @@ KEY_Z, KEY_Y, KEY_A, KEY_F, KEY_F1 = (_key("mvKey_Z"), _key("mvKey_Y"), _key("mv
 KEY_LEFT, KEY_RIGHT = _key("mvKey_Left"), _key("mvKey_Right")
 KEY_ENTER, KEY_F2 = _key("mvKey_Return", "mvKey_Enter"), _key("mvKey_F2")
 KEY_T = _key("mvKey_T")
-ALIGN_TITLE = "Uitlijnen / verdelen..."
-ALIGN_LABELS = {"Links uitlijnen": "links", "Rechts uitlijnen": "rechts", "Boven uitlijnen": "boven", "Onder uitlijnen": "onder",
-                "Midden horizontaal": "midden horizontaal", "Midden verticaal": "midden verticaal",
-                "Horizontaal verdelen": "verdeel horizontaal", "Verticaal verdelen": "verdeel verticaal"}
+KEY_HOME, KEY_END = _key("mvKey_Home"), _key("mvKey_End")
+KEY_PGUP, KEY_PGDN = _key("mvKey_Prior", "mvKey_PageUp"), _key("mvKey_Next", "mvKey_PageDown")
+ALIGN_LABELS = {"Align Left": "links", "Align Right": "rechts", "Align Top": "boven", "Align Bottom": "onder",
+                "Center Horizontally": "midden horizontaal", "Center Vertically": "midden verticaal",
+                "Distribute Horizontally": "verdeel horizontaal", "Distribute Vertically": "verdeel verticaal"}
 KEY_ESCAPE = _key("mvKey_Escape")
 
 
@@ -352,7 +354,7 @@ class Editor:
         self._last_cv_msg = ""
         self.view = "nodes"             # weergave: nodes, code of split (Ctrl+T)
         self.text_mode = False          # alleen de code (weergave 'code'): het canvas is weg en krijgt geen toetsen
-        self.split_w = float(self.prefs.get("split_w", 0.5))   # deel van de breedte voor de nodes in de split
+        self.split_w = float(self.prefs.get("split_code_w", 0.5))   # deel van de breedte voor de code (links) in de split
         self._split_drag = None         # (muis-x, breedte) bij het begin van het slepen aan de rand
         self._split_sig = None          # stand van de graph waar de code in de split bij hoort
         self.tm_lines = {}              # regel -> [(scope, uid)]: de boxes van elke regel (textmode.line_boxes)
@@ -361,6 +363,8 @@ class Editor:
         self._code_h = None             # hoogte van het tekstveld (het groeit mee; de kolom eromheen schuift)
         self._sel_seen = None           # de selectie bij de vorige kijk (om de regel van nieuw geselecteerde boxes te tonen)
         self._code_click = False        # er is in het tekstveld geklikt (item-handler)
+        self._code_cur = None           # (regel, kolom) van de cursor in de code, zelf bijgehouden (zie code_input)
+        self._code_line_sel = None      # de regel waarvan de boxes het laatst geselecteerd zijn
         self.tm_keys = {}               # sleutel uit de tekst -> uid (zodat boxes hun uid houden bij het bewerken)
         self._tm_root = None            # de graph waar de tekst bij hoort (een andere = er is een patch geladen)
         self._code_at = None            # tijdstip waarop de tekst gelezen wordt (na de laatste toets)
@@ -398,11 +402,53 @@ class Editor:
         with dpg.file_dialog(directory_selector=False, show=False, modal=True, tag="saveas_dlg", width=640, height=420,
                              default_filename="patch", callback=self.on_save_as, cancel_callback=lambda *_: None):
             dpg.add_file_extension(".json", color=(150, 255, 150, 255))
-        with dpg.window(tag="main"):
+        with dpg.window(tag="main", menubar=True):
+            with dpg.menu_bar():                           # de menubalk (Engelse namen)
+                with dpg.menu(label="File"):
+                    dpg.add_menu_item(label="Open...", callback=self.open_file)
+                    dpg.add_menu_item(label="Load", callback=self.request_load)
+                    dpg.add_menu_item(label="Save", callback=self.save)
+                    dpg.add_menu_item(label="Save As...", callback=self.save_as)
+                with dpg.menu(label="Edit"):
+                    dpg.add_menu_item(label="Undo", shortcut="Ctrl+Z", callback=lambda *_: self.do_undo())
+                    dpg.add_menu_item(label="Redo", shortcut="Ctrl+Y", callback=lambda *_: self.do_redo())
+                    dpg.add_separator()
+                    dpg.add_menu_item(label="New Box", shortcut="N", callback=lambda *_: self.new_box_at(None))
+                    dpg.add_menu_item(label="Encapsulate", shortcut="Ctrl+E", callback=lambda *_: self.do_encapsulate())
+                    with dpg.menu(label="Align / Distribute"):
+                        for label in ALIGN_LABELS:
+                            dpg.add_menu_item(label=label, callback=lambda s, a, u: self.on_align(s, u), user_data=label)
+                with dpg.menu(label="View"):
+                    self.view_items = {v: dpg.add_menu_item(label=v.capitalize(), check=True, default_value=v == "nodes",
+                                                            callback=lambda s, a, u: self.set_view(u), user_data=v)
+                                       for v in VIEWS}
+                    dpg.add_menu_item(label="Next View", shortcut="Ctrl+T",
+                                      callback=lambda *_: self.set_view(VIEWS[(VIEWS.index(self.view) + 1) % len(VIEWS)]))
+                    dpg.add_separator()
+                    dpg.add_menu_item(label="Fit All", shortcut="F", callback=lambda *_: self.fit_view())
+                    dpg.add_menu_item(label="Back", shortcut="Esc", callback=lambda *_: self.do_leave())
+                    dpg.add_separator()
+                    self.dark_chk = dpg.add_menu_item(label="Dark Mode", check=True, default_value=self.dark,
+                                                      callback=lambda s, v: self.set_dark(bool(v)))
+                    self.prof_chk = dpg.add_menu_item(label="CPU per Box", check=True, default_value=False,
+                                                      callback=lambda s, v: self.set_profile(bool(v)))
+                with dpg.menu(label="Device"):
+                    dpg.add_menu_item(label="Resend Patch", callback=lambda *_: self.mark_dirty(0.0))
+                    dpg.add_menu_item(label="Store on Device Now", callback=lambda *_: self.save_now())
+                    dpg.add_menu_item(label="Auto-Store on Device", check=True, default_value=True,
+                                      callback=lambda s, v: self.set_autosave(bool(v)))
+                    self.update_input = dpg.add_input_int(label="values/s", default_value=self.update_hz, width=70, step=0,
+                                                          min_value=1, max_value=100, min_clamped=True, max_clamped=True,
+                                                          callback=self.on_settings)
+                    self.ovl_combo = dpg.add_combo(OVL_LABELS, default_value=OVL_LABELS[0], width=190, show=False,
+                                                   callback=lambda s, v: self.set_overload(OVL_LABELS.index(v)))
+                with dpg.menu(label="Help"):
+                    dpg.add_menu_item(label="Keys and Mouse", shortcut="F1", callback=lambda *_: self.toggle_help())
+                self.log_btn = dpg.add_menu_item(label="Messages", callback=lambda *_: self.toggle_log())
             with dpg.group(horizontal=True):
                 self.port_combo = dpg.add_combo(list_port_names(), width=190, callback=self.on_port_combo)
-                dpg.add_button(label="Ververs", callback=lambda *_: self.auto_select_port())
-                self.connect_btn = dpg.add_button(label="Verbind", callback=self.toggle_connect)
+                dpg.add_button(label="Refresh", callback=lambda *_: self.auto_select_port())
+                self.connect_btn = dpg.add_button(label="Connect", callback=self.toggle_connect)
                 # IO-balk: peilmeters van de audio-in-/uitgangen, MIDI-lampjes, samplerate/blok/cpu en het laatste MIDI-bericht
                 # een drawlist kan zelf geen tooltip krijgen: zet hem in een group en hang de tooltip daaraan
                 with dpg.group(tag="iobar_grp"):
@@ -413,37 +459,9 @@ class Editor:
                 self.learn_text = dpg.add_text("", color=WARN_AMBER)
                 self.status = dpg.add_text("o niet verbonden", color=ERR_RED)
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Nieuwe box (N)", callback=lambda *_: self.new_box_at(None))
-                self.file_name = dpg.add_input_text(default_value="patch.json", width=140)
-                dpg.add_button(label="Opslaan", callback=self.save)
-                dpg.add_button(label="Opslaan als...", callback=self.save_as)
-                dpg.add_button(label="Laden", callback=self.request_load)
-                dpg.add_button(label="Openen...", callback=self.open_file)
-                dpg.add_button(label="Opnieuw sturen", callback=lambda *_: self.mark_dirty(0.0))
-                self.update_input = dpg.add_input_int(label="waarden/s", default_value=self.update_hz, width=70, step=0,
-                                                      min_value=1, max_value=100, min_clamped=True, max_clamped=True,
-                                                      callback=self.on_settings)
-                dpg.add_checkbox(label="Auto-opslaan", default_value=True,
-                                 callback=lambda s, v: self.set_autosave(bool(v)))
-                dpg.add_button(label="Bewaar nu", callback=lambda *_: self.save_now())
-                self.dark_chk = dpg.add_checkbox(label="Donker", default_value=self.dark,
-                                                 callback=lambda s, v: self.set_dark(bool(v)))
-                dpg.add_text("Weergave (Ctrl+T)")
-                self.view_combo = dpg.add_combo(list(VIEWS), default_value="nodes", width=80,
-                                                callback=lambda s, v: self.set_view(v))
-                self.prof_chk = dpg.add_checkbox(label="cpu per box", default_value=False,
-                                                 callback=lambda s, v: self.set_profile(bool(v)))
-                self.ovl_combo = dpg.add_combo(OVL_LABELS, default_value=OVL_LABELS[0], width=190, show=False,
-                                               callback=lambda s, v: self.set_overload(OVL_LABELS.index(v)))
-            with dpg.group(horizontal=True):
-                dpg.add_button(label="Ongedaan (Ctrl+Z)", callback=lambda *_: self.do_undo())
-                dpg.add_button(label="Opnieuw (Ctrl+Y)", callback=lambda *_: self.do_redo())
-                self.align_combo = dpg.add_combo(list(ALIGN_LABELS), default_value=ALIGN_TITLE, width=190, callback=self.on_align)
-                dpg.add_button(label="Alles in beeld (F)", callback=lambda *_: self.fit_view())
-                dpg.add_button(label="Samennemen (Ctrl+E)", callback=lambda *_: self.do_encapsulate())
-                self.back_btn = dpg.add_button(label="< Terug (Esc)", callback=lambda *_: self.do_leave())
-                dpg.add_button(label="Hulp (F1)", callback=lambda *_: self.toggle_help())
-                self.log_btn = dpg.add_button(label="Meldingen", callback=lambda *_: self.toggle_log())
+                dpg.add_text("File")
+                self.file_name = dpg.add_input_text(default_value="patch.json", width=200)
+                self.back_btn = dpg.add_button(label="< Back (Esc)", callback=lambda *_: self.do_leave())
                 with dpg.group(tag="room_grp"):
                     self.room_text = dpg.add_text("", color=TOOL_GRAY)
                 with dpg.tooltip("room_grp"):
@@ -454,20 +472,7 @@ class Editor:
                 self.crumb = dpg.add_text("")
             self.msg_item = dpg.add_text("")
             with dpg.group(horizontal=True):
-                with dpg.child_window(tag="area", border=False, no_scroll_with_mouse=True, horizontal_scrollbar=True,
-                                      width=-1, height=-1):
-                    dpg.add_drawlist(2000, 1200, tag="canvas")
-                dpg.add_button(tag="split_bar", label="", width=SPLIT_BAR_W, height=-1, show=False)   # slepen: andere verdeling
-                try:                                           # de rand goed zichtbaar, blauw onder de muis
-                    with dpg.theme() as bar_theme:
-                        with dpg.theme_component(dpg.mvButton):
-                            dpg.add_theme_color(dpg.mvThemeCol_Button, (95, 105, 120, 255))
-                            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (96, 156, 255, 255))
-                            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, (96, 156, 255, 255))
-                    dpg.bind_item_theme("split_bar", bar_theme)
-                except Exception:                              # noqa: BLE001 (dan het standaardthema)
-                    pass
-                # de code editor: regelnummers en het tekstveld (in 'code' rechts de bedieningsboxen)
+                # de code editor (in de split links): regelnummers en het tekstveld (in 'code' rechts de bedieningsboxen)
                 with dpg.group(tag="text_area", horizontal=True, show=False):
                     with dpg.group():
                         self.code_err = dpg.add_text("", color=ERR_RED)
@@ -484,6 +489,19 @@ class Editor:
                         dpg.bind_item_handler_registry("code", code_handlers)
                     with dpg.child_window(tag="gui_panel", width=PANEL_W, height=-1):
                         pass
+                dpg.add_button(tag="split_bar", label="", width=SPLIT_BAR_W, height=-1, show=False)   # slepen: andere verdeling
+                try:                                           # de rand goed zichtbaar, blauw onder de muis
+                    with dpg.theme() as bar_theme:
+                        with dpg.theme_component(dpg.mvButton):
+                            dpg.add_theme_color(dpg.mvThemeCol_Button, (95, 105, 120, 255))
+                            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (96, 156, 255, 255))
+                            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, (96, 156, 255, 255))
+                    dpg.bind_item_theme("split_bar", bar_theme)
+                except Exception:                              # noqa: BLE001 (dan het standaardthema)
+                    pass
+                with dpg.child_window(tag="area", border=False, no_scroll_with_mouse=True, horizontal_scrollbar=True,
+                                      width=-1, height=-1):
+                    dpg.add_drawlist(2000, 1200, tag="canvas")
         with dpg.handler_registry():
             dpg.add_mouse_wheel_handler(callback=lambda s, d: setattr(self, "wheel", self.wheel + (d if isinstance(d, (int, float)) else 0)))
 
@@ -1346,7 +1364,7 @@ class Editor:
         except Exception as e:
             self.link = None
             return self.set_msg(f"openen van {port} mislukt: {e}")
-        dpg.set_item_label(self.connect_btn, "Verbreek")
+        dpg.set_item_label(self.connect_btn, "Disconnect")
         self.set_status(f"o verbinden met {port}...", WARN_AMBER)
         self.pong, self.ping_tries = None, 0
         self._settings_sent = None
@@ -1358,7 +1376,7 @@ class Editor:
         if self.link:
             self.link.close()
             self.link = None
-        dpg.set_item_label(self.connect_btn, "Verbind")
+        dpg.set_item_label(self.connect_btn, "Connect")
         self.set_status("o niet verbonden", ERR_RED)
         self.cellvals.clear()
         self.act, self.cpu, self.blocksize = None, None, 0
@@ -1805,7 +1823,7 @@ class Editor:
 
     def update_log(self):
         """Werkt de knop (aantal nieuwe fouten) en, als het venster open is, de lijst bij."""
-        dpg.configure_item(self.log_btn, label=f"Meldingen ({self._log_unseen})" if self._log_unseen else "Meldingen")
+        dpg.configure_item(self.log_btn, label=f"Messages ({self._log_unseen})" if self._log_unseen else "Messages")
         key = (len(self.log), self.log[-1] if self.log else None)
         if not self.log_open or key == self._log_shown:
             return
@@ -1896,18 +1914,18 @@ class Editor:
     def set_view(self, view):
         """Weergave kiezen: nodes, code of split. Naar alleen nodes kan alleen als de code klopt."""
         if view not in VIEWS or view == self.view:
-            dpg.set_value(self.view_combo, self.view)
+            self._show_view(self.view)
             return
         cv, old = self.cv, self.view
         if cv.edit is not None:
             cv.cancel_edit()
         if old == "nodes":
             if not self.refresh_text():
-                dpg.set_value(self.view_combo, old)
+                self._show_view(old)
                 return
         elif view == "nodes" and (self._code_at is not None or self.tm_err is not None):
             if not self.apply_code():
-                dpg.set_value(self.view_combo, old)
+                self._show_view(old)
                 return self.set_msg(f"eerst de fout in de code oplossen: {self.tm_err}", True)
         if view == "code":
             while cv.path:                                   # alleen code: de tekst is de hele patch
@@ -1919,17 +1937,22 @@ class Editor:
         self.layout_views()
         if view == "code":
             dpg.focus_item("code")
-        dpg.set_value(self.view_combo, view)
+        self._show_view(view)
         self._panel_key = self._gutter_key = None
 
+    def _show_view(self, view):
+        """Het vinkje in het menu View bij de weergave `view`."""
+        for v, item in self.view_items.items():
+            dpg.set_value(item, v == view)
+
     def layout_views(self):
-        """Laat zien wat bij de weergave hoort; in de split de breedte van de nodes."""
+        """Laat zien wat bij de weergave hoort; in de split de breedte van de code (links)."""
         v = self.view
-        dpg.configure_item("area", show=v != "code", width=-1 if v == "nodes" else self._split_px())
+        dpg.configure_item("area", show=v != "code", width=-1)
         dpg.configure_item("split_bar", show=v == "split")
         dpg.configure_item("text_area", show=v != "nodes")
         dpg.configure_item("gui_panel", show=v == "code")
-        dpg.configure_item("code_win", width=-PANEL_W - 12 if v == "code" else -1)
+        dpg.configure_item("code_win", width=-PANEL_W - 12 if v == "code" else self._split_px())
 
     def _total_w(self):
         try:
@@ -1969,7 +1992,13 @@ class Editor:
         text = dpg.get_value("code") or ""
         prev, self._code_prev = self._code_prev, text
         k = next((i for i, (a, b) in enumerate(zip(prev, text)) if a != b), min(len(prev), len(text)))
-        self.show_code_line(text.count("\n", 0, k) + 1)     # de regel waar je typt blijft in beeld
+        e = 0                                               # zoveel tekens aan het einde zijn hetzelfde gebleven
+        while e < min(len(prev), len(text)) - k and prev[-1 - e] == text[-1 - e]:
+            e += 1
+        cur = len(text) - e                                 # de cursor staat achter wat er veranderde
+        line = text.count("\n", 0, cur) + 1
+        self._code_cur = (line, cur - (text.rfind("\n", 0, cur) + 1))
+        self.show_code_line(line)                           # de regel waar je typt blijft in beeld
 
     def apply_code(self):
         """De tekst lezen; klopt hij, dan wordt hij de graph (en gaat hij naar de MCU). False bij een fout."""
@@ -2041,13 +2070,13 @@ class Editor:
             x0, w0 = self._split_drag
             t = self._total_w()
             self.split_w = max(SPLIT_MIN, min(t - SPLIT_MIN, w0 + mx - x0)) / t
-            dpg.configure_item("area", width=self._split_px())
+            dpg.configure_item("code_win", width=self._split_px())
         elif self._split_drag is not None:
             self._split_drag = None
-            self.prefs["split_w"] = round(self.split_w, 3)
+            self.prefs["split_code_w"] = round(self.split_w, 3)
             save_prefs(self.prefs)
         else:
-            dpg.configure_item("area", width=self._split_px())   # het venster kan van grootte veranderen
+            dpg.configure_item("code_win", width=self._split_px())   # het venster kan van grootte veranderen
         if self._code_at is None and self.tm_err is None and not dpg.is_item_active("code") \
                 and self._graph_sig() != self._split_sig:
             self.refresh_text()
@@ -2083,16 +2112,95 @@ class Editor:
             h = 0.0
         return h if h > 4 else 13.0
 
+    def code_col_at(self, mx):
+        """De kolom onder schermpositie mx in het tekstveld (het lettertype heeft letters van gelijke breedte)."""
+        try:
+            left = float(dpg.get_item_rect_min("code")[0])
+            cw = dpg.get_text_size("M")
+            cw = float(cw[0]) if cw and cw[0] else 0.0
+        except Exception:
+            return 0
+        return max(0, int(round((mx - left - CODE_PAD_X) / (cw if cw > 2 else 7.0))))
+
+    def _move_cursor(self, cur, lines):
+        """De cursor na de toetsen van dit frame: pijltjes, Home/End (met Ctrl: begin/einde van de tekst), PgUp/PgDn.
+        Ook met Shift (selecteren) beweegt de cursor. De kolom blijft bij omhoog/omlaag staan, zoals in het tekstveld."""
+        def hit(k):
+            return k is not None and dpg.is_key_pressed(k)
+        line, col = cur
+        ctrl = _any_down(KEYS_CTRL)
+        n = len(lines)
+        line = max(1, min(n, line))
+        here = len(lines[line - 1])
+        col = min(col, here)
+        if hit(KEY_UP):
+            line -= 1
+        if hit(KEY_DOWN):
+            line += 1
+        if hit(KEY_PGUP) or hit(KEY_PGDN):
+            # het tekstveld bladert met zijn eigen hoogte, en dat is zo hoog als de tekst (de kolom eromheen schuift)
+            page = max(1, int(((self._code_h or 0) - CODE_PAD_Y) // self._line_h()))
+            line += page if hit(KEY_PGDN) else -page
+        if hit(KEY_HOME):
+            line, col = (1 if ctrl else line), 0
+        if hit(KEY_END):
+            line = n if ctrl else line
+            col = len(lines[max(1, min(n, line)) - 1])
+        if hit(KEY_LEFT):
+            text = lines[line - 1]
+            if col == 0 and line > 1:
+                line, col = line - 1, len(lines[line - 2])
+            elif ctrl:                                      # een woord terug
+                while col and text[col - 1] in " \t":
+                    col -= 1
+                while col and (text[col - 1].isalnum() or text[col - 1] == "_"):
+                    col -= 1
+            else:
+                col -= 1
+        if hit(KEY_RIGHT):
+            text = lines[line - 1]
+            if col >= len(text) and line < n:
+                line, col = line + 1, 0
+            elif ctrl:                                      # een woord verder
+                while col < len(text) and (text[col].isalnum() or text[col] == "_"):
+                    col += 1
+                while col < len(text) and text[col] in " \t":
+                    col += 1
+            else:
+                col += 1
+        return max(1, min(n, line)), max(0, col)
+
     def code_input(self):
-        """Split: een klik op een regel selecteert zijn boxes in de nodes."""
+        """De cursor in de code bijhouden: Dear PyGui kan hem niet uitlezen. Een klik (of slepen) zet hem onder de muis,
+        pijltjes, Home/End en PgUp/PgDn verplaatsen hem, typen zet hem achter wat er veranderde (on_code). Split: een klik
+        of een andere regel selecteert de boxes van die regel in de nodes."""
         clicked, self._code_click = self._code_click, False
         if not clicked:
             clicked = dpg.is_mouse_button_clicked(dpg.mvMouseButton_Left) and dpg.is_item_hovered("code")
-        if self.view != "split" or not clicked:
+        text = dpg.get_value("code") or ""
+        lines = text.split("\n")
+        moved = False
+        if clicked or (dpg.is_mouse_button_down(dpg.mvMouseButton_Left) and dpg.is_item_active("code")
+                       and dpg.is_item_hovered("code")):
+            mx, my = dpg.get_mouse_pos(local=False)
+            line = self.code_line_at(my)
+            if line is not None:
+                line = max(1, min(len(lines), line))
+                self._code_cur = (line, min(self.code_col_at(mx), len(lines[line - 1])))
+        elif self._code_cur is not None and dpg.is_item_active("code"):
+            cur = self._move_cursor(self._code_cur, lines)
+            moved = cur[0] != self._code_cur[0]
+            self._code_cur = cur
+        if self._code_cur is None:
             return
-        line = self.code_line_at(dpg.get_mouse_pos(local=False)[1])
+        line = self._code_cur[0]
+        if moved:
+            self.show_code_line(line)                       # de code schuift mee met de cursor
+        if self.view != "split" or (line == self._code_line_sel and not clicked):
+            return
+        self._code_line_sel = line
         scope, cv = self.code_scope(), self.cv
-        if line is None or scope is False:
+        if scope is False:
             return
         uids = {u for sc, u in self.tm_lines.get(line, ()) if sc == scope and u in cv.graph.nodes}
         if uids:
@@ -2232,7 +2340,6 @@ class Editor:
         mode = ALIGN_LABELS.get(label)
         if mode:
             self.cv.align(mode)
-        dpg.set_value(self.align_combo, ALIGN_TITLE)
 
     def fit_view(self):
         """Zoom en scroll zo dat alle boxes in beeld zijn."""

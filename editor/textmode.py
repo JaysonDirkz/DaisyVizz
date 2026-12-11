@@ -231,6 +231,7 @@ TOKEN = re.compile(r"""
 """, re.VERBOSE)
 
 
+PLACE_W = len("@(000, 000)")                    # zo breed is de kolom met @(x, y) minstens (zie add_places)
 POS_TAIL = re.compile(r"\s*@\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)\s*$")
 
 
@@ -245,13 +246,16 @@ def tokenize(text):
 
 
 def tokenize_pos(text):
-    """(tokens, {regel van een opdracht: (x, y)}, {regel van commentaar: (x, y)}): @(x, y) aan het einde van een regel is
-    de plek van de box van die regel (zie graph_to_text); hij komt niet in de tokens."""
+    """(tokens, {regel van een opdracht: (x, y)}, {regel van commentaar: (x, y)}): @(x, y) vooraan een regel (zo schrijft
+    graph_to_text hem, in een kolom) of aan het einde is de plek van de box van die regel; hij komt niet in de tokens.
+    @(x, y) vooraan een regel zonder opdracht of commentaar telt niet."""
     out, line, depth, pos = [], 1, 0, 0
     start = 0                                          # waar de lopende opdracht begint in out
     places, cplaces = {}, {}
     cur = None                                         # de regel waar de lopende opdracht begint
     after_pos = None                                   # na @(x, y) mag alleen nog commentaar of het einde van de regel
+    lead = None                                        # @(x, y) vooraan de regel: voor wat er op de regel begint
+    line_tok = False                                   # staat er al iets (behalve @(x, y)) op deze regel?
     while pos < len(text):
         m = TOKEN.match(text, pos)
         if not m:
@@ -261,10 +265,13 @@ def tokenize_pos(text):
         if kind == "ws":
             continue
         if after_pos is not None and kind not in ("comment", "nl"):
-            raise TextError("@(x, y) hoort aan het einde van de regel", line)
+            raise TextError("@(x, y) hoort vooraan of aan het einde van de regel", line)
+        if kind == "pos" and not line_tok and lead is None and depth == 0:
+            lead = _pos_of(val)
+            continue
         if kind == "pos":
             if cur is None or depth:
-                raise TextError("@(x, y) hoort aan het einde van een regel met een opdracht", line)
+                raise TextError("@(x, y) hoort vooraan of aan het einde van een regel met een opdracht", line)
             places[cur] = _pos_of(val)
             after_pos = line
             continue
@@ -273,6 +280,9 @@ def tokenize_pos(text):
             if p is not None:
                 val = val[:POS_TAIL.search(val).start()]
                 cplaces[line] = p
+            elif lead is not None and not line_tok:
+                cplaces[line] = lead
+            lead, line_tok = None, True
             c = ("comment", val[2:].strip(), line)
             if len(out) > start:
                 out[start:start] = [c, ("nl", "\n", line)]
@@ -284,10 +294,15 @@ def tokenize_pos(text):
                 out.append(("nl", "\n", line))
             if depth == 0:
                 start, cur = len(out), None
-            line, after_pos = line + 1, None
+            line, after_pos, lead, line_tok = line + 1, None, None, False
             continue
         if len(out) == start and cur is None:
             cur = line
+        if lead is not None:
+            if cur == line:
+                places[line] = lead
+            lead = None
+        line_tok = True
         if kind == "op" and val in "([":
             depth += 1
         elif kind == "op" and val in ")]":
@@ -2207,8 +2222,10 @@ def graph_to_text(g, places=False):
 
 
 def add_places(text, stmts, keys, g, subs):
-    """Zet @(x, y) achter de regels van `stmts` (geparst uit `text`): de plek van de box van elke regel."""
+    """Zet @(x, y) vooraan de regels van `stmts` (geparst uit `text`), in een kolom van vaste breedte: de plek van de box
+    van elke regel. Regels zonder box krijgen spaties, zodat de code recht onder elkaar blijft staan."""
     lines = text.split("\n")
+    tags = {}
 
     def walk(sts, G):
         for st in sts:
@@ -2221,11 +2238,14 @@ def add_places(text, stmts, keys, g, subs):
             n = G.nodes.get(u) if u is not None else None
             if n is not None and 0 < st.line <= len(lines):
                 x, y = n["pos"]
-                lines[st.line - 1] += f"  @({round(x)}, {round(y)})"
+                tags[st.line - 1] = f"@({round(x)}, {round(y)})"
             if isinstance(st, For) and n is not None and n.get("sub") is not None:
                 walk(st.body, n["sub"])
     walk(stmts, g)
-    return "\n".join(lines)
+    if not tags:
+        return text
+    w = max(PLACE_W, *(len(t) for t in tags.values())) + 2
+    return "\n".join((tags.get(i, "").ljust(w) + ln) if ln.strip() or i in tags else ln for i, ln in enumerate(lines))
 
 
 def line_boxes(text, keys):

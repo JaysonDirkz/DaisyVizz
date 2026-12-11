@@ -30,7 +30,7 @@ DaisyVizz heeft zelf geen submodules: je project levert libDaisy (en eventueel D
 
 ## Bediening
 Nieuw: **Ctrl+Z / Ctrl+Y** (ongedaan maken, 100 stappen; een schuifstand telt niet mee), **Ctrl+A**, pijltjestoetsen (Shift = 10), uitlijnen en verdelen (menu), **F** = alles in beeld, uitleg bij een box na 0,7 s stilhouden, **F1** = hulpvenster met sneltoetsen en alle nodes doorzoekbaar,
-een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen los van zijn draden. De statusregel toont verbonden/niet verbonden, de belasting van de MCU en overruns; foutmeldingen blijven rood staan tot de fout weg is. Kleuren volgen Cycling '74 Max (licht patcher-vlak, lichte boxen, donkere draden, blauwe selectie, zwarte typcursor). Het vinkje **Donker** in de werkbalk zet het canvas donker (en de typcursor licht); de editor onthoudt die keuze in `~/.daisyvizz.json`.
+een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen los van zijn draden. De statusregel toont verbonden/niet verbonden, de belasting van de MCU en overruns; foutmeldingen blijven rood staan tot de fout weg is. Kleuren volgen Cycling '74 Max (licht patcher-vlak, lichte boxen, donkere draden, blauwe selectie, zwarte typcursor). **View > Dark Mode** zet het canvas donker (en de typcursor licht); de editor onthoudt die keuze in `~/.daisyvizz.json`.
 - **N**: nieuwe box op de muispositie (is een draad geselecteerd, dan komt de box midden op die draad en wordt erin geplaatst). Typ de naam en eventueel argumenten, bijvoorbeeld `0.8` (een los getal is een constante), `clip 0 0.5`,
   `+ 3`, `map 0 1 -1 1`, `adc 1`, `dac 0`, `slider 0 10`, `num`. Enter bevestigt, Esc annuleert. Ongeldige tekst blijft open met een melding;
   klik je ernaast, dan vervalt ongeldige tekst.
@@ -70,7 +70,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Delete** verwijdert de selectie en verbindt de draden door zoals hierboven (een geselecteerde draad wordt gewoon verwijderd). Slepen op leeg vlak maakt een selectiekader, Shift voegt toe.
 - **Alt+slepen** sleept een kopie weg (bij een groepsselectie de hele groep). De kopie ontstaat pas als je echt sleept (Alt+klik zonder slepen kopieert niets); Alt mag ook pas tijdens het slepen: de originelen springen dan terug en de kopie hangt aan de muis. **Ctrl+C / Ctrl+V** kopieert en plakt op
   de muispositie. Bij een groep gaan de draden tussen de gekopieerde boxes mee.
-- **Getalbox** (`num`): sluit een draad aan en de box toont de waarde die hij van de MCU terugkrijgt (hij kopieert zijn ingang naar een eigen cel; 3 bytes programma). Alleen cellen met een getalbox worden teruggestuurd; hoe vaak staat bij *waarden/s* in de werkbalk. Een box wordt 3 s rood bij een foutmelding.
+- **Getalbox** (`num`): sluit een draad aan en de box toont de waarde die hij van de MCU terugkrijgt (hij kopieert zijn ingang naar een eigen cel; 3 bytes programma). Alleen cellen met een getalbox worden teruggestuurd; hoe vaak staat bij *values/s* in het menu **Device**. Een box wordt 3 s rood bij een foutmelding.
 - **Slider** (`slider lo hi`): verticale schuif met eigen grenzen; is een echt nodetype met de stand in zijn eigen cel: een constante die je met de muis instelt (verslepen stuurt alleen die waarde). Stand en grenzen worden bewaard en komen terug bij laden uit de MCU. De kop van de box sleept de box zelf.
 - **Draaiknop** (`knob lo hi`, ook `potmeter`): net als de slider, maar rond; sleep verticaal over de knop (omhoog = meer, 150 px = het hele bereik, Shift = tien keer zo fijn). De kop sleept de box.
 - **Toggle** (`toggle`): een klik zet hem aan (1, met een kruis) of uit (0). **Trigger** (`trigger`, ook `bang`): een klik geeft een puls van een sample (0, 1, 0) en de knop licht even op.
@@ -78,17 +78,21 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Getalbox als invoer** (`numbox`, of `numbox min max` met grenzen): sleep verticaal over het getal (0,01 per pixel zonder grenzen, anders 150 px = het hele bereik; Shift = fijn).
   Het driehoekje links sleept de box. `num` blijft de getalbox die alleen een waarde toont.
 - **VU-meter** (`meter`, ook `vu`): verticale balk met de piek van het aangesloten signaal, van -60 dB (leeg) tot 0 dB (vol), rood vanaf 0 dB. De MCU houdt de piek bij en laat hem
-  in ongeveer 0,3 s terugvallen; de editor leest hem net als een getalbox (zo vaak als *waarden/s* in de werkbalk).
+  in ongeveer 0,3 s terugvallen; de editor leest hem net als een getalbox (zo vaak als *values/s* in het menu **Device**).
 - De stand van slider, knob, toggle en numbox wordt bewaard (in het patchbestand en in de Daisy) en komt terug bij laden uit de MCU; een trigger heeft geen stand.
 - **Schuiven en zoomen:** het scrollwiel schuift verticaal, Shift+scrollwiel horizontaal, Ctrl+scrollwiel zoomt rond de muis
   (het punt onder de muis blijft staan). De schuifbalken groeien mee met de boxes.
 - **Tekstveld**: cursor en selectie met de muis (ook na opnieuw klikken in het veld: het veld ligt in een eigen venstertje boven het canvas), Ctrl+A selecteert alles; het veld groeit mee met wat je typt en elke keer dat je opnieuw bewerkt werkt het weer.
-- **COM-poort**: precies een poort wordt automatisch gekozen en na 100 ms verbonden; bij meerdere kies je er een in het uitklapmenu, dat verbindt meteen. *Ververs* leest de poorten opnieuw.
-- **Laden** vraagt eerst of een niet opgeslagen patch bewaard moet worden (zonder eerdere naam wordt het `patch.json`, of `patch-<tijd>.json` als die al bestaat).
-- **Projecten:** een patch staat in een projectmap: `delay/delay.json` met de map `delay/subpatchers/` ernaast. **Opslaan als...**
+- **Menubalk** (Engelse namen): **File** (Open..., Load, Save, Save As...), **Edit** (Undo, Redo, New Box, Encapsulate,
+  Align / Distribute), **View** (Nodes / Code / Split, Next View, Fit All, Back, Dark Mode, CPU per Box), **Device**
+  (Resend Patch, Store on Device Now, Auto-Store on Device, values/s, de overbelastingskeuze), **Help** en **Messages**.
+  Daaronder de poort met *Refresh* en *Connect*, de IO-balk en de status, en een regel met de bestandsnaam en *< Back (Esc)*.
+- **COM-poort**: precies een poort wordt automatisch gekozen en na 100 ms verbonden; bij meerdere kies je er een in het uitklapmenu, dat verbindt meteen. *Refresh* leest de poorten opnieuw.
+- **File > Load** (het bestand in het veld *File*) vraagt eerst of een niet opgeslagen patch bewaard moet worden (zonder eerdere naam wordt het `patch.json`, of `patch-<tijd>.json` als die al bestaat).
+- **Projecten:** een patch staat in een projectmap: `delay/delay.json` met de map `delay/subpatchers/` ernaast. **File > Save As...**
   opent een bestandskiezer: kies een plek en typ een naam (`delay`), dan maakt de editor `delay/delay.json` en
   `delay/subpatchers/`. Kies je een bestaande projectmap, dan komt de patch daarin (een project kan meer patches hebben).
-  **Opslaan** van een los bestand (zoals een oude `patch.json`) vraagt eerst om een projectmap (Opslaan als); openen gaat gewoon.
+  **Save** van een los bestand (zoals een oude `patch.json`) vraagt eerst om een projectmap (Save As); openen gaat gewoon.
 - **Subpatches als bestanden:** bij elke keer opslaan schrijft de editor elke subpatch van de patch als
   `subpatchers/<naam>.json` (nieuwe, en die je in deze patch veranderd hebt). `[naam]` typen haalt een subpatch uit die map als
   hij nog niet in de patch zit; de namen staan ook in de suggesties. Een patch houdt zijn eigen kopie. Is het bestand
@@ -96,10 +100,10 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   uitleg en de melding bij opslaan en laden zeggen wat er is ("het bestand is nieuwer" of "allebei veranderd"), en rechtsklik
   geeft *Opnieuw laden uit bestand* (Ctrl+Z zet terug) of *Opslaan naar bestand (overschrijven)*. Standen van knoppen en
   MIDI-learn in een subpatch horen bij de box en tellen niet als verandering.
-- **Openen...** opent een bestandskiezer om een patch te openen (net als Laden, dus met de vraag om eerst op te slaan); werkt op elk systeem.
+- **File > Open...** opent een bestandskiezer om een patch te openen (net als Load, dus met de vraag om eerst op te slaan); werkt op elk systeem.
 - **Slepen:** sleep een `.json`-patch uit de Verkenner op het venster om hem te openen (net als Laden). Op Windows getest; op Linux en
   macOS probeert de editor het via GLFW (de bibliotheek onder Dear PyGui). Dat is daar nog niet getest, en zonder OpenGL-context
-  (macOS met Metal) lukt het niet; gebruik dan *Openen...*.
+  (macOS met Metal) lukt het niet; gebruik dan *File > Open...*.
 - **Draden** kun je ook van een ingang naar een uitgang slepen. **Herverbinden:** geselecteerde draden hebben een wit handvat aan beide
   uiteinden. Sleep een handvat naar een andere ingang of uitgang; loslaten op niets zet de draad terug. Alt+slepen vanaf een aangesloten
   ingang pakt die draad ook.
@@ -140,9 +144,9 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Subpatches bewaren in en terughalen uit de Daisy:** bij elke opslag zet de editor de complete patch (subpatches met namen, boxformaten, MIDI-learn, buffernamen en de bestandsnaam) gecomprimeerd in de meta-ruimte van de Daisy (16 kB, vanaf byte 1024).
   Laad je de graph uit de Daisy (bij verbinden), dan komt die patch terug in plaats van een platte graph, zonder iets opnieuw te sturen: de toestand op de Daisy blijft. De editor controleert eerst of de bewaarde patch precies het programma geeft dat draait; zo niet (bijv. gewijzigd en nog niet bewaard),
   dan komt de platte graph terug en staat de reden in de melding. Opslaan stuurt alleen de stukken meta die veranderd zijn.
-- **Meldingen:** de knop *Meldingen* opent een lijst met alle meldingen van deze sessie (nieuwste bovenaan, met tijd; fouten rood, waarschuwingen oranje). Zolang het venster dicht is telt de knop de nieuwe fouten, bijv. *Meldingen (2)*. *Wissen* maakt de lijst leeg.
-- **Ruimte op de MCU:** naast *Meldingen* staat wat het programma gebruikt van wat er op de MCU past: `boxes 12/1024   programma 340/4096 B   cellen 60/2048`. Een draad kost geen box maar 2 bytes programma. Vanaf 90% van een limiet wordt de regel oranje.
-- **IO-balk bovenin** (naast *Verbind*): peilmeters voor alle 10 audio-ingangen en -uitgangen, lampjes voor MIDI in/uit, samplerate, blokgrootte en cpu-belasting, en het laatst ontvangen en het laatst verzonden MIDI-bericht (leesbaar en ruw, bijv. `CC 74 = 127, kanaal 1  [B0 4A 7F]`; groen als het net binnenkwam of wegging).
+- **Messages:** *Messages* in de menubalk opent een lijst met alle meldingen van deze sessie (nieuwste bovenaan, met tijd; fouten rood, waarschuwingen oranje). Zolang het venster dicht is telt het de nieuwe fouten, bijv. *Messages (2)*. *Wissen* maakt de lijst leeg.
+- **Ruimte op de MCU:** naast de bestandsnaam staat wat het programma gebruikt van wat er op de MCU past: `boxes 12/1024   programma 340/4096 B   cellen 60/2048`. Een draad kost geen box maar 2 bytes programma. Vanaf 90% van een limiet wordt de regel oranje.
+- **IO-balk bovenin** (naast *Connect*): peilmeters voor alle 10 audio-ingangen en -uitgangen, lampjes voor MIDI in/uit, samplerate, blokgrootte en cpu-belasting, en het laatst ontvangen en het laatst verzonden MIDI-bericht (leesbaar en ruw, bijv. `CC 74 = 127, kanaal 1  [B0 4A 7F]`; groen als het net binnenkwam of wegging).
 - **Kleuren van in- en uitgangen:** audio-IO (`adc`, `dac`, `mc.adc`, `mc.dac`) is groen, MIDI-boxes zijn lila en een via MIDI-learn gekoppelde box is oranje met een dikkere rand. Waar een midi-box aan gekoppeld is staat al in zijn tekst (`midi.cc 2 74`; het kanaalargument is 0..15). Een via MIDI-learn
   gekoppelde bedieningsbox toont kanaal en nummer in de box zelf, in een strook onderin (bij een numbox rechts in de regel), bijv.
   `CC74 k3`, `N60 k1` (noot), `PB k2` (pitch bend), `AT k1` (aftertouch), `PC k1` (program change), `NRPN1000 k5`; k = kanaal 1..16
@@ -157,12 +161,12 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
   **Shift+L** koppelt de geselecteerde boxen los. De koppeling gaat mee in het patchbestand, het klembord en de Daisy.
 - **Uitleg bij in- en uitgangen:** houd de muis stil boven een ingang/uitgang voor naam, beschrijving, standaardwaarde, waar de draad vandaan komt en (bij uitgangen) de actuele waarde.
 - **Pinnen:** een ingang met een getal in de box heeft geen pin (`clip 0 1`: alleen `in`). Een draad op een ingang wist het getal ervan.
-- **Weergave (Ctrl+T):** nodes, code of split (nodes links, code rechts; sleep de grijze rand ertussen). De code editor
-  toont de hele patch als tekst (zie SPEC.md) met regelnummers en `@(x, y)` achter elke regel: de plek van de box van die
-  regel. Pas je die aan, dan verschuift de box (de andere boxes van de regel schuiven mee). In de split volgen code en
-  nodes elkaar; een klik op een regel selecteert zijn boxes, geselecteerde boxes kleuren hun regelnummer blauw. Beperking:
-  Dear PyGui kan de cursor in het tekstveld niet uitlezen; de code schuift mee met de regel waar je typt, niet met
-  pijltjestoetsen.
+- **Weergave (View, Ctrl+T):** nodes, code of split (code links, nodes rechts; sleep de grijze rand ertussen). De code editor
+  toont de hele patch als tekst (zie SPEC.md) met regelnummers en `@(x, y)` vooraan elke regel, in een kolom van vaste breedte: de plek van de box
+  van die regel. Pas je die aan, dan verschuift de box (de andere boxes van de regel schuiven mee). In de split volgen code en
+  nodes elkaar; een klik op een regel selecteert zijn boxes, geselecteerde boxes kleuren hun regelnummer blauw. Ga je met de
+  pijltjes, Home/End of PgUp/PgDn naar een andere regel, dan selecteert dat ook zijn boxes. Dear PyGui kan de cursor niet
+  uitlezen: de editor houdt hem zelf bij (klik, toetsen, typen); na bijv. dubbelklikken kan hij er even naast zitten.
 - **Expressiebox (meerdere nodes in een box):** met haakjes typ je zoals in de code editor, bijv. `wrap(adc(0) + 5, change(), 1)`.
   Elke lege plek is een pin (van links naar rechts), ook de ingangen die aan het einde van een aanroep ontbreken; een naam zonder
   haakjes (`change`) heeft al zijn ingangen open. De box heeft de uitgang(en) van de buitenste aanroep (`dsy.svf(adc(0))`: alle
@@ -277,7 +281,7 @@ Versie 17: **overbelasting kiezen.** `OVERLOAD(modus)` (1 byte, 0..3) zegt wat d
 0 rafelig doorrekenen, 1 een blok overslaan met stilte, 2 overslaan en het vorige blok herhalen, 3 halve snelheid. De kern bewaart alleen
 de keuze (`overloadMode()`, ook in het opslagbeeld en als achtste byte van de dump-kop); de audio-callback van de firmware doet het werk.
 Bit 2 van de PONG-vlaggen zegt of de firmware dat kan (`setOverloadModes(true)`); zonder antwoordt `OVERLOAD` met `ERROR(BAD_CMD, OVERLOAD)`.
-De editor toont dan een keuzelijst in de werkbalk, stuurt de keuze meteen en slaat hem op; uit een dump neemt hij de modus van de MCU over.
+De editor toont dan een keuzelijst in het menu **Device**, stuurt de keuze meteen en slaat hem op; uit een dump neemt hij de modus van de MCU over.
 
 Versie 16: **cpu per box.** `PROFILE(1)` zet de profiler aan, `PROFILE(0)` uit. De firmware neemt dan met een timer zo'n 20000 steekproeven per seconde
 van de instructie die draait, en de MCU stuurt elke seconde `PROFILE(eerste u16, n u8, aantal instructies u16, steekproeven u32, in process() buiten de

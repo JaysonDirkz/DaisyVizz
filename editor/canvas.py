@@ -1039,6 +1039,10 @@ class Canvas:
         if self._routes[0] == key:
             return self._routes[1]
         obs = [r for u, r in sorted(rects.items()) if u not in moving]
+        # de rondjes van de draden en hun rechte stukjes: een andere draad loopt daar niet vlak langs (dat leek een
+        # dubbele draad); de draden van hetzelfde rondje zelf hebben er geen last van (zie router.pin_rects)
+        obs += sorted({r for (s_, d_, slot), outlet in links if s_ not in moving and d_ not in moving
+                       for r in router.pin_rects(self.outlet_anchor(s_, outlet), self.inlet_anchor(d_, slot))})
         out, cache = {}, {}
         for link, outlet in links:
             s_, d_, slot = link
