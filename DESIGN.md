@@ -159,6 +159,27 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   adopt en recall; validatie; blok == per sample; ring wissen; telt als box) en canvas-tests (B, undo, herverbinden, samennemen).
   Gemeten (bench, lus van 20 `*` terug naar `+`): met blokdraad 26401 cycli per blok van 48 (cpu 5,5 %), met een gewone vertraagde
   draad (eiland) 43647 (9,0 %): 1,65 keer zo snel. Bij bs4 is D = 4 en is het voordeel weg (56732 tegen 57837).
+- **Een berekening per type, een blokkernel voor alle typen.** Elk type staat een keer in `step()` (de berekening van een sample).
+  Een eiland roept het per sample aan met de cellen; in blokmodus doet `runGen<op>` het: die zet een keer per stuk alles klaar wat het
+  hele stuk gelijk is (`Hoist`: ingangspointers en masker, uitgangscel, tijdelijke uitgangsbuffer, imm-bytes, en de toestand in een
+  lokale kopie die na de lus teruggaat) en draait dan de lus. Daarvoor laadde de algemene weg elke sample de pointers opnieuw uit het
+  programma (de compiler kan ze niet vasthouden: een uitgang kan er in zijn ogen naar wijzen) en schreef hij elke sample de uitgangscel.
+  Verder in `runGen`: een zuiver type (geen toestand, geen bijwerking) zonder tijdelijke uitgangsbuffer rekent alleen de laatste
+  sample; het gewone geval (signaal op ingang 0, de rest vast) heeft een eigen lus zonder masker; de goedkoopste typen (`tinyOp`:
+  `+ - * neg abs min max < > <= >= == != num z`) hebben een lus per combinatie van vaste en per-sample ingangen, vier samples per ronde.
+  De oude losse kernels voor `+ - * / min max < > <= >= neg abs num clip map slide` zijn weg; `runFast()` houdt alleen typen met een
+  ander blokalgoritme (phasor, z buiten een lus, blokvertraging, adc/dac, delay in een lus, DaisySP); `runProg` kiest een keer per
+  instructie (een `switch`), alleen die typen en DaisySP gaan naar `runFast()`. Eerst riep `runProg` voor elke instructie `runFast()`
+  aan (een echte aanroep die bij de meeste typen `false` gaf): dat kostte ~15 cycli per instructie per blok (add100 +3,5 %).
+  Gemeten (bench `--ops`: per type een keten van 16, cycli per node per sample na aftrek van een leeg programma): bijna alles
+  10..40 % sneller (`==` 30,7 -> 19,5, `clip` 47,5 -> 29,0, `map` 72 -> 44, `counter` 94 -> 73, `read` 83 -> 72, `posdelta` 40 -> 28,
+  `?` 32 -> 19), de goedkoopste iets sneller (`+` 12,6 -> 12,1), `/` 30 -> 32 (de deling zelf bepaalt het; unroll hielp niet).
+  Echte patches (bs48): `patch.json` 17,3 -> 14,5 % cpu, `add100` 9,1 -> 8,6 %, delay-lussen en DaisySP gelijk. Ook kleine
+  blokken: bs4 `add100` 28,9 -> 22,1 %, bs1 96,6 -> 68,5 %, `patch.json` bs1 175,6 -> 167,2 %. Eilanden: gelijk, behalve `read`/`write`
+  3..8 % trager (waarschijnlijk de plek van de code; niet onderzocht). Geheugen: unroll voor alle typen kostte 38 KB (past niet), voor
+  de zuivere met hooguit 2 ingangen 18 KB; nu 94,96 -> 95,90 % SRAM. Daarbij `smallOp` (`! ? s2ms ms2s delta sah`): vier samples per
+  ronde in de lus voor ingang 0, 1,2 KB, 5..13 % sneller (`delta` 14,2 -> 12,3, `ms2s` 16,1 -> 14,8). Geprobeerd en weggelaten: `&&` en
+  `latch` werden er trager van (25,9 -> 29,7 en 19,5 -> 26,0), `||` lijkt op `&&`.
 
 ## 5. Bytecode en protocol
 

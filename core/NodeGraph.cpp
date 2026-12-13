@@ -1014,21 +1014,24 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
 // Het ob-bit in de kop spaart per instructie een load en vergelijking (de kop staat al in een register).
 static constexpr uint32_t kIsland = 0x80000000u, kHasOb = 0x40000000u, kStepMask = 0x3FFu;
 
-// Een instructie voor sample s (binnen het stuk). runProg roept dit aan in een lus over de samples, per type met een vaste `op`,
-// zodat de compiler de switch weghaalt: per instructie een keer kiezen, dan een lus.
-template <bool B>
+// De berekening van elk type, voor sample s: de enige plek waar een node staat. Een eiland roept dit per sample aan (B = false:
+// de ingangen zijn cellen); de blokkernel runGen in een lus over de samples, met een vaste `op` (de compiler haalt de switch weg)
+// en de ingangen in P/M, die runGen een keer per instructie uit het programma haalt (zo blijven ze in registers: het programma
+// zelf kan de compiler niet per sample vasthouden, want een uitgang kan er in zijn ogen naar wijzen).
+template <bool B, int V>
 #if defined(__GNUC__)
 __attribute__((always_inline))
 #endif
-inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float* const* in, float* const* out) {
-    const uint32_t head = (uint32_t)w[0].u;
-    float* const dst = w[1].p;
+inline float NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float* const* in, float* const* out, const Hoist* H) {
+    float* const dst = B ? H->D : w[1].p;
 #define INA(k) (w[3 + (k)].u)
-#define IN(k) (B ? ((const float*)(INA(k) & ~(uintptr_t)1))[s & (0u - (uint32_t)(INA(k) & 1u))] : *w[3 + (k)].p)
+// V >= 0 (runTiny): bit k = ingang k per sample, al bekend bij het compileren (dan geen masker per sample en een vaste ingang buiten de lus)
+#define IN(k) (B ? (V < 0 ? H->P[k][s & H->M[k]] : (((V >> (k)) & 1) ? H->P[k][s] : H->P[k][0])) : *w[3 + (k)].p)
 #define INP(k) ((float*)(INA(k) & ~(uintptr_t)1))
-#define ST(k) (w[-1].p[k])
+#define ST(k) ((B ? H->S : w[-1].p)[k])
 #define EXTRA (w[-2])                                                           // imm-bytes in de bytecode, of het DaisySP-object
-#define IMM (EXTRA.b)
+#define XU (B ? H->X : EXTRA.u)
+#define IMM (B ? H->I : EXTRA.b)
     float v = 0.0f;
     switch (op) {
       case NG_ADD: v = IN(0) + IN(1); break;
@@ -1183,7 +1186,7 @@ inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float*
         // 24-bit LCG in de toestandscel (exact in een float); de optelling hangt van de plek in het programma af, zodat twee noise-nodes
         // verschillen: extra = 0xC39EC3 + 2 x offset in de bytecode (decode())
         uint32_t x = (uint32_t)ST(0);
-        x = (x * 0x43FD43FDu + (uint32_t)EXTRA.u) & 0xFFFFFFu;
+        x = (x * 0x43FD43FDu + (uint32_t)XU) & 0xFFFFFFu;
         ST(0) = (float)x;
         v = (float)x * (1.0f / 8388608.0f) - 1.0f;
         break;
@@ -1344,25 +1347,124 @@ inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float*
 #endif
         break;
     }
-    *dst = v;
-    if (B && (head & kHasOb)) {                          // tijdelijke uitgangsbuffer(s) (in een eiland doet tmp.put dat zelf): uitgang k in ob + k * NG_BLOCK_MAX
-      float* const ob = w[2].p;
-      ob[s] = v;
-      for (uint8_t k = 1; k < NG_NOUT[op]; k++) ob[k * NG_BLOCK_MAX + s] = dst[k];
-    }
+    // de uitgangscel: in een eiland elke sample; in een blok zet runGen hem na de lus (behalve bij typen die hun eigen cel lezen)
+    if (!B || op == NG_METER || op == NG_MIDI_BIND || op == NG_ZB_WR) *dst = v;
+    if (B && NG_NOUT[op] > 1 && H->O)                    // de andere uitgangen in de tijdelijke buffer (uitgang k in ob + k * NG_BLOCK_MAX);
+      for (uint8_t k = 1; k < NG_NOUT[op]; k++) H->O[k * NG_BLOCK_MAX + s] = dst[k];   // uitgang 0 schrijft runGen
+    return v;
 #undef INA
 #undef IN
 #undef INP
 #undef ST
 #undef EXTRA
+#undef XU
 #undef IMM
 }
 
-// ---- snelle blokkernels ----------------------------------------------------------------------------------------------
-// Een instructie per blok, zonder de algemene ingang (masker per sample) en zonder test per sample: de ingangen worden een keer
-// bekeken (een tijdelijke buffer telt mee met s, een cel is het hele blok gelijk: die komt uit het blokdeel of de PC), de uitgang
-// gaat naar ob en de cel krijgt aan het eind de laatste sample. Zonder ob (niemand leest hem in het blok) rekent een type zonder
-// toestand alleen de laatste sample uit: de cel is dan het enige dat telt. Dezelfde uitdrukkingen als in step(), dus dezelfde uitkomst.
+// Zuiver: geen toestand en geen bijwerking. Zonder tijdelijke uitgangsbuffer leest niemand zo'n instructie per sample (alleen de cel,
+// na het blok): dan alleen de laatste sample uitrekenen.
+static inline bool pureOp(uint8_t op) {
+  if (NG_NSTATE[op]) return false;
+  switch (op) {
+    case NG_WRITE: case NG_DAC: case NG_METER: case NG_MIDI_BIND: case NG_TMP_GET: case NG_TMP_PUT:
+    case NG_ZB_RD: case NG_ZB_WR: case NG_DELAY_WR: case NG_MIDI_IN: return false;
+    default: return true;
+  }
+}
+
+// De typen waar de berekening bijna niets is: daar loont een lus met vier samples per ronde (gemeten: + van 19 naar 13 cycli per sample)
+static inline bool tinyOp(uint8_t op) {
+  switch (op) {
+    case NG_ADD: case NG_SUB: case NG_MUL: case NG_NEG: case NG_ABS: case NG_MIN: case NG_MAX: case NG_LT: case NG_GT:
+    case NG_LE: case NG_GE: case NG_EQ: case NG_NE: case NG_NUM: case NG_Z: return true;
+    default: return false;
+  }
+}
+
+// Een goedkoop type met bekende ingangen (V: bit k = ingang k per sample): vier samples per ronde (de lus weegt daar het zwaarst;
+// voor meer typen kost dat te veel geheugen voor te weinig winst). Alle ingangen vast: een keer rekenen.
+template <uint8_t OP, int V>
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+inline void NodeGraph::runTiny(float* __restrict o, const DWord* w, uint32_t n, const float* const* in, float* const* out,
+                               const Hoist* h) {
+  if (V == 0) { const float r = step<true, 0>(OP, w, 0, in, out, h); for (uint32_t s = 0; s < n; s++) o[s] = r; return; }
+  _Pragma("GCC unroll 4") for (uint32_t s = 0; s < n; s++) o[s] = step<true, V>(OP, w, s, in, out, h);
+}
+
+// Kleine typen (ook met toestand of meer ingangen) waar vier samples per ronde loont in de lus voor ingang 0 (gemeten, zie DESIGN.md)
+static inline bool smallOp(uint8_t op) {
+  switch (op) {
+    case NG_LNOT: case NG_SEL: case NG_S2MS: case NG_MS2S: case NG_DELTA: case NG_SAH: return true;   // &&, || en latch werden trager
+    default: return false;
+  }
+}
+
+// Typen met een eigen blokkernel in runFast() (een ander blokalgoritme dan een lus over step())
+static inline bool ownKernel(uint8_t op) {
+  switch (op) {
+    case NG_PHASOR: case NG_LFO: case NG_ZS: case NG_ZB_RD: case NG_ZB_WR: case NG_ADC: case NG_DAC: case NG_DELAY_WR: return true;
+    default: return false;
+  }
+}
+
+// De blokkernel van elk type: alles wat het hele stuk gelijk is een keer klaarzetten (Hoist), dan de berekening van step() in een lus.
+// Alles hieronder dat van OP afhangt rekent de compiler al uit (per type een eigen kopie), dus een type betaalt alleen voor wat het heeft.
+template <uint8_t OP>
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+inline void NodeGraph::runGen(const DWord* w, uint32_t head, uint32_t n, const float* const* in, float* const* out) {
+  if (ownKernel(OP)) { runFast(OP, w, n, in, out); return; }
+  Hoist h;
+  uint32_t vm = 0;                                       // bit k: ingang k per sample
+  for (uint8_t k = 0; k < NG_NIN[OP] && k < 8; k++) {
+    const uintptr_t u = w[3 + k].u;
+    h.P[k] = (const float*)(u & ~(uintptr_t)1); h.M[k] = 0u - (uint32_t)(u & 1u); vm |= (uint32_t)(u & 1u) << k;
+  }
+  float* const D = w[1].p;
+  h.O = (head & kHasOb) ? w[2].p : nullptr;
+  if (tinyOp(OP) && h.O) {                               // de goedkoopste typen (geen toestand, geen imm): meteen de goede lus
+    switch (vm) {
+      case 0: runTiny<OP, 0>(h.O, w, n, in, out, &h); break;
+      case 1: runTiny<OP, 1>(h.O, w, n, in, out, &h); break;
+      case 2: runTiny<OP, 2>(h.O, w, n, in, out, &h); break;
+      default: runTiny<OP, 3>(h.O, w, n, in, out, &h); break;
+    }
+    *D = h.O[n - 1];
+    return;
+  }
+  h.D = D;
+  // de toestand in een lokale kopie (zo houdt de compiler hem in een register in plaats van elke sample in het geheugen); na de lus terug
+  float st[4];
+  float* const S = NG_NSTATE[OP] ? w[-1].p : nullptr;
+  for (uint8_t k = 0; k < NG_NSTATE[OP] && k < 4; k++) st[k] = S[k];
+  h.S = st;
+  const bool extra = NG_ILEN[OP] > immAt(OP) || OP == NG_NOISE;
+  if (extra) h.X = w[-2].u;
+  if (extra && OP != NG_NOISE) for (uint8_t k = 0; k < 4 && k < NG_ILEN[OP] - immAt(OP); k++) h.I[k] = w[-2].b[k];
+  // alleen de laatste sample: een zuiver type dat niemand per sample leest; een write op een vaste plek zonder tijdelijke
+  // uitgangsbuffer (in een blok ziet niemand de tussenwaarden: de volgende instructie draait pas na alle samples); midi.sysexoutbuf
+  // verandering (doet alleen iets bij de laatste sample)
+  const bool last = !h.O && (pureOp(OP) || (OP == NG_WRITE && !(vm & 1u)) || (OP == NG_MIDI_SYSEXOUTBUF && h.I[1] == 2));
+  float v;
+  if (last) v = step<true>(OP, w, n - 1, in, out, &h);
+  else if (h.O) {
+    float* __restrict const o = h.O; v = 0.0f;
+    // het gewone geval: het signaal op ingang 0, de rest vast (instellingen): de vaste ingangen een keer, geen masker per sample
+    if (vm == 1 && smallOp(OP)) { _Pragma("GCC unroll 4") for (uint32_t s = 0; s < n; s++) o[s] = v = step<true, 1>(OP, w, s, in, out, &h); }
+    else if (vm == 1) for (uint32_t s = 0; s < n; s++) o[s] = v = step<true, 1>(OP, w, s, in, out, &h);
+    else for (uint32_t s = 0; s < n; s++) o[s] = v = step<true>(OP, w, s, in, out, &h);
+  }
+  else { v = 0.0f; for (uint32_t s = 0; s < n; s++) v = step<true>(OP, w, s, in, out, &h); }
+  for (uint8_t k = 0; k < NG_NSTATE[OP] && k < 4; k++) S[k] = st[k];
+  *D = v;
+}
+
+// ---- eigen blokkernels -----------------------------------------------------------------------------------------------
+// Alleen voor typen waar het blokalgoritme anders is dan een lus over step(): de phasor-vorm zonder sprong, z (een sample verschoven),
+// blokvertraging, adc/dac (de audiobuffers), delay in een lus en DaisySP (een aanroep per blok). Alle andere typen doet runGen.
 namespace {
 struct Src {
   const float* p;
@@ -1370,84 +1472,10 @@ struct Src {
   explicit Src(uintptr_t u) : p((const float*)(u & ~(uintptr_t)1)), v((u & 1u) != 0) {}
   float last(uint32_t n) const { return p[v ? n - 1 : 0]; }
 };
-
-// vier samples per ronde: de M7 kan dan laden, rekenen en schrijven van opeenvolgende samples door elkaar doen
-#define NG_UNROLL _Pragma("GCC unroll 4")
-
-template <class F>
-inline void kUn(const NodeGraph::DWord* w, uint32_t n, F f) {
-  float* const o = w[2].p;
-  const Src a(w[3].u);
-  if (!o) { *w[1].p = f(a.last(n)); return; }
-  if (a.v) { NG_UNROLL for (uint32_t s = 0; s < n; s++) o[s] = f(a.p[s]); }
-  else { const float r = f(*a.p); for (uint32_t s = 0; s < n; s++) o[s] = r; }
-  *w[1].p = o[n - 1];
-}
-
-template <class F>
-inline void kBin(const NodeGraph::DWord* w, uint32_t n, F f) {
-  float* const o = w[2].p;
-  const Src a(w[3].u), b(w[4].u);
-  if (!o) { *w[1].p = f(a.last(n), b.last(n)); return; }
-  if (a.v && b.v) { NG_UNROLL for (uint32_t s = 0; s < n; s++) o[s] = f(a.p[s], b.p[s]); }
-  else if (a.v) { const float y = *b.p; NG_UNROLL for (uint32_t s = 0; s < n; s++) o[s] = f(a.p[s], y); }
-  else if (b.v) { const float x = *a.p; NG_UNROLL for (uint32_t s = 0; s < n; s++) o[s] = f(x, b.p[s]); }
-  else { const float r = f(*a.p, *b.p); for (uint32_t s = 0; s < n; s++) o[s] = r; }
-  *w[1].p = o[n - 1];
-}
-
-template <int N, class F>                                // N ingangen, elk vast of per sample (pointer + stap)
-inline void kN(const NodeGraph::DWord* w, uint32_t n, F f) {
-  float* const o = w[2].p;
-  const float* p[N];
-  uint32_t d[N];
-  for (int k = 0; k < N; k++) { const Src a(w[3 + k].u); p[k] = a.p; d[k] = a.v ? 1u : 0u; }
-  float x[N];
-  if (!o) { for (int k = 0; k < N; k++) x[k] = p[k][d[k] * (n - 1)]; *w[1].p = f(x); return; }
-  for (uint32_t s = 0; s < n; s++) {
-    for (int k = 0; k < N; k++) { x[k] = *p[k]; p[k] += d[k]; }
-    o[s] = f(x);
-  }
-  *w[1].p = o[n - 1];
-}
 }  // namespace
 
 bool NodeGraph::runFast(uint8_t op, const DWord* w, uint32_t n, const float* const* in, float* const* out) {
   switch (op) {
-    case NG_ADD: kBin(w, n, [](float a, float b) { return a + b; }); return true;
-    case NG_SUB: kBin(w, n, [](float a, float b) { return a - b; }); return true;
-    case NG_MUL: kBin(w, n, [](float a, float b) { return a * b; }); return true;
-    case NG_DIV: kBin(w, n, [](float a, float b) { return b == 0.0f ? 0.0f : a / b; }); return true;
-    case NG_MIN: kBin(w, n, [](float a, float b) { return a < b ? a : b; }); return true;
-    case NG_MAX: kBin(w, n, [](float a, float b) { return a > b ? a : b; }); return true;
-    case NG_LT: kBin(w, n, [](float a, float b) { return b2f(a < b); }); return true;
-    case NG_GT: kBin(w, n, [](float a, float b) { return b2f(a > b); }); return true;
-    case NG_LE: kBin(w, n, [](float a, float b) { return b2f(a <= b); }); return true;
-    case NG_GE: kBin(w, n, [](float a, float b) { return b2f(a >= b); }); return true;
-    case NG_NEG: kUn(w, n, [](float a) { return -a; }); return true;
-    case NG_ABS: kUn(w, n, [](float a) { return fabsf(a); }); return true;
-    case NG_NUM: kUn(w, n, [](float a) { return a; }); return true;
-    case NG_CLIP: kN<3>(w, n, [](const float* x) { float v = x[0]; if (v < x[1]) v = x[1]; if (v > x[2]) v = x[2]; return v; }); return true;
-    case NG_MAP: kN<5>(w, n, [](const float* x) {
-      const float inlo = x[1], din = x[2] - inlo, outlo = x[3];
-      return din == 0.0f ? outlo : outlo + (x[0] - inlo) * (x[4] - outlo) / din;
-    }); return true;
-    case NG_SLIDE: {                                     // toestand in een register; zonder ob naar junk_
-      float* const o = w[2].p ? w[2].p : junk_;
-      const Src a(w[3].u), up(w[4].u), dn(w[5].u);
-      float* const st = w[-1].p;
-      float y = st[0];
-      const uint32_t da = a.v, du = up.v, dd = dn.v;
-      for (uint32_t s = 0; s < n; s++) {
-        const float x = a.p[s * da];
-        const float sl = x > y ? up.p[s * du] : dn.p[s * dd];
-        if (sl <= 1.0f || x == y) y = x; else y += (x - y) / sl;
-        o[s] = y;
-      }
-      st[0] = y;
-      *w[1].p = y;
-      return true;
-    }
     case NG_PHASOR: case NG_LFO: {
       float* const o = w[2].p ? w[2].p : junk_;
       const Src f(w[3].u);
@@ -1563,18 +1591,11 @@ void NodeGraph::runProg(const DWord* w, const DWord* const end, const float* con
     for (uint32_t s = 0; s < n; s++) profileSample();    // alleen voor de tests: een steekproef per uitgevoerde instructie en sample
 #endif
     const uint8_t op = (uint8_t)head;
-    // write op een vaste plek (index uit een cel) zonder tijdelijke uitgangsbuffer: in een blok ziet niemand de tussenwaarden
-    // (de volgende instructie draait pas na alle samples), dus alleen de laatste sample schrijven
-    // midi.sysexoutbuf verandering doet alleen iets bij de laatste sample (geen tijdelijke uitgangsbuffer: de gate gaat ongewijzigd door)
-    if ((op == NG_WRITE && !(head & kHasOb) && !(w[3].u & 1u)) || (op == NG_MIDI_SYSEXOUTBUF && !(head & kHasOb) && w[-2].b[1] == 2)) {
-      step<true>(op, w, n - 1, in, out); w += (head >> 20) & kStepMask; continue;
-    }
-    if (runFast(op, w, n, in, out)) { w += (head >> 20) & kStepMask; continue; }
-    switch (op) {
-#define NG_RUN(o) case o: for (uint32_t s = 0; s < n; s++) step<true>(o, w, s, in, out); break;
+    switch (op) {                                        // een keer kiezen per instructie
+#define NG_RUN(o) case o: runGen<o>(w, head, n, in, out); break;
       NG_CORE_OPS(NG_RUN)
 #undef NG_RUN
-      default: for (uint32_t s = 0; s < n; s++) step<true>(op, w, s, in, out); break;
+      default: runFast(op, w, n, in, out); break;        // alle typen buiten de kern (DaisySP)
     }
     w += (head >> 20) & kStepMask;
   }

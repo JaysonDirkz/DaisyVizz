@@ -135,10 +135,17 @@ class NodeGraph {
   void runProg(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t n);
   uint32_t runN_ = 1;                                     // samples van het stuk dat runProg nu draait (midi.sysexoutbuf verandering: alleen de laatste)
   void runIsland(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t s);
-  // snelle bloklus voor veelgebruikte types; false = niet hier, dan de algemene lus (step<true>)
+  // eigen bloklus voor typen met een ander blokalgoritme (phasor, z, blokvertraging, adc/dac, delay, DaisySP); false = runGen
   bool runFast(uint8_t op, const DWord* w, uint32_t n, const float* const* in, float* const* out);
   // een instructie, sample s; B: in een blok (een ingang kan een tijdelijke buffer zijn), anders in een eiland (alleen cellen)
-  template <bool B> inline void step(uint8_t op, const DWord* w, uint32_t s, const float* const* in, float* const* out);
+  // Wat een instructie in blokmodus nodig heeft, een keer per stuk uit het programma gehaald (runGen): ingangen (pointer en masker:
+  // 0 = vast, ~0 = per sample), uitgangscel, tijdelijke uitgangsbuffer, toestand, extra en de imm-bytes
+  struct Hoist { const float* P[8]; uint32_t M[8]; float* D; float* O; float* S; uintptr_t X; uint8_t I[4]; };
+  template <bool B, int V = -1> inline float step(uint8_t op, const DWord* w, uint32_t s, const float* const* in, float* const* out,
+                                    const Hoist* H = nullptr);
+  template <uint8_t OP, int V> inline void runTiny(float* __restrict o, const DWord* w, uint32_t n, const float* const* in,
+                                                   float* const* out, const Hoist* h);
+  template <uint8_t OP> inline void runGen(const DWord* w, uint32_t head, uint32_t n, const float* const* in, float* const* out);
   // midi
   void midiMsg(uint8_t status, uint8_t d1, uint8_t d2);
   void pushMidiOut(uint8_t a, uint8_t b, uint8_t c);
