@@ -133,6 +133,7 @@ class NodeGraph {
   void decode(uint8_t slot);                                 // bytecode van `slot` -> dec_[slot] (hoofdlus, voor de wissel)
   // w..end over n samples (profiler: curW_ wijst naar de kop die draait)
   void runProg(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t n);
+  uint32_t runN_ = 1;                                     // samples van het stuk dat runProg nu draait (midi.sysexoutbuf verandering: alleen de laatste)
   void runIsland(const DWord* w, const DWord* end, const float* const* in, float* const* out, uint32_t s);
   // snelle bloklus voor veelgebruikte types; false = niet hier, dan de algemene lus (step<true>)
   bool runFast(uint8_t op, const DWord* w, uint32_t n, const float* const* in, float* const* out);
@@ -142,7 +143,9 @@ class NodeGraph {
   void midiMsg(uint8_t status, uint8_t d1, uint8_t d2);
   void pushMidiOut(uint8_t a, uint8_t b, uint8_t c);
   uint8_t midiOutFree() const { return (uint8_t)((mo_r_ - mo_w_ - 1) & 63); }
-  bool pushSysex(const float* m, uint32_t n);              // F0, m[0..] als bytes tot de eerste negatieve waarde, F7; false als het niet past
+  // F0, m[0..] als bytes tot de eerste negatieve waarde, F7; false als het niet past. Met copy: precies n bytes (negatief = 0),
+  // en de verstuurde bytes komen in copy[0..n) (modus verandering)
+  bool pushSysex(const float* m, uint32_t n, float* copy = nullptr);
   void learnMsg(uint8_t kind, uint8_t ch, uint8_t d1, bool nrpnPart);   // LEARN: meldt het eerste passende bericht
   void nrpnCC(uint8_t ch, uint8_t d1, uint8_t d2);         // CC 99/98/101/100/6/38: NRPN-parser per kanaal
   int nrpnFind(uint32_t key, bool insert);                 // slot in nrpn_ (of -1)

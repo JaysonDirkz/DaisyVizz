@@ -1888,7 +1888,7 @@
     {
      "name": "gate",
      "default": 0,
-     "doc": "flank: versturen als gate boven 0 komt; steeds: bij elke sample dat gate boven 0 is (zodra het past)"
+     "doc": "flank: versturen als gate boven 0 komt; steeds: bij elke sample dat gate boven 0 is; verandering: zolang gate boven 0 is, als een byte verandert"
     }
    ],
    "strs": [
@@ -1899,13 +1899,14 @@
      "name": "modus",
      "choices": [
       "flank",
-      "steeds"
+      "steeds",
+      "verandering"
      ],
      "default": "flank"
     }
    ],
    "immlen": 2,
-   "doc": "stuurt de buffer naam als sysex (F0 ... F7): elk element is een byte (afgerond, begrensd op 0..127), tot de eerste negatieve waarde of het eind van de buffer (hooguit 254 bytes). modus flank (standaard): als gate boven 0 komt; steeds: zolang gate boven 0 is. Bij een volle MIDI-uitgang wacht hij tot het hele bericht past; geeft gate door.",
+   "doc": "stuurt de buffer naam als sysex (F0 ... F7): elk element is een byte (afgerond, begrensd op 0..127), tot de eerste negatieve waarde of het eind van de buffer (hooguit 254 bytes). modus flank (standaard): als gate boven 0 komt; steeds: zolang gate boven 0 is; verandering: de eerste helft van de buffer is het bericht (negatief = 0), de tweede helft houdt hij als kopie van het laatst verstuurde bij, en hij verstuurt (zolang gate boven 0 is) als een byte verandert. Bij een volle MIDI-uitgang wacht hij tot het hele bericht past; geeft gate door.",
    "id": 92,
    "state": 2,
    "out": "gate (en stuurt MIDI)"

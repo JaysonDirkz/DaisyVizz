@@ -485,12 +485,18 @@ def test_sysex():
     sx = g.add_node("midi.sysexout", ["ab", None, 65.0, None])
     g.connect(g.add_node("adc", [0]), sx, 0); g.connect(g.add_node("adc", [1]), sx, 1)
     h, dev, c = setup(g)
-    h.adc(0, [3, 3, 3, 4.6, 4.6, 200, -5]); h.adc(1, [0] * 7); h.run(7); h.cmd("SXOUT")
+    for x in (3, 3, 3, 4.6, 4.6, 200, -5):                          # elke waarde een eigen blok: hij vergelijkt per blok
+        h.adc(0, [x]); h.adc(1, [0]); h.run(1)
+    h.cmd("SXOUT")
     ok("sysexout: bij het laden en bij elke verandering, met de nieuwe waarde (4.6 -> 5, 200 -> 127, -5 -> 0)",
        [m.hex() for m in h.sysex_out] == ["f0616203410" + "0f7", "f0616205410" + "0f7", "f061627f410" + "0f7", "f0616200410" + "0f7"], str([m.hex() for m in h.sysex_out]))
     h.sysex_out.clear()
     h.adc(0, [0] * 3); h.adc(1, [7, 7, 7]); h.run(3); h.cmd("SXOUT")
     ok("sysexout: tweede ingang", [m.hex() for m in h.sysex_out] == ["f0616200410" + "7f7"], str([m.hex() for m in h.sysex_out]))
+    h.sysex_out.clear()
+    h.adc(0, [1, 2, 3, 9]); h.adc(1, [7] * 4); h.run(4); h.cmd("SXOUT")
+    ok("sysexout: veranderingen binnen een blok geven een bericht, met de waarde van de laatste sample",
+       [m.hex() for m in h.sysex_out] == ["f0616209410" + "7f7"], str([m.hex() for m in h.sysex_out]))
     meta = bytearray(dev.meta_bytes)
     for u, cell in c.out_cell.items():
         meta[2 * cell], meta[2 * cell + 1] = 1, 1
@@ -499,8 +505,8 @@ def test_sysex():
     dev2, _ = connect(h)
     prog = bytes(d["prog"][:d["plen"]])
     g2 = dev2.adopt(d["plen"], d["watch"], prog, d["cells"], bytes(meta), d.get("ctrl", 0))
-    ok("adopt: plat met midi.sysexoutbuf steeds, zelfde programma", dev2.compile(g2, dry=True).program == prog
-       and any(TYPES[n["type"]]["name"] == "midi.sysexoutbuf" and n["args"][1:] == ["steeds"] for n in g2.nodes.values()))
+    ok("adopt: plat met midi.sysexoutbuf verandering, zelfde programma", dev2.compile(g2, dry=True).program == prog
+       and any(TYPES[n["type"]]["name"] == "midi.sysexoutbuf" and n["args"][1:] == ["verandering"] for n in g2.nodes.values()))
     try:
         g3 = dev2.recall(unpack_patch(bytes(meta)), prog, d["cells"])
         ok("recall: midi.sysexout komt terug", [n["args"] for n in g3.nodes.values() if TYPES[n["type"]]["name"] == "midi.sysexout"] == [["ab", None, 65.0, None]])

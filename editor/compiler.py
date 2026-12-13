@@ -91,7 +91,7 @@ TYPES[MIDI_NOTE["id"]] = MIDI_NOTE
 LOOKUP["midi.note"] = MIDI_NOTE
 OLD_NOTE = {"midi.gate": 0, "midi.pitch": 1, "midi.vel": 2}   # oude losse boxes -> uitgang van midi.note
 # midi.sysexout("abc", , 65, ): sysex met vaste tekst/bytes en ingangen (elke lege plek is een ingang, als byte). Klapt open tot
-# een eigen buffer met midi.sysexoutbuf (modus steeds) en een gate die 1 is als een ingang verandert (en bij de eerste sample).
+# een eigen buffer met midi.sysexoutbuf (modus verandering): per sample een write per ingang en de sysex-box zelf.
 SYSEX_MAX = 254                                    # hoogstens zoveel bytes tussen F0 en F7 (NodeGraph::kSysexMax - 2)
 SYSEX_TEXT = dict(COMMENT, id=-8, cname="SYSEX_TEXT", name="midi.sysexout", aliases=[], kind="macro", strs=[], nums=[],
                   inputs=[], outs=[],
@@ -308,7 +308,31 @@ def control_rate(g, an, nodes, spec_of) -> set:
         if names[u] == "write":
             writes.setdefault(buf(u), []).append(u)
     safe = set(writes) | {buf(u) for u in an.order if names[u] == "read"}
-    safe -= {buf(u) for u in an.order if is_dsp(spec_of[u]) and spec_of[u]["strs"]}
+    dspbufs = {buf(u) for u in an.order if is_dsp(spec_of[u]) and spec_of[u]["strs"]}
+    safe -= dspbufs
+
+    # Een write op een vaste plek (constante index) mag ook in het blokdeel als andere writes in die buffer per sample draaien,
+    # zolang elke write in die buffer een vaste plek binnen de buffer heeft en geen andere op dezelfde plek schrijft (zoals de
+    # vaste bytes van midi.sysexout naast zijn ingangen). Een DaisySP-object op de buffer kan overal schrijven: dan niet.
+    sizes = {}
+    for u in an.order:
+        if names[u] == "buffer":
+            nums = split_args(nodes[u]["args"])[1]
+            sizes[buf(u)] = nums[0] if nums and isinstance(nums[0], (int, float)) else None
+
+    def const_index(u):
+        link = next((l for l in ins.get(u, ()) if l[2] == 0), None)
+        if link is None:
+            return 0
+        a = nodes[link[0]]["args"] if spec_of[link[0]]["kind"] == "const" else None
+        return math.floor(a[0]) if a and isinstance(a[0], (int, float)) else None
+    fixed = set()
+    for b, ws in writes.items():
+        idx = [const_index(w) for w in ws]
+        n = sizes.get(b)
+        if b in dspbufs or n is None or any(i is None or not 0 <= i < n for i in idx):
+            continue
+        fixed |= {w for w, i in zip(ws, idx) if idx.count(i) == 1}
     while True:
         ctrl = set()
         for u in an.order:
@@ -316,7 +340,7 @@ def control_rate(g, an, nodes, spec_of) -> set:
             if not all((spec_of[l[0]]["kind"] == "const" or (l[0] in ctrl and pos[l[0]] < pos[u] and l not in an.broken))
                        and l not in g.block_delays for l in ins.get(u, ())):
                 continue
-            if name in CTRL_SOURCES or name in CTRL_PURE or (name in ("read", "write") and buf(u) in safe):
+            if name in CTRL_SOURCES or name in CTRL_PURE or (name in ("read", "write") and buf(u) in safe) or u in fixed:
                 ctrl.add(u)
         still = {b for b in safe if all(w in ctrl for w in writes.get(b, ()))}
         if still == safe:
@@ -452,7 +476,7 @@ def macro_sub(node, fid=0, used=None):
         r = g.add_node("read", [name])
         g.connect(inl, r, 0)
         g.connect(r, o0, 0)
-    elif spec is SYSEX_TEXT:                           # eigen buffer sysex.<fid>: vaste bytes een keer, ingangen elke sample
+    elif spec is SYSEX_TEXT:                           # eigen buffer sysex.<fid> van 2n: het bericht, en de kopie die de MCU bijhoudt
         name = f"sysex.{fid}"
         items = []
         for a in node["args"]:
@@ -461,32 +485,18 @@ def macro_sub(node, fid=0, used=None):
             else:
                 items.append(a if a is None else (float(a) if isinstance(a, (int, float)) else 0.0))
         items = items[:SYSEX_MAX] or [None]
-        g.add_node("buffer", [name, float(len(items))])
-        so = g.add_node("midi.sysexoutbuf", [name, "steeds"])
-        z1 = g.add_node("z")                           # 1 - z(1): alleen de eerste sample 1 (versturen bij het laden)
-        g.connect(g.add_node("const", [1.0]), z1, 0)
-        gate = g.add_node("!")
-        g.connect(z1, gate, 0)
+        g.add_node("buffer", [name, float(2 * len(items))])
+        so = g.add_node("midi.sysexoutbuf", [name, "verandering"])   # verstuurt als een byte verandert (en de eerste keer)
+        g.connect(g.add_node("const", [1.0]), so, 0)
         k = 0
-        for p, v in enumerate(items):
+        for p, v in enumerate(items):                  # vaste bytes: een keer per blok; ingangen: elke sample (afronden doet de MCU)
             w = g.add_node("write", [name])
             g.connect(g.add_node("const", [float(p)]), w, 0)
-            if v is not None:
+            if v is None:
+                g.connect(g.add_node("inlet", [float(k)]), w, 1)
+                k += 1
+            else:
                 g.connect(g.add_node("const", [v]), w, 1)
-                continue
-            inl = g.add_node("inlet", [float(k)])
-            k += 1
-            mx = g.add_node("max", [0.0])              # negatief zou het bericht afsluiten: wordt 0
-            g.connect(inl, mx, 0)
-            g.connect(mx, w, 1)
-            ch, ab, add = g.add_node("change"), g.add_node("abs"), g.add_node("+")
-            g.connect(inl, ch, 0); g.connect(ch, ab, 0)
-            g.connect(gate, add, 0); g.connect(ab, add, 1)
-            dep, add2 = g.add_node("*", [0.0]), g.add_node("+")   # write -> gate: eerst schrijven, dan versturen
-            g.connect(w, dep, 0)
-            g.connect(add, add2, 0); g.connect(dep, add2, 1)
-            gate = add2
-        g.connect(gate, so, 0)
     elif spec is MIDI_NOTE:                            # midi.gate, midi.pitch, midi.vel op hetzelfde kanaal
         ch = next((a for a in node["args"] if a is not None), None)
         inl = g.add_node("inlet", [0.0])
@@ -968,9 +978,21 @@ class Graph:
         # dan voor de bron komen. Lukt dat niet (twee vaste draden die elkaar tegenspreken), dan alleen de gewone volgorde.
         rev = [(l[1], l[0], l[2]) for _, l in indexed
                if l in broken and l in self.fixed_delays and l[0] != l[1] and not delay_late(self, l)]
-        try:
-            order = self._kahn(ops, active + rev)
-        except GraphError:
+        # midi.sysexoutbuf leest zijn buffer zonder draad van de writes: die moeten eerst (anders een sample te laat, en bij
+        # midi.sysexout een eerste bericht met nullen). Alleen een volgorde, geen draad; geeft het een lus, dan zonder.
+        def bufname(u):
+            return next((a for a in self.nodes[u]["args"] if isinstance(a, str)), None)
+        sx = [u for u in ops if TYPES[self.nodes[u]["type"]]["name"] == "midi.sysexoutbuf"]
+        after = [(w, u, -1) for u in sx for w in ops
+                 if TYPES[self.nodes[w]["type"]]["name"] == "write" and bufname(w) == bufname(u)] if sx else []
+        order = None
+        for edges in ((active + rev + after), (active + rev), active):
+            try:
+                order = self._kahn(ops, edges)
+                break
+            except GraphError:
+                continue
+        if order is None:
             order = self._kahn(ops, active)
         # Een draad leest de vorige sample precies als zijn bron later in de volgorde staat dan de lezer (of dezelfde node is);
         # behalve een draad naar in/feedback van een delay: die delay schrijft pas na zijn bron (delay.rd ... delay.wr).
@@ -1997,7 +2019,15 @@ class Device:
 
             def unit_spec(u):
                 return LOOKUP[spec_of[u]["mc"]["base"]] if mc_role(spec_of[u]) == "chan" else spec_of[u]
-            users, written = {}, set()
+            # midi.sysexoutbuf in modus verandering kijkt alleen naar het eind van het blok: zijn buffer en hijzelf hoeven niet
+            # per sample (geen eiland); de writes in die buffer komen in blokken voor hem
+            def sx_change(u):
+                return unit_spec(u)["name"] == "midi.sysexoutbuf" and split_args(nodes[u]["args"])[0][1:2] == ["verandering"]
+            lazy = {split_args(nodes[u]["args"])[0][0] for u in sample if sx_change(u)}
+            for u in sample:
+                if unit_spec(u)["name"] == "write" and split_args(nodes[u]["args"])[0][0] in lazy:
+                    edges |= {(u, x) for x in sample if sx_change(x) and split_args(nodes[x]["args"])[0][0] == split_args(nodes[u]["args"])[0][0]}
+            users, written, readers = {}, set(), set()
             for u in sample:
                 bs = unit_spec(u)
                 if bs["name"] in ("read", "write", "midi.sysexoutbuf") or (is_dsp(bs) and bs["strs"]):
@@ -2006,8 +2036,23 @@ class Device:
                         users.setdefault(strs[0], []).append(u)
                         if bs["name"] not in ("read", "midi.sysexoutbuf"):
                             written.add(strs[0])
-            together += [set(v) for k, v in users.items() if k in written and len(v) > 1]
-            midi = {u for u in sample if unit_spec(u)["name"] in MIDI_OUTS}
+                        if bs["name"] != "write":
+                            readers.add(strs[0])
+            # alleen writes op een buffer (bijv. een bank die alleen buiten dit sampledeel gelezen wordt): geen eiland nodig, als
+            # de volgorde tussen de writes niet uitmaakt (een write, of elke write op een eigen vaste plek)
+            def fixed_place(u):
+                l = next((l for l in eg.links if l[1] == u and l[2] == 0), None)
+                return l is not None and spec_of[l[0]]["kind"] == "const" and nodes[l[0]]["args"][:1]
+            def order_free(v):
+                if len(v) == 1:
+                    return True
+                if not all(fixed_place(u) for u in v):
+                    return False
+                at = [nodes[next(l for l in eg.links if l[1] == u and l[2] == 0)[0]]["args"][0] for u in v]
+                return len(set(at)) == len(at)
+            together += [set(v) for k, v in users.items()
+                         if k in written and len(v) > 1 and k not in lazy and (k in readers or not order_free(v))]
+            midi = {u for u in sample if unit_spec(u)["name"] in MIDI_OUTS and not sx_change(u)}
             if len(midi) > 1:
                 together.append(midi)
             segs = plan_blocks(sample_x, edges, together, apos, {u for u in sample if spec_of[u]["kind"] == "delay"})

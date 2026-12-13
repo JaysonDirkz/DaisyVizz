@@ -56,8 +56,8 @@ Jij biedt MIDI aan en krijgt MIDI terug; de bibliotheek raakt geen hardware aan.
 | `midi.bend ch` | pitch bend -1..1 |
 | `midi.ccout v ch cc` | stuurt een controller (v*127) zodra de waarde verandert |
 | `midi.noteout note gate ch vel` | gate stijgt: noot-aan; gate daalt of de noot verandert: noot-uit |
-| `midi.sysexoutbuf naam [flank\|steeds]` | stuurt buffer `naam` als sysex (F0 ... F7, elk element een byte 0..127, tot de eerste negatieve waarde): bij de stijgende flank van gate, of steeds zolang gate > 0. Haal de berichten op met `sysexOut()`; een bericht wacht in de box tot het helemaal in de wachtrij past (1 kB) |
-| `midi.sysexout("abc", , 65, )` | sysex met vaste tekst/bytes en ingangen (elke lege plek), verstuurd als een ingang verandert. In de editor: een eigen buffer met `midi.sysexoutbuf ... steeds` |
+| `midi.sysexoutbuf naam [flank\|steeds\|verandering]` | stuurt buffer `naam` als sysex (F0 ... F7, elk element een byte 0..127, tot de eerste negatieve waarde): bij de stijgende flank van gate, of steeds zolang gate > 0. Modus verandering: de eerste helft van de buffer is het bericht, de tweede helft de kopie van het laatst verstuurde; een keer per blok (laatste sample) versturen als een byte veranderde. Haal de berichten op met `sysexOut()`; een bericht wacht in de box tot het helemaal in de wachtrij past (1 kB) |
+| `midi.sysexout("abc", , 65, )` | sysex met vaste tekst/bytes en ingangen (elke lege plek), verstuurd als een byte verandert (een keer per blok vergeleken). In de editor: een eigen buffer met `midi.sysexoutbuf ... verandering`; de writes op een vaste plek kosten per blok maar een schrijfactie |
 | `midi.in` | ruwe MIDI-ingang met vier uitgangen: `status` (128..239), `d1`, `d2` en `nieuw` (1 in het sample waarin het bericht binnenkomt). Elk kanaalbericht krijgt een eigen sample, ook als er meer in een blok binnenkomen (ring van 63 berichten; wat er niet in past valt weg). Bijv. `midi.in` -> `== 176` op uitgang 1 voor CC's op kanaal 1 |
 | `mtof note` | nootnummer naar Hz |
 

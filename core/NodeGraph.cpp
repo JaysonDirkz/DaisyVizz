@@ -458,7 +458,7 @@ bool NodeGraph::validate(const uint8_t* p, size_t len, size_t ctl, uint16_t* at,
     if (op == NG_BUFFER || op == NG_READ || op == NG_WRITE) {
       if (q[0] >= NG_NBUF || (op != NG_BUFFER && q[1] > 3)) { *code = NG_ERR_BAD_IMM; return false; }
     }
-    if (op == NG_MIDI_SYSEXOUTBUF && (q[0] >= NG_NBUF || q[1] > 1)) { *code = NG_ERR_BAD_IMM; return false; }
+    if (op == NG_MIDI_SYSEXOUTBUF && (q[0] >= NG_NBUF || q[1] > 2)) { *code = NG_ERR_BAD_IMM; return false; }
     if (isDsp(op) && il - immAt(op) > 3 && q[3] >= NG_NBUF) { *code = NG_ERR_BAD_IMM; return false; }
     Region r;
     if (regionOf(p + pc, &r)) {                          // buffer/DaisySP-object: in de pool, uitgelijnd, en niet over een ander heen
@@ -769,18 +769,24 @@ bool NodeGraph::midiOut(uint8_t msg[3]) {
   return true;
 }
 
-bool NodeGraph::pushSysex(const float* m, uint32_t n) {
+static inline uint8_t sysexByte(float x) {              // afgerond, begrensd op 0..127 (negatief en NaN: 0)
+  x += 0.5f;
+  return x >= 127.0f ? 127 : (x >= 1.0f ? (uint8_t)x : 0);
+}
+
+bool NodeGraph::pushSysex(const float* m, uint32_t n, float* copy) {
   // het bericht gaat er alleen in als het helemaal past (nooit half); de hoofdlus haalt het er met sysexOut() uit
   uint32_t len = 0;
-  while (len < n && len < kSysexMax - 2 && !(m[len] < 0.0f)) len++;
+  if (copy) len = n < kSysexMax - 2 ? n : (uint32_t)(kSysexMax - 2);
+  else while (len < n && len < kSysexMax - 2 && !(m[len] < 0.0f)) len++;
   const uint16_t mask = sizeof(so_) - 1, w = so_w_;
   if ((uint32_t)((so_r_ - w - 1) & mask) < len + 2) return false;
   uint16_t at = w;
   so_[at] = 0xF0; at = (uint16_t)((at + 1) & mask);
   uint8_t b0 = 0, b1 = 0;
   for (uint32_t k = 0; k < len; k++) {
-    float x = m[k] + 0.5f;
-    uint8_t b = x >= 127.0f ? 127 : (uint8_t)x;        // m[k] >= 0 (en NaN telt als 0)
+    uint8_t b = sysexByte(m[k]);
+    if (copy) copy[k] = (float)b;
     if (k == 0) b0 = b; else if (k == 1) b1 = b;
     so_[at] = b; at = (uint16_t)((at + 1) & mask);
   }
@@ -1293,14 +1299,23 @@ inline void NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float*
         }
         break;
       }
-      case NG_MIDI_SYSEXOUTBUF: {                          // [buffer-id][modus 0 flank, 1 steeds]; ST(0): vorige gate; ST(1): 1 = nog te versturen
+      case NG_MIDI_SYSEXOUTBUF: {                          // [buffer-id][modus 0 flank, 1 steeds, 2 verandering]
         v = IN(0);
-        if (v > 0.0f && (IMM[1] || !(ST(0) > 0.0f))) ST(1) = 1.0f;
-        ST(0) = v;
-        if (ST(1) != 0.0f) {
-          const BufDef& b = curBuf_[IMM[0]];
-          if (pushSysex(b.mem, b.size)) ST(1) = 0.0f;
+        const BufDef& b = curBuf_[IMM[0]];
+        if (IMM[1] == 2) {                                 // verandering: eerste helft = bericht, tweede helft = laatst verstuurd;
+          // alleen bij de laatste sample van het stuk (per blok vergelijken is genoeg voor MIDI, en de compiler zet de writes
+          // ervoor in blokken); ST(0): 1 na de eerste keer (de eerste keer altijd versturen)
+          if (s + 1 == runN_ && v > 0.0f) {
+            const uint32_t n = b.size >> 1;
+            bool diff = ST(0) == 0.0f;
+            for (uint32_t k = 0; k < n && !diff; k++) diff = (float)sysexByte(b.mem[k]) != b.mem[n + k];
+            if (diff && pushSysex(b.mem, n, b.mem + n)) ST(0) = 1.0f;   // past het niet, dan het volgende blok opnieuw
+          }
+          break;
         }
+        if (v > 0.0f && (IMM[1] || !(ST(0) > 0.0f))) ST(1) = 1.0f;   // ST(0): vorige gate; ST(1): 1 = nog te versturen
+        ST(0) = v;
+        if (ST(1) != 0.0f && pushSysex(b.mem, b.size)) ST(1) = 0.0f;
         break;
       }
       case NG_MIDI_NOTEOUT: {
@@ -1533,6 +1548,7 @@ bool NodeGraph::runFast(uint8_t op, const DWord* w, uint32_t n, const float* con
 // is dat een keer, dus het kost niets meetbaars, en zo is er maar een uitvoerlus (minder code).
 void NodeGraph::runProg(const DWord* w, const DWord* const end, const float* const* in, float* const* out, uint32_t n) {
   if (n == 0) return;
+  runN_ = n;
   while (w < end) {
     const uint32_t head = (uint32_t)w[0].u;
     if (head & kIsland) {                                // eiland: eerst het einde zoeken (een keer per stuk), dan per sample
@@ -1547,6 +1563,12 @@ void NodeGraph::runProg(const DWord* w, const DWord* const end, const float* con
     for (uint32_t s = 0; s < n; s++) profileSample();    // alleen voor de tests: een steekproef per uitgevoerde instructie en sample
 #endif
     const uint8_t op = (uint8_t)head;
+    // write op een vaste plek (index uit een cel) zonder tijdelijke uitgangsbuffer: in een blok ziet niemand de tussenwaarden
+    // (de volgende instructie draait pas na alle samples), dus alleen de laatste sample schrijven
+    // midi.sysexoutbuf verandering doet alleen iets bij de laatste sample (geen tijdelijke uitgangsbuffer: de gate gaat ongewijzigd door)
+    if ((op == NG_WRITE && !(head & kHasOb) && !(w[3].u & 1u)) || (op == NG_MIDI_SYSEXOUTBUF && !(head & kHasOb) && w[-2].b[1] == 2)) {
+      step<true>(op, w, n - 1, in, out); w += (head >> 20) & kStepMask; continue;
+    }
     if (runFast(op, w, n, in, out)) { w += (head >> 20) & kStepMask; continue; }
     switch (op) {
 #define NG_RUN(o) case o: for (uint32_t s = 0; s < n; s++) step<true>(o, w, s, in, out); break;

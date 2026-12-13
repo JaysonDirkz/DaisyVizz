@@ -77,12 +77,13 @@ specs
         - midi.noteout
         - midi.ccout
         - [midi.nrpnout ch 14b-nr 14b-val]
-        - midi.sysexout: de box zet F0 ervoor en F7 erachter; versturen zodra een ingang verandert (en bij het laden). Voorbeelden:
+        - midi.sysexout: de box zet F0 ervoor en F7 erachter; versturen zodra een byte verandert (en bij het laden); de Daisy vergelijkt een keer per blok (1 ms), met de waarden van de laatste sample. Voorbeelden:
             - [midi.sysexout("text", )], vormt "text<in1>": in1 wordt gewoon als byte gestuurd (afgerond, begrensd op 0..127)
             - [midi.sysexout("text", , "text2", , )], vormt "text<in1>text2<in2><in3>"
             - een getal in de box is een vaste byte: [midi.sysexout("ab", 65, )]
         - [midi.sysexoutbuf <buffernaam>], heeft als ingang een gate die bepaalt of er verzonden wordt (stijgende flank; met
-          modus steeds: zolang gate > 0). Elk element is een byte, tot de eerste negatieve waarde of het eind van de buffer
+          modus steeds: zolang gate > 0; met modus verandering: een keer per blok als een byte van de eerste helft verandert, de tweede helft
+          is de kopie van het laatst verstuurde). Elk element is een byte, tot de eerste negatieve waarde of het eind van de buffer
 * audio IO limiet van 24 in 24 uit
     - nu: 10 in en 10 uit (de DXC Mother), vast bij het bouwen via `io.adc`/`io.dac` in `nodes.json`
     - nog te doen: tot 24 in en 24 uit kunnen kiezen
