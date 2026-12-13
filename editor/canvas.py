@@ -555,6 +555,7 @@ class Canvas:
         self.undo_stack, self.redo_stack = [], []
         self._pre = None          # toestand aan het begin van de lopende bewerking
         self.drag = None
+        self.typing = None        # een getal typen in een numbox (zoals Max/Pd): {"uid", "text"}; Enter zet de waarde, Esc annuleert
         self.msg = ""
         self.events = []          # ("structure",) of ("param", uid); de GUI leest ze met pop_events()
         self.delays = set()       # links die een sample vertraging hebben (de GUI zet dit na elke compilatie)
@@ -993,6 +994,44 @@ class Canvas:
             v = max(min(lo, hi), min(max(lo, hi), v))
         self.set_value(d["uid"], v)
 
+    # ---- een getal typen in een numbox (zoals Max/Pd) --------------------------------------
+    def type_numbox(self, ch) -> bool:
+        """Een cijfer, '.' of '-' bij precies een geselecteerde numbox: begint met typen of typt verder. False als het niet
+        voor een numbox is (dan doet de toets wat hij anders doet)."""
+        if self.typing is None:
+            if self.edit is not None or self.drag or len(self.sel) != 1 or self.sel_links:
+                return False
+            uid = next(iter(self.sel))
+            if uid not in self.graph.nodes or self.widget(uid) != "numbox":
+                return False
+            self.typing = {"uid": uid, "text": ""}
+        t = self.typing["text"]
+        if (ch == "-" and t) or (ch == "." and "." in t) or len(t) >= 16:
+            return True                                  # '-' alleen vooraan, een punt, niet eindeloos
+        self.typing["text"] = t + ch
+        return True
+
+    def type_numbox_back(self):
+        if self.typing is not None:
+            self.typing["text"] = self.typing["text"][:-1]
+
+    def type_numbox_done(self, apply=True):
+        """Enter (apply): het getypte getal wordt de stand, begrensd op de grenzen van de box; Esc: annuleren."""
+        t, self.typing = self.typing, None
+        if not apply or t is None or t["uid"] not in self.graph.nodes or self.sel != {t["uid"]}:
+            return                                       # (ook als je intussen iets anders koos of een subpatch in ging)
+        try:
+            v = float(t["text"])
+        except ValueError:
+            return                                       # leeg, '-' of '.': niets
+        if not math.isfinite(v):
+            return
+        lims = self.widget_limits(t["uid"])
+        if lims is not None:
+            lo, hi = min(lims), max(lims)
+            v = max(lo, min(hi, v))
+        self.set_value(t["uid"], v)                      # zoals slepen: een stand telt niet als bewerking (geen undo-stap)
+
     def click_widget(self, uid):
         """Een klik (zonder slepen) op een toggle zet hem om; op een trigger geeft hij een puls."""
         w = self.widget(uid)
@@ -1133,6 +1172,7 @@ class Canvas:
     def mouse_down(self, px, py, shift=False, double=False, alt=False, ctrl=False):
         if self.edit is not None:
             return                      # de GUI rondt eerst het bewerken af
+        self.typing = None              # een klik annuleert het typen in een numbox
         self.msg = ""
         self._begin()
         old_links = set(self.sel_links)

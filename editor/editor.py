@@ -16,7 +16,7 @@ Bediening
   scrollwiel        verticaal schuiven; Shift+scrollwiel horizontaal; Ctrl+scrollwiel zoomen (rond de muis)
                     de schuifbalken groeien mee met de boxes
   een getal typen   maakt een constante (bijv. "0.5"); "slider 0 10" is een verticale schuif, "num" een getalbox
-  bedieningsboxen   "knob 0 1", "toggle", "trigger", "numbox" (sleep over het getal), "meter" (VU-meter); een klik
+  bedieningsboxen   "knob 0 1", "toggle", "trigger", "numbox" (sleep over het getal, of kies hem en typ een getal + Enter), "meter" (VU-meter); een klik
                     bedient toggle/trigger, slepen verplaatst ze; bij knob/numbox sleep je de box aan de kop/het driehoekje
   tekstveld         muis (cursor, selectie), Ctrl+A = alles selecteren; de box houdt zijn grootte
   Ctrl+T            weergave: nodes -> code -> split (code links, nodes rechts). De code editor toont de hele patch als
@@ -75,6 +75,7 @@ HELP_KEYS = [
     ("Ctrl+E", "de selectie samennemen in een subpatch (patcher) met in- en uitgangen; Ctrl+klik opent hem, dubbelklik bewerkt zijn naam, Esc (zonder selectie), Backspace of de knop gaat terug"),
     ("Esc", "selectie opheffen; zonder selectie: het subpatch sluiten (tijdens bewerken: de bewerking annuleren; tijdens MIDI-learn: stoppen)"),
     ("knob / numbox", "verticaal slepen verandert de waarde (Shift = fijn); de kop van de knob en het driehoekje van de numbox slepen de box"),
+    ("numbox: getal typen", "kies de numbox (klik) en typ cijfers, '.' of '-'; Enter zet de waarde (binnen de grenzen), Esc of een klik elders annuleert"),
     ("toggle / trigger", "klikken zet de toggle om of geeft een puls van een sample; slepen verplaatst de box"),
     ("rand van een box slepen", "box breder maken (schuif en getalbox ook hoger); de ingangen verdelen zich over de breedte"),
     ("draadeinde slepen", "geselecteerde draden hebben handvatten: sleep er een naar een andere ingang/uitgang; met meerdere draden geselecteerd gaat die kant van allemaal mee (Alt + sleep vanaf een aangesloten ingang kan ook)"),
@@ -303,6 +304,12 @@ ALIGN_KEYS = {(KEY_LEFT, False): "links", (KEY_RIGHT, False): "rechts", (KEY_UP,
               (KEY_H, False): "midden horizontaal", (KEY_V, False): "midden verticaal",
               (KEY_H, True): "verdeel horizontaal", (KEY_V, True): "verdeel verticaal"}   # (toets, Shift) met Alt
 KEY_ESCAPE = _key("mvKey_Escape")
+KEY_PAD_ENTER = _key("mvKey_NumPadEnter")
+# een getal typen in een numbox: toets -> teken (cijfers boven en op het numpad, punt/komma, min)
+NUM_KEYS = [(k, ch) for names, ch in
+            [((f"mvKey_{d}", f"mvKey_NumPad{d}"), str(d)) for d in range(10)]
+            + [(("mvKey_Period", "mvKey_Decimal", "mvKey_Comma"), "."), (("mvKey_Minus", "mvKey_Subtract"), "-")]
+            for k in (_key(n) for n in names) if k is not None]
 
 
 def _mods(*names):
@@ -605,6 +612,17 @@ class Editor:
                 self.toggle_help()
             return
         esc = KEY_ESCAPE is not None and dpg.is_key_pressed(KEY_ESCAPE)
+        if cv.typing is not None and (typing or cv.edit is not None):
+            cv.type_numbox_done(apply=False)                 # een invoerveld of boxbewerking neemt het over
+        if cv.typing is not None and not typing:             # een getal typen in een numbox (zoals Max/Pd)
+            if esc:
+                cv.type_numbox_done(apply=False)
+                return
+            if any(k is not None and dpg.is_key_pressed(k) for k in (KEY_ENTER, KEY_PAD_ENTER)):
+                cv.type_numbox_done()
+                return
+            if KEY_BACKSPACE is not None and dpg.is_key_pressed(KEY_BACKSPACE):
+                cv.type_numbox_back()
         if cv.edit is None and self.learn and esc:
             self.stop_learn("MIDI-learn gestopt")
         elif cv.edit is None and esc and not was_editing and not cv.drag:
@@ -626,7 +644,13 @@ class Editor:
                 self.on_edit_enter("edit_input", dpg.get_value("edit_input") or "")   # Tab maakt de box af
         elif not typing:
             ctrl, shift = _any_down(KEYS_CTRL), _any_down(KEYS_SHIFT)
-            if ctrl:
+            if not ctrl and not shift and not _any_down(KEYS_ALT):
+                for key, ch in NUM_KEYS:                     # cijfers bij een geselecteerde numbox: typen
+                    if dpg.is_key_pressed(key):
+                        cv.type_numbox(ch)
+            if cv.typing is not None:
+                pass                                         # tijdens het typen geen andere toetsen (Enter, Backspace, pijltjes)
+            elif ctrl:
                 if KEY_C is not None and dpg.is_key_pressed(KEY_C):
                     self.do_copy()
                 if KEY_V is not None and dpg.is_key_pressed(KEY_V):
@@ -650,20 +674,21 @@ class Editor:
             elif not was_editing and any(k is not None and dpg.is_key_pressed(k) for k in (KEY_ENTER, KEY_F2)):
                 cv.edit_selected()                           # Enter of F2: de geselecteerde box hernoemen / bewerken
             alt = _any_down(KEYS_ALT)
-            if alt and not ctrl:                             # Alt+pijltjes, Alt+H/V (met Shift: verdelen): uitlijnen
+            free = cv.typing is None                         # tijdens het typen in een numbox doen deze toetsen niets
+            if free and alt and not ctrl:                    # Alt+pijltjes, Alt+H/V (met Shift: verdelen): uitlijnen
                 for (key, sh), mode in ALIGN_KEYS.items():
                     if key is not None and sh == shift and dpg.is_key_pressed(key):
                         if not cv.align(mode) and cv.msg:
                             self.set_msg(cv.msg, True)
             step = 10 if shift else 1
             for key, dx, dy in ((KEY_LEFT, -step, 0), (KEY_RIGHT, step, 0), (KEY_UP, 0, -step), (KEY_DOWN, 0, step)):
-                if key is not None and not ctrl and not alt and cv.sel and dpg.is_key_pressed(key):
+                if free and key is not None and not ctrl and not alt and cv.sel and dpg.is_key_pressed(key):
                     cv.nudge(dx, dy)
             if KEY_F1 is not None and dpg.is_key_pressed(KEY_F1):
                 self.toggle_help()
-            if KEY_DELETE is not None and dpg.is_key_pressed(KEY_DELETE):
+            if free and KEY_DELETE is not None and dpg.is_key_pressed(KEY_DELETE):
                 cv.delete_selection()
-            if KEY_BACKSPACE is not None and dpg.is_key_pressed(KEY_BACKSPACE) and not cv.sel and not cv.sel_links:
+            if free and KEY_BACKSPACE is not None and dpg.is_key_pressed(KEY_BACKSPACE) and not cv.sel and not cv.sel_links:
                 self.do_leave()
 
         if hovered and cv.edit is None and not cv.drag and dpg.is_mouse_button_clicked(MOUSE_RIGHT):
@@ -1265,8 +1290,12 @@ class Editor:
         dpg.draw_triangle(((x + 4) * z, (y + 5) * z), ((x + 4) * z, (y + h - 5) * z), ((x + NUMBOX_TRI - 3) * z, (y + h / 2) * z),
                           color=c, fill=c, parent="canvas")
         if not editing:
-            v = self.cv.widget_value(uid)
-            dpg.draw_text(((x + NUMBOX_TRI + 2) * z, (y + (h - 13) / 2) * z), f"{v:.6g}", color=col, size=13 * z, parent="canvas")
+            t = self.cv.typing
+            if t is not None and t["uid"] == uid:            # aan het typen: de tekst met een streepje als cursor, in de kleur van een selectie
+                txt, c2 = t["text"] + "_", SEL
+            else:
+                txt, c2 = f"{self.cv.widget_value(uid):.6g}", col
+            dpg.draw_text(((x + NUMBOX_TRI + 2) * z, (y + (h - 13) / 2) * z), txt, color=c2, size=13 * z, parent="canvas")
 
     def draw_meter(self, uid, rect, col, z, editing):
         """VU-meter: een balk van onder naar boven, -60 dB (leeg) tot 0 dB (vol); rood vanaf 0 dB (clippen)."""

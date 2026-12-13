@@ -90,7 +90,7 @@ een selectiebox selecteert nu ook draden, en **Shift+slepen** laat de box meteen
 - **Draaiknop** (`knob lo hi`, ook `potmeter`): net als de slider, maar rond; sleep verticaal over de knop (omhoog = meer, 150 px = het hele bereik, Shift = tien keer zo fijn). De kop sleept de box.
 - **Toggle** (`toggle`): een klik zet hem aan (1, met een kruis) of uit (0). **Trigger** (`trigger`, ook `bang`): een klik geeft een puls van een sample (0, 1, 0) en de knop licht even op.
   Bij beide verplaatst slepen de box; alleen een klik zonder slepen bedient hem.
-- **Getalbox als invoer** (`numbox`, of `numbox min max` met grenzen): sleep verticaal over het getal (0,01 per pixel zonder grenzen, anders 150 px = het hele bereik; Shift = fijn).
+- **Getalbox als invoer** (`numbox`, of `numbox min max` met grenzen): sleep verticaal over het getal (0,01 per pixel zonder grenzen, anders 150 px = het hele bereik; Shift = fijn), of typ een getal zoals in Max/Pd: kies de numbox, typ cijfers (`.`, `-` vooraan) en druk Enter; de waarde wordt begrensd op de grenzen, Esc of een klik elders annuleert.
   Het driehoekje links sleept de box. `num` blijft de getalbox die alleen een waarde toont.
 - **VU-meter** (`meter`, ook `vu`): verticale balk met de piek van het aangesloten signaal, van -60 dB (leeg) tot 0 dB (vol), rood vanaf 0 dB. De MCU houdt de piek bij en laat hem
   in ongeveer 0,3 s terugvallen; de editor leest hem net als een getalbox (zo vaak als *values/s* in het menu **Device**).

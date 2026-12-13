@@ -1722,7 +1722,7 @@
      "doc": "bovengrens"
     }
    ],
-   "doc": "getalbox als invoer: sleep verticaal over het getal om de waarde te veranderen (Shift = fijn); het driehoekje links verplaatst de box",
+   "doc": "getalbox als invoer: sleep verticaal over het getal om de waarde te veranderen (Shift = fijn), of kies hem en typ een getal + Enter; het driehoekje links verplaatst de box",
    "out": "de ingestelde waarde"
   },
   {

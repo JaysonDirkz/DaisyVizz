@@ -543,6 +543,32 @@ check("numbox: het driehoekje sleept de box", cv.drag["kind"] == "move")
 cv.mouse_up(mx + 4, my + mh / 2)
 nm2 = make(cv, "numbox 0 1", 300, 300)
 check("numbox 0 1: tekst en grenzen", cv.text_of(nm2) == "numbox 0 1" and cv.widget_limits(nm2) == (0, 1))
+# een getal typen (zoals Max/Pd): selecteren, cijfers, Enter; Esc of een klik annuleert
+cv.sel, cv.sel_links = {nm}, set(); cv.pop_events()
+for ch in "-12.5.3":                                # de tweede punt telt niet
+    cv.type_numbox(ch)
+check("numbox typen: de tekst tijdens het typen", cv.typing == {"uid": nm, "text": "-12.53"}, cv.typing)
+cv.type_numbox_back(); cv.type_numbox("-")          # '-' alleen vooraan
+check("numbox typen: Backspace en '-' midden in", cv.typing["text"] == "-12.5", cv.typing)
+n_undo = len(cv.undo_stack)
+cv.type_numbox_done()
+check("numbox typen: Enter zet de waarde en stuurt hem", cv.widget_value(nm) == -12.5 and cv.typing is None and ("param", nm) in cv.pop_events(),
+      cv.widget_value(nm))
+check("numbox typen: zoals slepen geen undo-stap (een stand is geen bewerking)", len(cv.undo_stack) == n_undo)
+cv.sel = {nm2}
+for ch in "7":
+    cv.type_numbox(ch)
+cv.type_numbox_done()
+check("numbox typen: begrensd op de grenzen van de box", cv.widget_value(nm2) == 1, cv.widget_value(nm2))
+cv.type_numbox("0"); cv.type_numbox("."); cv.type_numbox("2"); cv.type_numbox_done(apply=False)
+check("numbox typen: Esc annuleert", cv.widget_value(nm2) == 1 and cv.typing is None, cv.widget_value(nm2))
+cv.type_numbox("3"); cv.mouse_down(800, 800); cv.mouse_up(800, 800)
+check("numbox typen: een klik elders annuleert", cv.typing is None and cv.widget_value(nm2) == 1)
+cv.sel = {nm2}; cv.type_numbox("-"); cv.type_numbox_done()
+check("numbox typen: alleen '-' doet niets", cv.widget_value(nm2) == 1 and cv.typing is None)
+cv.sel = {nm, nm2}
+check("numbox typen: niet bij meer dan een geselecteerde box", not cv.type_numbox("5") and cv.typing is None)
+cv.sel = set()
 
 me = make(cv, "meter", 500, 100)
 check("meter: een ingang, geen uitgang, hoog", cv.n_inputs(me) == 1 and not cv.has_outlet(me) and cv.rect(me)[3] >= 60)
