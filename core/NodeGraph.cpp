@@ -1166,12 +1166,16 @@ inline float NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float
       case NG_DELTA: { float x = IN(0); v = x - ST(0); ST(0) = x; break; }
       case NG_CHANGE: { float x = IN(0), o = ST(0); v = x > o ? 1.0f : (x < o ? -1.0f : 0.0f); ST(0) = x; break; }
       case NG_COUNTER: {
-        // teller: geeft de huidige stand en telt er daarna inc bij op; buiten min..max (max exclusief) loopt hij om
-        float c = ST(0), lo = IN(1), hi = IN(2), r = hi - lo;
-        if (r <= 0.0f) c = lo;
-        else if (c < lo || c >= hi) { float t = fmodf(c - lo, r); if (t < 0.0f) t += r; c = lo + t; }
-        ST(0) = c + IN(0);
-        v = c;
+        // teller: telt inc op en geeft meteen de nieuwe stand; buiten min..max (max exclusief) loopt hij om. De toestand is de
+        // afstand tot min, zodat hij bij 0 (begin, reset) op min staat. Zolang reset > 0: terug naar min.
+        float lo = IN(1), r = IN(2) - lo, t = ST(0);
+        if (IN(3) > 0.0f || !(r > 0.0f)) t = 0.0f;
+        else {
+          t += IN(0);
+          if (!(t >= 0.0f && t < r)) { t = fmodf(t, r); if (t < 0.0f) t += r; if (!(t >= 0.0f && t < r)) t = 0.0f; }
+        }
+        ST(0) = t;
+        v = lo + t;
         break;
       }
       case NG_SAH: { if (IN(0) != 0.0f) ST(0) = IN(1); v = ST(0); break; }

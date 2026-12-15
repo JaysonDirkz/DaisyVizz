@@ -45,7 +45,7 @@ Nodes met *(editor)* bestaan alleen in de editor; de MCU ziet hun inhoud als gew
 | `z` |  | in | een sample vertraging; maakt feedback expliciet |
 | `delta` |  | in | in minus de vorige waarde van in |
 | `change` |  | in | +1 als in steeg, -1 als in daalde, anders 0 |
-| `counter` |  | inc, min = 0, max = 16 | telt per sample inc op en geeft de teller; blijft binnen min..max (max exclusief) en begint dan opnieuw bij min |
+| `counter` |  | inc, min = 0, max = 16, reset | telt per sample inc op en geeft meteen de nieuwe stand; begint op min, blijft binnen min..max (max exclusief) en begint dan opnieuw bij min; reset > 0 zet hem op min |
 | `acc` |  | in, lo = 0, hi = 1 | telt in op bij de som, begrensd op lo..hi |
 | `latch` |  | in, trig | neemt in over bij een stijgende flank van trig, en houdt die vast |
 | `phasor` |  | freq = 1 | ramp 0..1 met freq Hz |

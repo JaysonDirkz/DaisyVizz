@@ -275,6 +275,11 @@ De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 i
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
 
+Versie 24: **counter telt eerst op.** `counter` heeft een vierde ingang `reset` (`[op][dst][st][inc][min][max][reset]`) en geeft
+meteen de nieuwe stand: een trigger op `inc` laat in dezelfde sample de volgende stap zien (eerder pas een sample later). Hij begint op
+`min` (de toestand is de afstand tot `min`), dus de eerste stap geeft `min + inc`; zolang `reset` > 0 staat hij op `min`. Oude patches
+gebruiken de nieuwe counter (alles komt een sample eerder). Een opgeslagen beeld van versie 23 wordt bij het opstarten geweigerd.
+
 Versie 23: **sysex uit.** Een nieuw nodetype `midi.sysexoutbuf` (nummer 92, `[op][dst][st][gate][buffer-id][modus]`, modus 0
 flank, 1 steeds); de DaisySP-nodes schuiven een nummer op. Sysex gaat niet via `midiOut()` maar via `sysexOut()`. `ACTIVITY` meldt
 een verzonden sysex als `F0` met de eerste twee bytes. Een opgeslagen beeld van versie 22 wordt bij het opstarten geweigerd.

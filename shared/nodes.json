@@ -1,5 +1,5 @@
 {
- "protocol_version": 23,
+ "protocol_version": 24,
  "baud": 115200,
  "sample_rate": 48000,
  "report_hz": 1000,
@@ -807,7 +807,7 @@
     {
      "name": "inc",
      "default": 1,
-     "doc": "stapgrootte per sample"
+     "doc": "stapgrootte per sample (een trigger telt een stap)"
     },
     {
      "name": "min",
@@ -820,10 +820,15 @@
      "default": 16,
      "arg": true,
      "doc": "bovengrens (exclusief): hier begint hij weer bij min"
+    },
+    {
+     "name": "reset",
+     "default": 0,
+     "doc": "zolang > 0: terug naar min"
     }
    ],
    "state": 1,
-   "doc": "telt per sample inc op en geeft de teller; blijft binnen min..max (max exclusief) en begint dan opnieuw bij min",
+   "doc": "telt per sample inc op en geeft meteen de nieuwe stand; begint op min, blijft binnen min..max (max exclusief) en begint dan opnieuw bij min; reset > 0 zet hem op min",
    "out": "de stand van de teller, binnen min..max (max exclusief)"
   },
   {

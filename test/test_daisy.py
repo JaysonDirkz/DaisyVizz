@@ -117,6 +117,7 @@ def test_nodes():
                         vals[1], vals[2] = sorted(vals[1:3])
                     if cname == "COUNTER":
                         vals[0] = r.choice([0.0, 1.0, -1.0, 0.5, 3.0]); vals[1], vals[2] = float(r.randint(-3, 3)), float(r.randint(3, 9))
+                        vals[3] = 1.0 if r.random() < 0.1 else 0.0
                     if cname in ("POSDELTA", "NEGDELTA"):
                         vals[1], vals[2] = float(r.randint(-3, 0)), float(r.randint(1, 4))
                     if cname == "SAH":
@@ -184,14 +185,26 @@ def test_counter_sah():
     cn = g.add_node("counter", [0, 3])
     g.connect(inc, cn, 0)
     ctl, sig = g.add_node("adc", [1]), g.add_node("adc", [2])
+    g.connect(g.add_node("adc", [3]), cn, 3)                # reset
     sh = g.add_node("sah"); g.connect(ctl, sh, 0); g.connect(sig, sh, 1)
     for k, src in enumerate((cn, sh)):
         g.connect(src, g.add_node("dac", [k]), 0)
     h, dev, c = setup(g)
-    h.adc(0, [1.0]); h.adc(1, [0, 0, 1, 0, 0, 0, 0, 1]); h.adc(2, [5, 6, 7, 8, 9, 10, 11, 12])
+    h.adc(0, [1.0]); h.adc(1, [0, 0, 1, 0, 0, 0, 0, 1]); h.adc(2, [5, 6, 7, 8, 9, 10, 11, 12]); h.adc(3, [0.0])
     o = h.run(8)
-    ok("counter 0..3 (max exclusief), inc 1", o[0] == [0, 1, 2, 0, 1, 2, 0, 1], str(o[0]))
+    ok("counter 0..3 (max exclusief), inc 1: meteen de nieuwe stand", o[0] == [1, 2, 0, 1, 2, 0, 1, 2], str(o[0]))
     ok("sah: volgt sig zolang ctrl <> 0, houdt vast", o[1] == [0, 0, 7, 7, 7, 7, 7, 12], str(o[1]))
+    h.close()
+    # stappen tellen met een trigger, zoals een sequencer: de nieuwe stap in dezelfde sample als de trigger; reset naar min
+    g = Graph()
+    cn = g.add_node("counter", [2, 6])
+    g.connect(g.add_node("adc", [0]), cn, 0); g.connect(g.add_node("adc", [1]), cn, 3)
+    g.connect(cn, g.add_node("dac", [0]), 0)
+    h, dev, c = setup(g)
+    h.adc(0, [0, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0]); h.adc(1, [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0])
+    o = h.run(12)
+    ok("counter 2..6: begint op min, telt bij de trigger, loopt om, reset > 0 houdt hem op min",
+       o[0] == [2, 3, 3, 3, 4, 5, 2, 3, 2, 2, 3, 3], str(o[0]))
     h.close()
 
 

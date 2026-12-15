@@ -216,13 +216,17 @@ def ref_op7(cname, v, st):
     if cname == "NUM": return a, st
     if cname == "DELTA": return a - st[0], [a]
     if cname == "CHANGE": return (1.0 if a > st[0] else (-1.0 if a < st[0] else 0.0)), [a]
-    if cname == "COUNTER":
-        c, r = st[0], v[2] - v[1]
-        if r <= 0: c = v[1]
-        elif c < v[1] or c >= v[2]:
-            t = _fmod(c - v[1], r)
-            c = v[1] + (t + r if t < 0 else t)
-        return c, [c + a]
+    if cname == "COUNTER":                     # telt op en geeft meteen de nieuwe stand; toestand = afstand tot min; reset > 0: naar min
+        t, r = st[0], f32(v[2] - v[1])
+        if v[3] > 0 or not r > 0:
+            t = 0.0
+        else:
+            t = f32(t + a)
+            if not (0 <= t < r):
+                t = _fmod(t, r)
+                t = f32(t + r) if t < 0 else t
+                if not (0 <= t < r): t = 0.0
+        return f32(v[1] + t), [t]
     if cname == "SAH":
         x = v[1] if a != 0 else st[0]
         return x, [x]
