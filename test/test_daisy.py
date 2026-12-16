@@ -600,7 +600,7 @@ def test_patch_in_meta():
     meta[PATCH_OFF:PATCH_OFF + len(pk)] = pk
     send_meta(h, bytes(meta))
     h.events.clear(); h.send(proto.msg_save()); h.poll(3000)
-    ok("SAVE met 16 kB meta", h.of("SAVED") and h.flash > 16384, str(h.flash))
+    ok("SAVE met de patch in de meta: het beeld neemt de meta tot de laatste gebruikte byte", h.of("SAVED") and PATCH_OFF + len(pk) < h.flash < 16384, str(h.flash))
     h.cmd("REBOOT")
     d = get_dump(h)
     ok("dump stuurt de meta maar tot de laatste gebruikte byte", sum(len(proto.decode_dump(pl)[1][1]) for pl in h.of("DUMP") if proto.decode_dump(pl)[0] == proto.DUMP_META) < 2 * PATCH_OFF)
@@ -1426,6 +1426,157 @@ def test_overload():
     h.close()
 
 
+def test_host():
+    """ng::Host (NodeGraphHost.h): MIDI in voor het blok en uit erna, de editorring, en de overbelastingsmodi met een nepklok."""
+    g = Graph()
+    g.connect(g.add_node("adc", [0], (0, 0)), g.add_node("dac", [0], (0, 40)), 0)
+    g.connect(g.add_node("midi.cc", [0, 1], (100, 0)), g.add_node("dac", [1], (100, 40)), 0)
+    g.connect(g.add_node("adc", [1], (200, 0)), g.add_node("midi.ccout", [2, 7], (200, 40)), 0)
+    h = Harness7()
+    dev, _ = connect(h)
+    c = dev.compile(g)
+    # het programma via de ring van de Host (zoals de USB-interrupt) en host.loop (feed + poll)
+    for f in dev.frames(c):
+        h.cmd("HRX " + f.hex())
+    h.cmd("HLOOP 1")
+    ok("Host: programma via rx + loop", h.plen == len(c.program), str((h.plen, len(c.program))))
+    ramp = [float(i) for i in range(8)]
+    h.adc(0, ramp); h.adc(1, [0.5])
+
+    def hrun(n, us):
+        h.misc.clear(); h.cmd(f"HRUN {n} {us}")
+        hp = [m for m in h.misc if m.startswith("HP")]
+        return [list(x) for x in h.out], bytes.fromhex(hp[-1][3:]) if hp and len(hp[-1]) > 3 else b""
+
+    h.cmd("HMIN b0017f")
+    out, sent = hrun(8, 100)
+    ok("Host: MIDI in telt al in hetzelfde blok", out[1] == [1.0] * 8, str(out[1]))
+    ok("Host: audio gewoon door", out[0] == ramp, str(out[0]))
+    ok("Host: MIDI uit na het blok", sent == bytes([0xB2, 7, 64]), sent.hex())
+    out, sent = hrun(8, 100)
+    ok("Host: niets nieuws, niets verstuurd", sent == b"", sent.hex())
+    h.cmd("HROOM 2"); h.adc(1, [1.0])
+    out, sent = hrun(8, 100)
+    ok("Host: te weinig ruimte, het bericht wacht", sent == b"", sent.hex())
+    h.cmd("HROOM 100000")
+    out, sent = hrun(8, 100)
+    ok("Host: daarna komt het", sent == bytes([0xB2, 7, 127]), sent.hex())
+    # overbelasting, blok van 8 samples = 166 us; MARK 777 = uitgang niet aangeraakt
+    M = [777.0] * 8
+    def mode(m):
+        h.send(proto.msg_overload(m)); h.cmd("OVLMODE")
+        h.cmd("HLOOP 2"); hrun(8, 10); hrun(8, 10)          # terug naar rust
+    mode(1)
+    a, _ = hrun(8, 500)
+    b, _ = hrun(8, 10)
+    c2, _ = hrun(8, 10)
+    h.cmd("HLOOP 3")
+    d, _ = hrun(8, 10)
+    ok("modus 1: te laat blok telt, dan stilte tot de hoofdlus draaide", a[0] == ramp and b[0] == [0.0] * 8 and c2[0] == [0.0] * 8 and d[0] == ramp, str((a[0], b[0], c2[0], d[0])))
+    mode(2)
+    a, _ = hrun(8, 500)
+    h.adc(0, [9.0])
+    b, _ = hrun(8, 10)
+    h.cmd("HLOOP 4")
+    d, _ = hrun(8, 10)
+    ok("modus 2: het vorige blok herhalen", b[0] == ramp and d[0] == [9.0] * 8, str((b[0], d[0])))
+    h.adc(0, ramp)
+    mode(0)
+    outs = [hrun(8, 500)[0][0] for _ in range(5)]
+    ok("modus 0: 4 te laat doorrekenen, dan overslaan (uitgang onaangeroerd)", outs[:4] == [ramp] * 4 and outs[4] == M, str(outs))
+    mode(3)
+    a, _ = hrun(8, 500)
+    b, _ = hrun(8, 150)
+    half = [0.0, 0.0, 2.0, 2.0, 4.0, 4.0, 6.0, 6.0]
+    ok("modus 3: na een te laat blok halve snelheid", a[0] == ramp and b[0] == half, str((a[0], b[0])))
+    e, _ = hrun(8, 60)
+    f, _ = hrun(8, 10)
+    ok("modus 3: past het op volle snelheid, dan weer normaal", e[0] == half and f[0] == ramp, str((e[0], f[0])))
+    h.cmd("HCLOCK 0")
+    outs = [hrun(8, 5000)[0][0] for _ in range(6)]
+    ok("zonder klok: altijd doorrekenen", outs == [ramp] * 6, str(outs[-1]))
+    h.close()
+
+
+def test_flashstore():
+    """ng::FlashStore: twee vakken met CRC32, opslaan in stappen (een sector wissen of schrijven per poll), alleen wat verandert,
+    bestand tegen stroomuitval; het slanke beeld (alleen cellen die de editor beheert). Nepflash met sectoren van 256 bytes."""
+    g = Graph()
+    ad = g.add_node("adc", [0], (0, 0)); k = g.add_node("knob", [0, 1], (100, 0)); m = g.add_node("*", [], (0, 40))
+    g.connect(ad, m, 0); g.connect(k, m, 1); g.connect(m, g.add_node("dac", [0], (0, 80)), 0)
+    ph = g.add_node("phasor", [], (200, 0)); g.connect(g.add_node("const", [100], (200, -40)), ph, 0)
+    g.connect(ph, g.add_node("dac", [1], (200, 80)), 0)
+    g.nodes[k]["val"] = 0.5
+    h = Harness7()
+    base = 512
+
+    def stat():
+        h.misc.clear(); h.cmd("FSSTAT"); h.cmd("FSSLOT")
+        st = [m for m in h.misc if m.startswith("FSSTAT")][-1].split()
+        sl = [m for m in h.misc if m.startswith("FSSLOT")][-1].split()
+        return int(st[1]), int(st[2]), int(sl[1]), int(sl[2])
+
+    def save(max_polls=1000, stop_after=None):
+        """SAVE en poll tot SAVED (of tot stop_after polls: 'stroom eraf'). -> (polls, gelukt)."""
+        h.events.clear(); h.send(proto.msg_save())
+        for n in range(1, max_polls + 1):
+            h.poll(10 + n)
+            if h.of("SAVED") or h.errors():
+                return n, bool(h.of("SAVED"))
+            if stop_after is not None and n >= stop_after:
+                return n, False
+        return max_polls, False
+
+    h.misc.clear(); h.cmd("FSPOKE 10 42"); h.cmd(f"FSBEGIN {base}")
+    ok("FlashStore: lege flash, niets geladen", "FSB 0" in h.misc, str(h.misc))
+    dev, _ = connect(h)
+    c = dev.compile(g); h.send_all(dev.frames(c))
+    h.adc(0, [2.0])
+    h.run(48)
+    stat()
+    polls, good = save()
+    e, w, slot, seq = stat()
+    ok("SAVE in stappen: SAVED, hooguit een wis- of schrijfactie per poll", good and e > 0 and e == w and polls >= e + w, str((polls, e, w)))
+    ok("SAVE: eerste vak, volgnummer 1", (slot, seq) == (0, 1), str((slot, seq)))
+    h.misc.clear(); h.cmd("FSPEEK 10")
+    ok("SAVE: flash voor base blijft staan", "FSPEEK 42" in h.misc, str(h.misc))
+    first = e
+    h.run(480)                                   # de phasor loopt door: toestand verandert, het beeld niet
+    polls, good = save()
+    e, w, slot, seq = stat()
+    ok("SAVE zonder wijziging (toestand loopt): niets geschreven", good and (e, w) == (0, 0) and (slot, seq) == (0, 1), str((e, w, slot, seq)))
+    h.send(proto.msg_mem_write(c.out_cell[k], [0.25]))   # de knop draaien (zoals de editor)
+    polls, good = save()
+    e, w, slot, seq = stat()
+    ok("SAVE na een draaiknop: ander vak, volgnummer 2", good and (slot, seq) == (1, 2), str((slot, seq)))
+    ok("eerste keer in vak B: alles schrijven", e == first, str((e, first)))
+    h.send(proto.msg_mem_write(c.out_cell[k], [0.75]))
+    polls, good = save()
+    e, w, slot, seq = stat()
+    ok("SAVE na een draaiknop in een beschreven vak: alleen kop- en celsector", good and (slot, seq) == (0, 3) and 1 <= e <= 2, str((e, slot, seq)))
+    h.misc.clear(); h.cmd(f"FSREBOOT {base}"); h.cmd("FSSLOT")
+    out = h.run(4)
+    ok("na herstart: nieuwste vak (knop 0.75) geladen", h.booted and out[0] == [1.5] * 4 and "FSSLOT 0 3" in h.misc, str((h.booted, out[0], h.misc)))
+    ok("na herstart: toestand (phasor) begint op 0", out[1][0] < 0.005, str(out[1]))
+    # beschadigd nieuwste vak (A, 0.75): het andere (B, 0.25) laadt
+    h.cmd(f"FSPOKE {base + 40} 0"); h.cmd(f"FSPOKE {base + 41} 0")
+    h.misc.clear(); h.cmd(f"FSREBOOT {base}"); h.cmd("FSSLOT")
+    out = h.run(4)
+    ok("beschadigd vak A: vak B (knop 0.25) laadt", h.booted and out[0] == [0.5] * 4 and "FSSLOT 1 2" in h.misc, str((h.booted, out[0], h.misc)))
+    connect(h)
+    h.send(proto.msg_mem_write(c.out_cell[k], [0.6]))
+    polls, good = save()
+    e, w, slot, seq = stat()
+    ok("daarna opslaan: in het beschadigde vak A, volgnummer 3", good and (slot, seq) == (0, 3), str((slot, seq)))
+    # stroom eraf midden in een SAVE (naar vak B): dat vak is ongeldig, de vorige patch (A, 0.6) laadt
+    h.send(proto.msg_mem_write(c.out_cell[k], [0.1]))
+    polls, good = save(stop_after=2)
+    h.misc.clear(); h.cmd(f"FSREBOOT {base}"); h.cmd("FSSLOT")
+    out = h.run(4)
+    ok("stroom eraf tijdens SAVE: vorige patch (0.6) laadt", not good and h.booted and all(close(x, 1.2) for x in out[0]) and "FSSLOT 0 3" in h.misc, str((good, h.booted, out[0], h.misc)))
+    h.close()
+
+
 def test_block_core():
     """Blokuitvoering in de kern, met bytecode met de hand: tijdelijke buffers (ingang 0xFF00 + id, uitgang in de ob-byte),
     eilanden (ob bit 7: samen per sample) en de controles. De compiler gebruikt dit pas in stap 2."""
@@ -1581,7 +1732,7 @@ def test_block_diff(n_graphs=40):
 
 
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_recall_consts, test_sysex, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_block_core, test_block_diff):
+    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_recall_consts, test_sysex, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_host, test_flashstore, test_block_core, test_block_diff):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

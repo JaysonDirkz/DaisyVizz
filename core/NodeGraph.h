@@ -6,9 +6,12 @@
 //   3. in je audio-callback:  ng.process(in, out, size);                   (10 in, 10 uit)
 //   4. in je hoofdlus:        ng.feed(bytes, n) voor alles wat uit USB/UART komt, en ng.poll(System::GetNow());
 //   5. MIDI: ng.midiIn(...) voor elk bericht dat jij ontvangt; while (ng.midiOut(msg)) { stuur msg }
+// Of laat stap 3-5, opslaan en de overbelastingsmodi over aan NodeGraphHost.h (Host en FlashStore, zonder libDaisy).
 //
-// Threads: process() mag in de audio-interrupt draaien, al het andere in je hoofdlus (feed/poll/midiIn/midiOut mogen
-// niet tegelijk met elkaar draaien). Een nieuw programma wordt in de ongebruikte buffer opgebouwd en tussen twee
+// Threads: process() mag in de audio-interrupt draaien, feed/poll in je hoofdlus (niet tegelijk met elkaar). midiIn,
+// midiOut en sysexOut horen bij elkaar: of allemaal in de hoofdlus, of allemaal in de audio-callback (midiIn voor process(),
+// midiOut/sysexOut erna; dan gaat een bericht dat binnenkomt in hetzelfde blok mee). Ze delen met feed/poll alleen dingen die
+// daar tegen kunnen (een LEARN-verzoek, tellers die alleen oplopen). Een nieuw programma wordt in de ongebruikte buffer opgebouwd en tussen twee
 // audioblokken omgezet, dus er valt geen audio weg bij het patchen; de toestand (filters, fases) blijft behouden.
 #pragma once
 #include <stddef.h>
@@ -18,8 +21,8 @@
 
 namespace ng {
 
-// grootste opslagbeeld (ca. 28,7 kB: programma, alle cellen en de meta-ruimte met de complete patch van de editor)
-constexpr size_t kBlobMax = 16 + NG_MAX_PROG + NG_MAX_CELLS * 4 + NG_META_BYTES + 1;
+// grootste opslagbeeld (ca. 29 kB: programma, cellen, meta met de complete patch van de editor); meestal veel kleiner, zie serialize()
+constexpr size_t kBlobMax = 16 + NG_MAX_PROG + NG_MAX_CELLS / 8 + NG_MAX_CELLS * 4 + NG_META_BYTES + 1;
 constexpr int kAudioIn = NG_NADC;     // 10
 constexpr int kAudioOut = NG_NDAC;    // 10
 
@@ -27,6 +30,10 @@ constexpr int kAudioOut = NG_NDAC;    // 10
 typedef bool (*WriteFn)(const uint8_t* data, size_t len, void* user);
 // Bewaar de blob (permanent: QSPI-flash, SD, ...). true = gelukt. Laad hem bij het opstarten terug met deserialize().
 typedef bool (*SaveFn)(const uint8_t* blob, size_t len, void* user);
+// Optioneel: opslaan in stappen. Dan begint SaveFn het alleen (true = begonnen) en roept poll() dit aan tot het klaar is:
+// 0 = nog bezig, 1 = klaar, -1 = mislukt. Tussen twee stappen gaat de rest van poll() door (meters, waarden naar de editor).
+// De blob blijft zolang ongewijzigd staan.
+typedef int (*SaveStepFn)(void* user);
 // Profiler: zet je steekproeftimer aan (true) of uit (false). Wordt in de hoofdlus aangeroepen (vanuit feed()).
 typedef void (*ProfilerFn)(bool on);
 
@@ -43,7 +50,7 @@ class NodeGraph {
 
   void init(float sampleRate);                       // roep voor de eerste process() aan
   void setWriter(WriteFn fn, void* user = nullptr) { write_ = fn; write_user_ = user; }
-  void setSaver(SaveFn fn, void* user = nullptr) { save_ = fn; save_user_ = user; }
+  void setSaver(SaveFn fn, void* user = nullptr, SaveStepFn step = nullptr) { save_ = fn; save_user_ = user; saveStep_ = step; }
   // Optioneel: de profiler (rekentijd per box, PROFILE). De kern roept `fn(true)` aan als de editor hem aanzet en `fn(false)` bij uit;
   // zet dan een timer aan die profileSample() zo'n 20000 keer per seconde aanroept, met een hogere interruptprioriteit dan de audio
   // (anders ziet hij nooit wat process() doet). Kies een frequentie die geen veelvoud van de bloksnelheid is (bijv. 19997 Hz).
@@ -54,7 +61,7 @@ class NodeGraph {
   // Optioneel: wat de audio doet als de patch te zwaar is (een blok rekent langer dan het duurt) kiest de editor (OVERLOAD):
   // 0 = gewoon doorrekenen (rafelig), 1 = een blok overslaan met stilte, 2 = overslaan en het vorige blok herhalen,
   // 3 = halve snelheid. De kern bewaart alleen de keuze (ook in het opslagbeeld); jouw audio-callback doet het werk
-  // (zie projects/seed_mch_node/main.cpp). Zonder setOverloadModes(true) weigert de kern OVERLOAD.
+  // (ng::Host in NodeGraphHost.h doet het). Zonder setOverloadModes(true) weigert de kern OVERLOAD.
   void setOverloadModes(bool on) { ovlOn_ = on; }
   uint8_t overloadMode() const { return ovl_; }
 
@@ -74,11 +81,14 @@ class NodeGraph {
   bool midiOut(uint8_t msg[3]);                              // true als er een bericht klaarstond (3 bytes: status, d1, d2)
   size_t sysexOut(uint8_t* buf, size_t cap);                 // een compleet sysex-bericht (F0 ... F7) of 0; cap >= kSysexMax is altijd genoeg
   static constexpr size_t kSysexMax = 256;                   // langste sysex-bericht, met F0 en F7 (midi.sysexoutbuf, midi.sysexout)
-  bool learning() const { return learn_; }                   // een LEARN van de editor wacht op het volgende bericht
+  bool learning() const { uint8_t r = learnReq_; return r ? r > 1 : learn_; }   // een LEARN van de editor wacht op het volgende bericht
 
   // ---- permanent geheugen ---------------------------------------------------------
   size_t serialize(uint8_t* buf, size_t cap) const;          // 0 als cap te klein is; kBlobMax bytes is altijd genoeg
   bool deserialize(const uint8_t* buf, size_t len);          // false bij een ongeldig of ander-versie beeld (de graph blijft dan leeg)
+  uint8_t* blobBuffer();                                     // werkbuffer van kBlobMax bytes (SAVE gebruikt hem): om een beeld in te
+                                                             // laden voor deserialize(), alleen in de hoofdlus
+  float sampleRate() const { return sr_; }
 
   // ---- directe toegang (tests, eigen UI) ----------------------------------------------
   float cell(int i) const { return m_[i]; }
@@ -118,7 +128,7 @@ class NodeGraph {
   void stepDump();
   void stepProfile(uint32_t now);
   bool sendCells();
-  void sendStats();
+  bool sendStats();
   void trackPeaks(const float* const* in, float* const* out, size_t n);
   // de pool
   struct Region { uint32_t a, n; };                         // woorden [a, a+n)
@@ -153,6 +163,7 @@ class NodeGraph {
   // F0, m[0..] als bytes tot de eerste negatieve waarde, F7; false als het niet past. Met copy: precies n bytes (negatief = 0),
   // en de verstuurde bytes komen in copy[0..n) (modus verandering)
   bool pushSysex(const float* m, uint32_t n, float* copy = nullptr);
+  void learnStart();                                                    // LEARN-verzoek van feed() overnemen (MIDI-kant)
   void learnMsg(uint8_t kind, uint8_t ch, uint8_t d1, bool nrpnPart);   // LEARN: meldt het eerste passende bericht
   void nrpnCC(uint8_t ch, uint8_t d1, uint8_t d2);         // CC 99/98/101/100/6/38: NRPN-parser per kanaal
   int nrpnFind(uint32_t key, bool insert);                 // slot in nrpn_ (of -1)
@@ -216,7 +227,9 @@ class NodeGraph {
   uint8_t* mem_[2];                        // de pool: 0 snel (intern RAM), 1 groot (SDRAM)
   uint32_t memW_[2];                       // grootte in woorden
   volatile float inPk_[kAudioIn], outPk_[kAudioOut];   // piek per kanaal sinds het laatste ACTIVITY-bericht
-  volatile uint8_t midiInN_, midiOutN_;                  // aantal MIDI-berichten sinds het laatste ACTIVITY-bericht (verzadigt op 255)
+  // aantal MIDI-berichten in/uit: alleen de MIDI- of audio-kant telt op; poll() stuurt het verschil met wat hij al meldde
+  volatile uint32_t midiInTot_ = 0, midiOutTot_ = 0;
+  uint32_t midiInSent_ = 0, midiOutSent_ = 0;
   uint32_t lastAct_;
   float invSr_;
   float sr_;
@@ -236,7 +249,14 @@ class NodeGraph {
   uint32_t tick0_ = 0;                     // ticks_ bij de eerste sample van het stuk
   float tmp_[NG_TMP_BUFS][NG_BLOCK_MAX];    // tijdelijke buffers: een draad tussen boxes die per blok rekenen
   float junk_[NG_BLOCK_MAX];               // kernels met toestand zonder lezer in het blok schrijven hierheen (een lus, geen test)
-  uint8_t lastIn_[3], lastSeq_;            // laatst ontvangen bericht en volgnummer, voor de editor (ACTIVITY)
+  volatile uint8_t lastIn_[3], lastSeq_;   // laatst ontvangen bericht en volgnummer, voor de editor (ACTIVITY)
+  bool savedSend_ = false;                 // SAVED moet nog naar de editor (USB was bezig)
+  bool saving_ = false;                    // opslaan in stappen loopt (SaveStepFn)
+  SaveStepFn saveStep_ = nullptr;
+  // cellen die de editor beheert (MEM_WRITE zonder toestandsvlag: constanten, standen van knoppen/sliders/numboxen, triggers):
+  // alleen die gaan in het opslagbeeld. De rest is toestand (fases, tellers) of wordt elke sample opnieuw berekend; die begint na een herstart op 0.
+  uint8_t keep_[NG_MAX_CELLS / 8];
+  volatile uint8_t learnReq_ = 0;          // LEARN-commando (feed): modus + 1; de MIDI-kant neemt het over bij het volgende bericht
   volatile uint8_t lastOut_[3], lastOutSeq_;   // laatst verzonden bericht en volgnummer (gezet in de audio-interrupt)
   volatile bool learn_;
   volatile bool learnNrpn_;                // LEARN 2: wacht alleen op een NRPN (CC 99/98 + 6/38), geen losse CC/noot/bend

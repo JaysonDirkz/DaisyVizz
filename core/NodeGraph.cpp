@@ -108,6 +108,7 @@ static_assert((NG_POOL_BIG_BYTES) % 8 == 0 && ((uint64_t)(NG_POOL_FAST_BYTES) + 
 alignas(8) static uint8_t g_poolFast[NG_POOL_FAST_BYTES];
 // het opslagbeeld voor SAVE: alleen in de hoofdlus gebruikt, dus mag het in de (tragere) SDRAM
 static uint8_t g_blob[kBlobMax] NG_POOL_ATTR;
+uint8_t* NodeGraph::blobBuffer() { return g_blob; }
 alignas(8) static uint8_t g_poolBig[(NG_POOL_BIG_BYTES) > 0 ? (NG_POOL_BIG_BYTES) : 8] NG_POOL_ATTR;
 
 NodeGraph::NodeGraph()
@@ -127,7 +128,6 @@ NodeGraph::NodeGraph()
   lastOutSeq_ = 0;
   for (int i = 0; i < kAudioIn; i++) inPk_[i] = 0.0f;
   for (int i = 0; i < kAudioOut; i++) outPk_[i] = 0.0f;
-  midiInN_ = midiOutN_ = 0;
   plen_[0] = plen_[1] = 0; dlen_[0] = dlen_[1] = 0; clen_[0] = clen_[1] = 0; dctl_[0] = dctl_[1] = 0;
   dfirst_[0] = dfirst_[1] = 0;
   ninstr_[0] = ninstr_[1] = nctl_[0] = nctl_[1] = 0;
@@ -145,6 +145,7 @@ NodeGraph::NodeGraph()
   memset(chan_, 0, sizeof chan_);
   memset((void*)nrpn_, 0, sizeof nrpn_);
   memset(learnedMsg_, 0, sizeof learnedMsg_);
+  memset(keep_, 0, sizeof keep_);
 }
 
 void NodeGraph::init(float sampleRate) {
@@ -264,6 +265,7 @@ void NodeGraph::reset() {
   watch_ = 0;
   sweep_ = 0;
   for (int i = 0; i < NG_MAX_CELLS; i++) m_[i] = 0;
+  memset(keep_, 0, sizeof keep_);          // de editor schrijft daarna alles opnieuw
 }
 
 // ---- verbinding: binnenkomend ------------------------------------------------
@@ -322,12 +324,10 @@ void NodeGraph::handleFrame(uint8_t* data, size_t len) {
       }
       break;
     case NG_CMD_LEARN:
+      // niet hier zelf zetten: midiIn() kan in een interrupt draaien en midden in een learn zitten. Het verzoek gaat
+      // mee met het volgende bericht (zonder bericht valt er ook niets te leren); zie learnStart()
       if (plen != 1) { sendError(NG_ERR_BAD_LEN, 0); break; }
-      learned_ = false;
-      learnNrpn_ = p[0] == 2;              // 1: CC, noot of bend; 2: alleen NRPN; 3: alles (een NRPN als NRPN)
-      learnAny_ = p[0] == 3;
-      learnHeld_ = -1;
-      learn_ = p[0] != 0;
+      learnReq_ = (uint8_t)(p[0] + 1);
       break;
     default: sendError(NG_ERR_BAD_CMD, data[0]);
   }
@@ -366,10 +366,16 @@ void NodeGraph::cmdPing() {
 
 void NodeGraph::cmdMemWrite(const uint8_t* p, size_t len) {
   if (len < 3) { sendError(NG_ERR_BAD_LEN, 0); return; }
-  unsigned addr = rd16(p), n = p[2];                     // [adres u16][n][n x float32]
+  // [adres u16][n][n x float32]; bit 7 van n (versie 25): toestand, alleen een beginwaarde -> niet in het opslagbeeld
+  unsigned addr = rd16(p), n = p[2] & 0x7Fu;
+  const bool keep = !(p[2] & 0x80u);
   if (n == 0 || len != 3 + 4 * n) { sendError(NG_ERR_BAD_LEN, 0); return; }
   if (addr + n > NG_MAX_CELLS) { sendError(NG_ERR_BAD_ADDR, (uint16_t)addr); return; }
-  for (unsigned i = 0; i < n; i++) m_[addr + i] = rdf(p + 3 + 4 * i);
+  for (unsigned i = 0; i < n; i++) {
+    m_[addr + i] = rdf(p + 3 + 4 * i);
+    const uint8_t bit = (uint8_t)(1u << ((addr + i) & 7));
+    if (keep) keep_[(addr + i) >> 3] |= bit; else keep_[(addr + i) >> 3] &= (uint8_t)~bit;
+  }
 }
 
 void NodeGraph::cmdProgWrite(const uint8_t* p, size_t len) {
@@ -567,10 +573,12 @@ bool NodeGraph::sendCells() {
   return true;
 }
 
-void NodeGraph::sendStats() {
+bool NodeGraph::sendStats() {
   uint8_t b[9];
   b[0] = NG_PROTOCOL_VERSION; wr16(b + 1, stats.overruns); wr16(b + 3, stats.max_load_us); wr16(b + 5, plen_[active_]); wr16(b + 7, (uint16_t)blk_);
-  if (send(NG_EVT_STATS, b, 9)) { stats.max_load_us = 0; stats.overruns = 0; }   // beide per STATS-periode
+  if (!send(NG_EVT_STATS, b, 9)) return false;
+  stats.max_load_us = 0; stats.overruns = 0;               // beide per STATS-periode
+  return true;
 }
 
 // Dump van de huidige graph naar de PC: een bericht per aanroep waar de verzendbuffer ruimte voor heeft.
@@ -625,24 +633,35 @@ void NodeGraph::poll(uint32_t now) {
     uint8_t b[4] = {learnedMsg_[0], learnedMsg_[1], learnedMsg_[2], learnedMsg_[3]};
     if (send(NG_EVT_LEARNED, b, learnedLen_)) learned_ = false;
   }
-  if (saveReq_ && !patching_) {
+  if (saving_) {                                         // opslaan in stappen: een stap per poll(), de rest van poll() loopt door
+    const int r = saveStep_(save_user_);
+    if (r) {
+      saving_ = false;
+      if (r > 0) savedSend_ = true; else sendError(NG_ERR_BAD_CMD, NG_CMD_SAVE);
+    }
+  } else if (saveReq_ && !patching_) {
     size_t n = serialize(g_blob, sizeof g_blob);
     bool ok = n && save_ && save_(g_blob, n, save_user_);
     saveReq_ = false;
-    if (ok) { uint8_t one = 1; send(NG_EVT_SAVED, &one, 1); }
-    else sendError(NG_ERR_BAD_CMD, NG_CMD_SAVE);
+    if (!ok) sendError(NG_ERR_BAD_CMD, NG_CMD_SAVE);
+    else if (saveStep_) saving_ = true;
+    else savedSend_ = true;
   }
+  if (savedSend_) { uint8_t one = 1; if (send(NG_EVT_SAVED, &one, 1)) savedSend_ = false; }   // opnieuw tot USB hem aanneemt
   stepDump();
   stepProfile(now);
   if (watch_ && (uint32_t)(now - lastCells_) >= cellsDivMs) {
     if (sendCells()) lastCells_ = now;
   }
-  if ((uint32_t)(now - lastStats_) >= 1000) { lastStats_ = now; sendStats(); }
+  // pas als hij echt weg is de klok verzetten: met CELLS elke ms is USB vaak net bezig, en dan bleef STATS anders steeds weg
+  if ((uint32_t)(now - lastStats_) >= 1000 && sendStats()) lastStats_ = now;
   if ((uint32_t)(now - lastAct_) >= 50) {                // audio- en MIDI-activiteit voor de meters in de editor (20 keer per seconde)
     uint8_t b[kAudioIn + kAudioOut + 10];
     for (int i = 0; i < kAudioIn; i++) { float v = inPk_[i] * 255.0f; b[i] = v >= 255.0f ? 255 : (uint8_t)v; }
     for (int i = 0; i < kAudioOut; i++) { float v = outPk_[i] * 255.0f; b[kAudioIn + i] = v >= 255.0f ? 255 : (uint8_t)v; }
-    b[kAudioIn + kAudioOut] = midiInN_; b[kAudioIn + kAudioOut + 1] = midiOutN_;
+    const uint32_t ti = midiInTot_, to = midiOutTot_;     // een keer lezen: de MIDI-/audio-kant telt intussen misschien door
+    b[kAudioIn + kAudioOut] = (uint8_t)(ti - midiInSent_ < 255 ? ti - midiInSent_ : 255);
+    b[kAudioIn + kAudioOut + 1] = (uint8_t)(to - midiOutSent_ < 255 ? to - midiOutSent_ : 255);
     // het laatst ontvangen MIDI-bericht (de editor toont het) en een volgnummer, zodat hij ziet of er iets nieuws kwam
     b[kAudioIn + kAudioOut + 2] = lastIn_[0]; b[kAudioIn + kAudioOut + 3] = lastIn_[1]; b[kAudioIn + kAudioOut + 4] = lastIn_[2];
     b[kAudioIn + kAudioOut + 5] = lastSeq_;
@@ -654,7 +673,7 @@ void NodeGraph::poll(uint32_t now) {
       lastAct_ = now;
       for (int i = 0; i < kAudioIn; i++) inPk_[i] = 0.0f;
       for (int i = 0; i < kAudioOut; i++) outPk_[i] = 0.0f;
-      midiInN_ = midiOutN_ = 0;
+      midiInSent_ = ti; midiOutSent_ = to;
     }
   }
 }
@@ -704,29 +723,45 @@ void NodeGraph::stepProfile(uint32_t now) {
 }
 
 // ---- permanent geheugen --------------------------------------------------------------
-// Beeld: [0xB8][versie][ntypes][plen u16][watch u16][div u16][blokdeel u16][overbelasting u8][pad..16][programma][cellen x4][meta][crc8]
+// Beeld: [0xB9][versie][ntypes][plen u16][watch u16][div u16][blokdeel u16][overbelasting u8][metalengte u16][aantal cellen u16]
+//        [programma][bitmap van de bewaarde cellen, 256 bytes][hun waarden x4][meta tot de laatste gebruikte byte][crc8]
+// Alleen de cellen die de editor beheert (keep_) en alleen de gebruikte meta: meestal een paar kB in plaats van 29 kB, en een
+// sequencer die loopt verandert het beeld niet (zijn toestand gaat er niet in).
 size_t NodeGraph::serialize(uint8_t* buf, size_t cap) const {
   const uint8_t a = active_;
   const size_t plen = plen_[a];
-  const size_t total = 16 + plen + NG_MAX_CELLS * 4 + NG_META_BYTES + 1;
+  unsigned ncell = 0;
+  for (int i = 0; i < NG_MAX_CELLS; i++) ncell += (keep_[i >> 3] >> (i & 7)) & 1;
+  unsigned mlen = NG_META_BYTES;
+  while (mlen > 0 && meta_[mlen - 1] == 0) mlen--;
+  const size_t total = 16 + plen + sizeof keep_ + 4 * ncell + mlen + 1;
   if (cap < total) return 0;
   memset(buf, 0, 16);
-  buf[0] = 0xB8; buf[1] = NG_PROTOCOL_VERSION; buf[2] = NG_NTYPES;
+  buf[0] = 0xB9; buf[1] = NG_PROTOCOL_VERSION; buf[2] = NG_NTYPES;
   wr16(buf + 3, (uint16_t)plen); wr16(buf + 5, watch_); wr16(buf + 7, cellsDivMs); wr16(buf + 9, clen_[a]); buf[11] = ovl_;
+  wr16(buf + 12, (uint16_t)mlen); wr16(buf + 14, (uint16_t)ncell);
   uint8_t* q = buf + 16;
   memcpy(q, prog_[a], plen); q += plen;
-  for (int i = 0; i < NG_MAX_CELLS; i++, q += 4) wrf(q, m_[i]);
-  memcpy(q, meta_, NG_META_BYTES); q += NG_META_BYTES;
+  memcpy(q, keep_, sizeof keep_); q += sizeof keep_;
+  for (int i = 0; i < NG_MAX_CELLS; i++)
+    if ((keep_[i >> 3] >> (i & 7)) & 1) { wrf(q, m_[i]); q += 4; }
+  memcpy(q, meta_, mlen); q += mlen;
   *q = crc8(buf, total - 1);
   return total;
 }
 
 bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
-  if (len < 16 + 1 || buf[0] != 0xB8 || buf[1] != NG_PROTOCOL_VERSION || buf[2] != NG_NTYPES) return false;
-  size_t plen = rd16(buf + 3);
-  if (plen > NG_MAX_PROG || rd16(buf + 5) > NG_OUT_CELLS) return false;
-  size_t total = 16 + plen + NG_MAX_CELLS * 4 + NG_META_BYTES + 1;
+  if (len < 16 + 1 || buf[0] != 0xB9 || buf[1] != NG_PROTOCOL_VERSION || buf[2] != NG_NTYPES) return false;
+  size_t plen = rd16(buf + 3), mlen = rd16(buf + 12), ncell = rd16(buf + 14);
+  if (plen > NG_MAX_PROG || rd16(buf + 5) > NG_OUT_CELLS || mlen > NG_META_BYTES || ncell > NG_MAX_CELLS) return false;
+  size_t total = 16 + plen + sizeof keep_ + 4 * ncell + mlen + 1;
   if (len < total || crc8(buf, total - 1) != buf[total - 1]) return false;
+  {
+    const uint8_t* bits = buf + 16 + plen;
+    unsigned count = 0;
+    for (int i = 0; i < NG_MAX_CELLS; i++) count += (bits[i >> 3] >> (i & 7)) & 1;
+    if (count != ncell) return false;
+  }
   uint16_t at; uint8_t code;
   const uint16_t ctl = rd16(buf + 9);
   if (!validate(buf + 16, plen, ctl, &at, &code)) return false;
@@ -741,8 +776,11 @@ bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
   decode(other);
   startNew(other);
   const uint8_t* q = buf + 16 + plen;
-  for (int i = 0; i < NG_MAX_CELLS; i++, q += 4) m_[i] = rdf(q);
-  memcpy(meta_, q, NG_META_BYTES);
+  memcpy(keep_, q, sizeof keep_); q += sizeof keep_;
+  for (int i = 0; i < NG_MAX_CELLS; i++)                 // bewaarde cellen terug, de rest (toestand) begint op 0
+    if ((keep_[i >> 3] >> (i & 7)) & 1) { m_[i] = rdf(q); q += 4; } else m_[i] = 0.0f;
+  memset(meta_, 0, NG_META_BYTES);
+  memcpy(meta_, q, mlen);
   watch_ = rd16(buf + 5); sweep_ = 0; patching_ = false;
   if (div) cellsDivMs = div;
   ovl_ = buf[11] <= 3 ? buf[11] : 0;
@@ -756,7 +794,7 @@ void NodeGraph::pushMidiOut(uint8_t a, uint8_t b, uint8_t c) {
   if (nw == mo_r_) return;                                // vol: verlies liever een bericht dan de audio te blokkeren
   mo_[w][0] = a; mo_[w][1] = b; mo_[w][2] = c;
   mo_w_ = nw;
-  if (midiOutN_ < 255) midiOutN_ = (uint8_t)(midiOutN_ + 1);
+  midiOutTot_ = midiOutTot_ + 1;
   lastOut_[0] = a; lastOut_[1] = b; lastOut_[2] = c;     // voor de editor (ACTIVITY)
   lastOutSeq_ = (uint8_t)(lastOutSeq_ + 1);
 }
@@ -792,7 +830,7 @@ bool NodeGraph::pushSysex(const float* m, uint32_t n, float* copy) {
   }
   so_[at] = 0xF7; at = (uint16_t)((at + 1) & mask);
   so_w_ = at;
-  if (midiOutN_ < 255) midiOutN_ = (uint8_t)(midiOutN_ + 1);
+  midiOutTot_ = midiOutTot_ + 1;
   lastOut_[0] = 0xF0; lastOut_[1] = b0; lastOut_[2] = b1;   // voor de editor (ACTIVITY): F0 en de eerste twee bytes
   lastOutSeq_ = (uint8_t)(lastOutSeq_ + 1);
   return true;
@@ -831,7 +869,8 @@ void NodeGraph::midiIn(const uint8_t* bytes, size_t len) {
 void NodeGraph::midiMsg(uint8_t status, uint8_t d1, uint8_t d2) {
   if (status < 0x80 || status >= 0xF0) return;            // alleen kanaalberichten
   uint8_t kind = status & 0xF0, ch = status & 15;
-  if (midiInN_ < 255) midiInN_ = (uint8_t)(midiInN_ + 1);
+  if (learnReq_) learnStart();
+  midiInTot_ = midiInTot_ + 1;
   lastIn_[0] = status; lastIn_[1] = d1; lastIn_[2] = d2;
   lastSeq_ = (uint8_t)(lastSeq_ + 1);
   {                                                        // ruw, zoals ontvangen, voor midi.in; vol: dit bericht valt weg
@@ -868,6 +907,17 @@ void NodeGraph::midiMsg(uint8_t status, uint8_t d1, uint8_t d2) {
       c.note = c.stack[c.depth - 1];                      // terug naar de vorige ingedrukte noot
     }
   }
+}
+
+// LEARN-verzoek van feed() overnemen (aan de MIDI-kant, zodat het nooit midden in een learnMsg() verandert).
+void NodeGraph::learnStart() {
+  const uint8_t m = (uint8_t)(learnReq_ - 1);
+  learnReq_ = 0;
+  learned_ = false;
+  learnNrpn_ = m == 2;                   // 1: CC, noot of bend; 2: alleen NRPN; 3: alles (een NRPN als NRPN)
+  learnAny_ = m == 3;
+  learnHeld_ = -1;
+  learn_ = m != 0;
 }
 
 // LEARN: het eerste passende bericht melden. Soorten: 0 CC, 1 noot, 2 bend, 3 NRPN (in nrpnCC), 4 kanaal-aftertouch,

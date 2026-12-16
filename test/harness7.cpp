@@ -11,12 +11,21 @@
 //   OVLDECL 1/0      overbelastingsmodi bekend (setOverloadModes) of niet;  OVLMODE   print "OVLMODE <n>" (overloadMode())
 //   REBOOT           nieuwe NodeGraph, deserialize uit het opgeslagen beeld ("BOOT 1/0")
 //   V                print "VAL <cellen>" en "PLEN <n>" (afsluiter)
+// ng::Host en ng::FlashStore (NodeGraphHost.h):
+//   HRUN <n> <us>    host.audio over n samples, het blok "kost" us microseconden (nepklok); uitgangen beginnen op 777 (= niet
+//                    aangeraakt); print OUT-regels en "HP <hex>" (wat er naar de MIDI-poort ging, ook leeg)
+//   HCLOCK 0/1       klok uit/aan (setClock);  HMIN <hex>  bytes in de ontvangst van de MIDI-poort;  HROOM <n>  ruimte in de zendbuffer
+//   HRX <hex>        host.rx (editorbytes);  HLOOP <ms>   host.loop
+//   FSBEGIN <base>   FlashStore (sectoren van 256 bytes, 64 kB nepflash) aansluiten en laden: "FSB 0/1"
+//   FSSTAT           "FSSTAT <wissen> <schrijven>" sinds de vorige FSSTAT;  FSPOKE <off> <v>  een byte in de nepflash zetten
+//   FSSLOT           "FSSLOT <vak> <volgnummer>";  FSPEEK <off>  "FSPEEK <v>";  FSREBOOT <base>  nieuwe graph + host, FlashStore laden ("BOOT 0/1")
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
 #include <new>
 #include "NodeGraph.h"
+#include "NodeGraphHost.h"
 
 static bool serOk = true;
 static std::vector<uint8_t> flash;
@@ -34,10 +43,47 @@ static bool wr(const uint8_t* d, size_t n, void*) {
 static void fakeTimer(bool on) { printf("TIMER %d\n", on ? 1 : 0); }
 static bool sv(const uint8_t* d, size_t n, void*) { flash.assign(d, d + n); printf("FLASH %zu\n", n); return true; }
 
+// ---- Host/FlashStore ----
+static uint32_t hcost = 0, hclock = 0;
+static uint32_t fakeTicks() { hclock += hcost; return hclock; }     // t0 en t1: het verschil is hcost
+struct FakePort : ng::MidiPort {
+  std::vector<uint8_t> in, sent;
+  size_t roomLeft = 1 << 20;
+  size_t read(uint8_t* b, size_t cap) override {
+    size_t n = in.size() < cap ? in.size() : cap;
+    memcpy(b, in.data(), n); in.erase(in.begin(), in.begin() + n); return n;
+  }
+  size_t room() override { return roomLeft; }
+  void write(const uint8_t* b, size_t n) override { sent.insert(sent.end(), b, b + n); roomLeft -= n; }
+};
+static FakePort port;
+struct FakeFlash : ng::Flash {
+  uint8_t m[65536];
+  int erases = 0, writes = 0;
+  FakeFlash() { memset(m, 0xFF, sizeof m); }
+  bool read(uint32_t off, uint8_t* d, uint32_t n) override { if (off + n > sizeof m) return false; memcpy(d, m + off, n); return true; }
+  bool erase(uint32_t off) override { if (off % 256 || off >= sizeof m) return false; memset(m + off, 0xFF, 256); erases++; return true; }
+  bool write(uint32_t off, const uint8_t* s, uint32_t n) override {
+    if (off + n > sizeof m) return false;
+    for (uint32_t i = 0; i < n; i++) m[off + i] &= s[i];             // flash: schrijven kan alleen bits wissen
+    writes++; return true;
+  }
+};
+static FakeFlash fflash;
+static ng::FlashStore<256>* store = nullptr;
+static std::vector<uint8_t> unhex(const char* rest) {
+  static char hex[8000]; std::vector<uint8_t> b;
+  if (sscanf(rest, "%7999s", hex) == 1)
+    for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) { unsigned v; sscanf(hex + i, "%2x", &v); b.push_back((uint8_t)v); }
+  return b;
+}
+
 int main() {
   ng::NodeGraph* g = new ng::NodeGraph();
   g->init(sr); g->setWriter(wr); g->setSaver(sv); g->setProfiler(fakeTimer); g->setOverloadModes(true);
   g->cellsDivMs = 0xFFFF;
+  ng::Host* host = new ng::Host(*g);
+  host->setClock(fakeTicks, 1); host->setMidi(&port);
   char line[8192];
   while (fgets(line, sizeof line, stdin)) {
     char cmd[16] = {0};
@@ -94,10 +140,46 @@ int main() {
     else if (!strcmp(cmd, "PTICK")) { int v; if (sscanf(rest, "%d", &v) == 1) while (v-- > 0) g->profileSample(); }
     else if (!strcmp(cmd, "LEARNING")) { printf("LEARNING %d\n", g->learning() ? 1 : 0); }
     else if (!strcmp(cmd, "REBOOT")) {
-      delete g; g = new ng::NodeGraph();
+      delete host; delete g; g = new ng::NodeGraph();
       g->init(sr); g->setWriter(wr); g->setSaver(sv); g->setProfiler(fakeTimer); g->setOverloadModes(true); g->cellsDivMs = 0xFFFF;
+      host = new ng::Host(*g); host->setClock(fakeTicks, 1); host->setMidi(&port);
       printf("BOOT %d\n", (!flash.empty() && g->deserialize(flash.data(), flash.size())) ? 1 : 0);
-    } else if (!strcmp(cmd, "CORRUPT")) { if (!flash.empty()) flash[flash.size() / 2] ^= 0x55; }
+    } else if (!strcmp(cmd, "HRUN")) {
+      int n = 1; unsigned us = 0; sscanf(rest, "%d %u", &n, &us); hcost = us;
+      std::vector<std::vector<float>> in(10, std::vector<float>(n, 0.f)), out(10, std::vector<float>(n, 777.f));
+      const float* ip[10]; float* op[10];
+      for (int c = 0; c < 10; c++) {
+        for (int i = 0; i < n; i++) in[c][i] = adcLen[c] ? adc[c][i % adcLen[c]] : 0.f;
+        ip[c] = in[c].data(); op[c] = out[c].data();
+      }
+      port.sent.clear();
+      host->audio(ip, op, n);
+      for (int c = 0; c < 10; c++) {
+        printf("OUT %d", c);
+        for (int i = 0; i < n; i++) printf(" %.9g", out[c][i]);
+        printf("\n");
+      }
+      printf("HP "); for (uint8_t b : port.sent) printf("%02x", b); printf("\n");
+    } else if (!strcmp(cmd, "HCLOCK")) { int v; if (sscanf(rest, "%d", &v) == 1) host->setClock(v ? fakeTicks : nullptr, 1); }
+    else if (!strcmp(cmd, "HMIN")) { auto b = unhex(rest); port.in.insert(port.in.end(), b.begin(), b.end()); }
+    else if (!strcmp(cmd, "HROOM")) { unsigned v; if (sscanf(rest, "%u", &v) == 1) port.roomLeft = v; }
+    else if (!strcmp(cmd, "HRX")) { auto b = unhex(rest); host->rx(b.data(), b.size()); }
+    else if (!strcmp(cmd, "HLOOP")) { unsigned ms; if (sscanf(rest, "%u", &ms) == 1) host->loop(ms); }
+    else if (!strcmp(cmd, "FSBEGIN") || !strcmp(cmd, "FSREBOOT")) {
+      unsigned base = 0; sscanf(rest, "%u", &base);
+      const bool reboot = !strcmp(cmd, "FSREBOOT");
+      if (reboot) {
+        delete host; delete g; g = new ng::NodeGraph();
+        g->init(sr); g->setWriter(wr); g->setProfiler(fakeTimer); g->cellsDivMs = 0xFFFF;
+        host = new ng::Host(*g); host->setClock(fakeTicks, 1); host->setMidi(&port);
+      }
+      delete store; store = new ng::FlashStore<256>(fflash, base);
+      printf(reboot ? "BOOT %d\n" : "FSB %d\n", store->begin(*g) ? 1 : 0);
+    } else if (!strcmp(cmd, "FSSTAT")) { printf("FSSTAT %d %d\n", fflash.erases, fflash.writes); fflash.erases = fflash.writes = 0; }
+    else if (!strcmp(cmd, "FSPOKE")) { unsigned o, v; if (sscanf(rest, "%u %u", &o, &v) == 2) fflash.m[o] = (uint8_t)v; }
+    else if (!strcmp(cmd, "FSSLOT")) { printf("FSSLOT %d %u\n", store ? store->slot() : -9, store ? (unsigned)store->seq() : 0u); }
+    else if (!strcmp(cmd, "FSPEEK")) { unsigned o; if (sscanf(rest, "%u", &o) == 1) printf("FSPEEK %d\n", fflash.m[o]); }
+    else if (!strcmp(cmd, "CORRUPT")) { if (!flash.empty()) flash[flash.size() / 2] ^= 0x55; }
     else if (!strcmp(cmd, "V")) {
       printf("VAL");
       for (int i = 0; i < NG_MAX_CELLS; i++) printf(" %.9g", g->cell(i));

@@ -21,12 +21,13 @@ De bibliotheek is los van libDaisy: een `.h`/`.cpp` plus een gegenereerde `ng_ty
    // eenmalig
    graph.init(hw.AudioSampleRate());
    graph.setWriter(MijnUsbWrite);        // bool(const uint8_t*, size_t, void*): true = in de verzendbuffer, false = bezig
-   graph.setSaver(MijnOpslaan);          // optioneel: bool(const uint8_t* blob, size_t, void*), bijv. QSPI-flash
+   graph.setSaver(MijnOpslaan);          // optioneel: bool(const uint8_t* blob, size_t, void*), bijv. QSPI-flash; met een derde
+                                         // argument (int(void*): 0 bezig, 1 klaar, -1 mislukt) in stappen vanuit poll()
    graph.setProfiler(MijnTimerAanUit);   // optioneel, voor 'cpu per box' in de editor: void(bool) zet een timer aan/uit die
                                          // graph.profileSample() ~20000x/s aanroept, met een hogere interruptprioriteit dan de audio
                                          // (zie projects/seed_mch_node/main.cpp: TIM5 op 19997 Hz)
    graph.setOverloadModes(true);         // optioneel: de editor kiest wat jouw audio-callback bij overbelasting doet;
-                                         // lees het met graph.overloadMode() (0..3, zie main.cpp van seed_mch_node)
+                                         // lees het met graph.overloadMode() (0..3; ng::Host doet het al, zie stap 4)
    graph.deserialize(blob, len);         // optioneel: de bewaarde graph terugladen, voor de audio start
 
    // audio-callback (interrupt): 10 ingangen en 10 uitgangen, elk n samples; nullptr = stilte / overslaan
@@ -40,9 +41,40 @@ De bibliotheek is los van libDaisy: een `.h`/`.cpp` plus een gegenereerde `ng_ty
    while ((n = graph.sysexOut(sx, sizeof sx)) > 0) { /* stuur sx[0..n) (F0 ... F7) */ }
    graph.poll(System::GetNow());         // waarden, dump, opslaan en statistieken naar de editor
    ```
-   `examples/seed_basic/` is een volledig voorbeeld (USB-CDC met ringbuffer, UART-MIDI, QSPI-opslag, codec op kanaal 0/1).
+   `examples/seed_basic/` is een volledig voorbeeld (USB-CDC, UART-MIDI, QSPI-opslag, codec op kanaal 0/1).
 
-Threads: `process()` mag in de audio-interrupt, al het andere (`feed`, `poll`, `midiIn`, `midiOut`, `sysexOut`, `serialize`) in je hoofdlus. Een nieuw programma wordt in de ongebruikte
+4. Of laat het werk rond de graph over aan `core/NodeGraphHost.h` (alleen een header, zonder libDaisy of HAL, dus ook voor andere MCU's).
+   Je levert alleen de aansluitingen: een klok, en kleine klassen voor je MIDI-poort (`ng::MidiPort`: ruwe bytes lezen, ruimte, schrijven,
+   flush) en je flash (`ng::Flash`: lezen, sector wissen, schrijven).
+   ```cpp
+   #include "NodeGraphHost.h"
+   ng::NodeGraph graph;
+   ng::Host host(graph);                              // audio + MIDI per blok, overbelastingsmodi, cpu-meting, editorring, hoofdlus
+   MijnFlash flash;                                   // : ng::Flash
+   ng::FlashStore<4096> store(flash, 0);              // sectorgrootte, offset (op een sectorgrens); twee vakken van kSlot bytes
+
+   graph.init(sr); graph.setWriter(MijnUsbWrite);
+   host.setClock(MijnTeller, tikkenPerUs);            // vrijlopende teller; zet ook de overbelastingsmodi aan
+   host.setMidi(&mijnPoort);                          // optioneel: MIDI in voor en uit na elk blok, in de audio-callback
+   store.begin(graph);                                // SAVE aansluiten en de bewaarde patch laden, voor de audio start
+
+   audio-callback:      host.audio(in10, out10, n);
+   USB-ontvangst (ISR): host.rx(buf, n);
+   hoofdlus:            host.loop(nuInMs);            // feed + poll
+   ```
+   Met MIDI per blok loopt MIDI in de maat door, ook als de hoofdlus stilstaat (flash schrijven, overbelasting). Je MIDI-poort mag dan
+   niet blokkerend versturen (bijv. de bytes in de UART-FIFO zetten in `flush()`). Op een Daisy: `platform/daisy/DaisyMidiUart.h`
+   (gewone libDaisy; start de ontvangst zelf opnieuw na een ontvangstfout, bijv. een kabel in- of uitpluggen).
+
+   `FlashStore` bewaart in twee vakken, elk met een kop (volgnummer, lengte, CRC32): opslaan gaat in het andere vak en de kop komt als
+   laatste, dus valt de stroom weg tijdens een SAVE, dan laadt de vorige patch. Alleen sectoren die anders zijn worden gewist en
+   geschreven, en een beeld dat gelijk is aan het bewaarde schrijft niets. Het gaat in stappen (per `poll()` hooguit een sector wissen
+   of schrijven), zodat de editor tussendoor zijn meters en waarden krijgt.
+   Getest op de PC (`test_host`, `test_flashstore`, ook stroomuitval en een beschadigd vak) en in `projects/seed_mch_node`
+   (DaisyMultichannel) op de Daisy.
+
+Threads: `process()` mag in de audio-interrupt, `feed`, `poll` en `serialize` in je hoofdlus. `midiIn`, `midiOut` en `sysexOut` horen bij elkaar:
+allemaal in de hoofdlus, of allemaal in de audio-callback (`midiIn` voor `process()`, de andere erna; zo doet `ng::Host` het). Een nieuw programma wordt in de ongebruikte
 buffer opgebouwd en tussen twee audioblokken omgezet; cellen schrijven (sliders, constanten) gebeurt direct. Een patch kost dus geen stilte en de toestand (fases, filters) blijft behouden.
 Meer dan 10 kanalen of een andere audio-indeling? Wijzig `io.adc`/`io.dac` in `shared/nodes.json` en draai `python3 tools/gen_header.py`.
 
@@ -95,11 +127,10 @@ Zie `examples/seed_basic/Makefile` (`USE_DAISYSP = 0` zet het uit).
   (`APP_TYPE = BOOT_SRAM`, uit de originele libDaisy): flash eenmalig de bootloader met `make program-boot`, daarna je firmware met
   `make program-dfu` (de bootloader staat bij het opstarten even open voor DFU). `make program` (ST-Link naar de interne flash) werkt dan niet.
 - **Linkerscript:** libDaisy's eigen `STM32H750IB_sram.lds` zet `.bss` in het DTCM (128 kB), maar de statische data van een firmware met
-  DaisyVizz is groter (`sizeof(ng::NodeGraph)` ca. 62 kB, het snelle deel van de pool 48 kB, `PersistentStorage` voor het opslagbeeld
-  2 × 28,7 kB, ...). `core/STM32H750IB_sram_bss.lds` is dezelfde kopie met `.bss` in het SRAM (480 kB, waarvan de code ook een deel gebruikt).
-  Het voorbeeld komt uit op ca. 425 kB SRAM (87%).
-- **QSPI:** de bootloader zet je programma vanaf `0x90040000`; de eerste 256 kB van de QSPI laat hij vrij. `PersistentStorage` op offset 0
-  (het opslagbeeld, ca. 29 kB) past daar.
+  DaisyVizz is groter (`sizeof(ng::NodeGraph)` ca. 80 kB, het snelle deel van de pool 48 kB, ...). `core/STM32H750IB_sram_bss.lds` is dezelfde kopie met `.bss` in het SRAM (480 kB, waarvan de code ook een deel gebruikt).
+  Het voorbeeld komt uit op ca. 423 kB SRAM (86%).
+- **QSPI:** de bootloader zet je programma vanaf `0x90040000`; de eerste 256 kB van de QSPI laat hij vrij. `ng::FlashStore` op offset 0
+  (twee vakken van 32 kB) past daar.
 
 Hoe het werkt:
 - **Een geheugenpool voor alles**, ingedeeld door de editor: de cellen (in- en uitgangen van de boxes, parameters, constanten, toestand), de DaisySP-objecten en de buffers.
@@ -140,8 +171,10 @@ Hoe het werkt:
 ## Limieten (shared/nodes.json, sectie `daisy`)
 2048 cellen waarvan 1024 boxcellen (celadressen zijn `u16`), programma 4096 bytes (twee keer: de programmawissel), meta 16384 bytes (posities en mc-tabel tot byte 4096,
 daarna de complete patch van de editor), 16-bit offsets in het protocol. De kern zelf (`sizeof(ng::NodeGraph)`) is ca. 80 kB (waarvan 32 kB het voorbereide programma, twee keer, en 6 kB tijdelijke buffers voor de blokuitvoering), plus 48 kB voor het snelle deel van de pool.
-Opslagbeeld `ng::kBlobMax` (ca. 28,7 kB; de kern bouwt het in de SDRAM op): maak de kopie die je aan `PersistentStorage::Init` geeft `static`, niet op de stack
-(libDaisy's `PersistentStorage` houdt er twee in het RAM). Een beeld van een oudere versie (kleinere meta) wordt bij het opstarten geweigerd: de Daisy start dan een keer leeg.
+Opslagbeeld: hooguit `ng::kBlobMax` (ca. 29 kB), meestal een paar kB: het programma, alleen de cellen die de editor beheert (een bitmap
+van 256 bytes en hun waarden; toestand begint na een herstart op 0) en de meta tot de laatste gebruikte byte. De kern bouwt het in de SDRAM
+op, in `blobBuffer()`, die `ng::FlashStore` ook gebruikt om te laden (geen extra kopie in het RAM). Een beeld van een oudere versie wordt
+bij het opstarten geweigerd: de Daisy start dan een keer leeg.
 Alle waarden zijn float32; delen door 0 geeft 0, `%` is `fmodf`, bit-nodes werken op het gehele deel (naar beneden afgerond).
 
 ## Wat getest is en wat niet

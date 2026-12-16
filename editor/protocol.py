@@ -148,10 +148,12 @@ def u16_at(b, i=0):
 
 
 # ---- PC -> MCU ----------------------------------------------------------------
-def msg_mem_write(addr: int, values) -> bytes:
+def msg_mem_write(addr: int, values, keep: bool = True) -> bytes:
+    """keep=False (versie 25): toestand die alleen op een beginwaarde gezet wordt; de MCU bewaart die cellen niet bij SAVE."""
     values = list(values)
     assert 1 <= len(values) <= MEM_WRITE_MAX
-    return encode_frame(CMD["MEM_WRITE"], struct.pack(f"<HB{len(values)}f", addr, len(values), *values))
+    n = len(values) | (0 if keep else 0x80)
+    return encode_frame(CMD["MEM_WRITE"], struct.pack(f"<HB{len(values)}f", addr, n, *values))
 
 
 def msg_prog_write(offset: int, data: bytes) -> bytes:

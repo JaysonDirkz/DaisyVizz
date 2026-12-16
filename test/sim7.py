@@ -68,6 +68,7 @@ class Harness7:
         self.cells, self.plen, self.booted, self.flash, self.learning = [0.0] * proto.SPEC["limits"]["cells"], 0, None, 0, None
         self.timer = []                 # profiler: aan/uitzetten van de timer (setProfiler), in volgorde
         self.ovl = None                 # laatste OVLMODE (overloadMode())
+        self.misc = []                  # overige regels (Host/FlashStore: HP, FSB, FSSTAT, FSPEEK)
 
     def cmd(self, line):
         self.p.stdin.write(line + "\nV\n")
@@ -101,6 +102,8 @@ class Harness7:
                 self.learning = bool(int(o.split()[1]))
             elif o == "":
                 raise RuntimeError("harnas gestopt")
+            else:
+                self.misc.append(o)
 
     def send(self, frame):
         return self.cmd("F " + frame.hex())

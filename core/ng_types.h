@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-#define NG_PROTOCOL_VERSION 24
+#define NG_PROTOCOL_VERSION 25
 #define NG_DEFAULT_SAMPLE_RATE 48000
 #define NG_REPORT_HZ 1000
 #define NG_MAX_CELLS 2048

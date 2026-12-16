@@ -2667,14 +2667,18 @@ class Device:
         if self._need_reset:
             out.append(msg_reset())
             self._need_reset = False
+        # cellen die de editor beheert (constanten, standen van knoppen/sliders/numboxen, triggers: shadow) bewaart de MCU bij SAVE;
+        # de rest zet hij alleen op een beginwaarde (uitgangen en toestand van nieuwe boxes): keep=False
+        keep = self._s.shadow
         run = []
         for addr, raw in c.writes:
-            if run and (addr != run[-1][0] + 1 or len(run) >= proto.MEM_WRITE_MAX):
-                out.append(msg_mem_write(run[0][0], [r for _, r in run]))
+            k = addr in keep
+            if run and (addr != run[-1][0] + 1 or len(run) >= proto.MEM_WRITE_MAX or k != run[-1][2]):
+                out.append(msg_mem_write(run[0][0], [r for _, r, _k in run], run[0][2]))
                 run = []
-            run.append((addr, raw))
+            run.append((addr, raw, k))
         if run:
-            out.append(msg_mem_write(run[0][0], [r for _, r in run]))
+            out.append(msg_mem_write(run[0][0], [r for _, r, _k in run], run[0][2]))
         if self._sent != (c.program, c.watch_n, c.ctrl_len):          # alleen een programmawissel als er echt iets veranderd is
             # De MCU heeft een enkele programmabuffer en staat stil tussen de eerste PROG_WRITE en de COMMIT:
             # stuur dus alleen de stukken die veranderd zijn.

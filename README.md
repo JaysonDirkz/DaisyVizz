@@ -9,6 +9,8 @@ delay/looper/granular) zijn ook nodes als je firmware met `-DNG_DAISYSP` gebouwd
 
 ## Mappen
 - `core/`: de bibliotheek (`NodeGraph.h/.cpp`; `ng_types.h` is gegenereerd). Integratie: [core/README.md](core/README.md)
+- `core/NodeGraphHost.h`: optionele hulpjes rond de graph, zonder libDaisy (audio met overbelastingsmodi, MIDI per blok, opslaan in twee vakken)
+- `platform/daisy/`: alleen voor Daisy-firmware (gewone libDaisy): `DaisyMidiUart.h`, UART-MIDI per audioblok voor `ng::Host`
 - `examples/seed_basic/`: volledig libDaisy-voorbeeld (USB-CDC, UART-MIDI, QSPI-opslag)
 - `shared/nodes.json`: de enige definitie van nodetypes, protocol-ID's, limieten, aantal I/O en foutcodes
 - `tools/gen_header.py`: maakt `core/ng_types.h` uit nodes.json (opnieuw draaien na elke wijziging); `tools/gen_docs.py`: maakt `NODES.md`
@@ -263,7 +265,7 @@ sample (een lus van 20 boxen: cpu 9,0 -> 5,5 %). Zo'n draad telt als een box voo
 
 ## Protocol (versie 22)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`; celadressen, offsets en lengtes `u16`.
-PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)`, `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n, blokdeel)`,
+PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)` (bit 7 van n: toestand, niet bewaren), `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n, blokdeel)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`, `PROFILE(aan)`, `OVERLOAD(modus)`.
 MCU -> PC: `PONG` (versie, limieten, bitmap van ondersteunde nodetypes, lengte van het draaiende programma, samplerate, MIDI-vlag, grootte van de geheugenpool en van elk DaisySP-object), `SAVED`, `DUMP(soort, ...)` (kop, programma, alle cellen, meta, einde), `ERROR(code, detail)`, `STATS` (1 Hz),
 `CELLS(eerste, n, waarden)` (de eerste `watch_n` uitgangscellen), `COMMITTED`, `LEARNED(soort, kanaal, nummer)`, `ACTIVITY`, `PROFILE`.
@@ -274,6 +276,13 @@ program change (6, nummer = programma); de CC's van een NRPN tellen dan niet los
 De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 is. Een instructie mag meer dan een uitgangscel hebben (`midi.in`: `dst` t/m `dst+3`, tabel `NG_NOUT`).
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
+
+Versie 25: **slanker opslagbeeld.** `MEM_WRITE` heeft een vlag (bit 7 van `n`): de editor zet zo uitgangen en toestand van nieuwe
+boxes alleen op een beginwaarde. De MCU onthoudt welke cellen de editor beheert (constanten, standen van knoppen/sliders/numboxen,
+triggers) en bewaart bij SAVE alleen die, plus de meta tot de laatste gebruikte byte: een paar kB in plaats van 29 kB. Toestand
+(fases, tellers) begint na een herstart op 0, en een SAVE terwijl de patch loopt maar niets veranderd is schrijft niets. Opslaan kan in
+stappen (`setSaver(..., SaveStepFn)`), zodat de editor tussendoor zijn meters krijgt. Een opgeslagen beeld van versie 24 wordt bij het
+opstarten geweigerd.
 
 Versie 24: **counter telt eerst op.** `counter` heeft een vierde ingang `reset` (`[op][dst][st][inc][min][max][reset]`) en geeft
 meteen de nieuwe stand: een trigger op `inc` laat in dezelfde sample de volgende stap zien (eerder pas een sample later). Hij begint op

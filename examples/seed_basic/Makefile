@@ -2,6 +2,7 @@
 TARGET = ng_basic
 CPP_SOURCES = main.cpp ../../core/NodeGraph.cpp
 C_INCLUDES += -I../../core
+C_INCLUDES += -I../../platform/daisy
 # het grote stuk van de geheugenpool (buffers en grote DaisySP-objecten: de SDRAM op 4 MB na) staat in de SDRAM
 # (libDaisy's core Makefile leest alleen C_DEFS, niet CPP_DEFS). Andere grootte: C_DEFS += -DNG_POOL_BIG_BYTES=... of -DNG_SDRAM_RESERVE=...
 C_DEFS += -DNG_POOL_SDRAM
