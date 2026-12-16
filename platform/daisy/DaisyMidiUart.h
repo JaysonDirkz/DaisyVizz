@@ -3,7 +3,9 @@
 //
 //   ontvangen: DMA in een cirkelbuffer; bij een stilte op de lijn (of een halfvolle buffer) zet libDaisy's callback de bytes in
 //              een ring. read() (de audio-callback) haalt ze eruit. Een ontvangstfout (framing/ruis/overrun, bijv. een kabel in-
-//              of uitpluggen) zet de DMA-ontvangst in libDaisy stil; read() ziet dat en start hem opnieuw.
+//              of uitpluggen) zet de DMA-ontvangst in libDaisy stil. Blijft die een paar ms stil (libDaisy herstart hem niet zelf),
+//              dan start read() hem opnieuw, met de UART- en DMA-interrupt even uit: zo loopt dat nooit door een afbreken of
+//              herstart van libDaisy zelf heen.
 //   verzenden: write() zet bytes in een ring, flush() schuift ze zonder wachten in de 16-byte FIFO van de UART. MIDI haalt
 //              ~3 bytes per ms, dus een keer per blok (1 ms) houdt de lijn vol. Zo wacht de audio-callback nooit.
 // Eigenaars: de UART-interrupt schrijft de ontvangstring; read/room/write/flush horen allemaal in een context (de audio-callback;
@@ -34,14 +36,25 @@ class DaisyMidiUart : public MidiPort {
     c.baudrate = 31250;
     if (uart_.Init(c) != daisy::UartHandler::Result::OK) return false;
     static USART_TypeDef* const regs[] = {USART1, USART2, USART3, UART4, UART5, USART6, UART7, UART8, LPUART1};
+    static const IRQn_Type irqs[] = {USART1_IRQn, USART2_IRQn, USART3_IRQn, UART4_IRQn, UART5_IRQn, USART6_IRQn, UART7_IRQn,
+                                     UART8_IRQn, LPUART1_IRQn};
     r_ = regs[(int)periph];
+    irq_ = irqs[(int)periph];
     return listen();
   }
 
   size_t read(uint8_t* buf, size_t cap) override {
-    if (r_ && (!(r_->CR3 & USART_CR3_DMAR) || !(r_->CR1 & USART_CR1_FIFOEN))) {   // na een ontvangstfout: opnieuw luisteren
+    // ontvangst stil (na een ontvangstfout)? libDaisy's DMA-stroom voor UART-ontvangst is DMA1_Stream5
+    const bool dead = r_ && (!(r_->CR3 & USART_CR3_DMAR) || !(r_->CR1 & USART_CR1_FIFOEN) || !(DMA1_Stream5->CR & DMA_SxCR_EN));
+    deadRun_ = dead ? deadRun_ + 1 : 0;
+    if (deadRun_ >= 3) {                                      // 3 keer op rij (3 blokken): libDaisy is er zelf niet mee bezig
+      NVIC_DisableIRQ(irq_);
+      NVIC_DisableIRQ(DMA1_Stream5_IRQn);
       uart_.DmaListenStop();
       listen();
+      NVIC_EnableIRQ(DMA1_Stream5_IRQn);
+      NVIC_EnableIRQ(irq_);
+      deadRun_ = 0;
       restarts++;
     }
     size_t n = 0;
@@ -88,6 +101,8 @@ class DaisyMidiUart : public MidiPort {
 
   daisy::UartHandler uart_;
   USART_TypeDef* r_ = nullptr;
+  IRQn_Type irq_ = UART5_IRQn;
+  uint8_t deadRun_ = 0;
   uint8_t rx_[kRing], tx_[kRing];
   volatile uint16_t rxW_ = 0, rxR_ = 0;
   uint16_t txW_ = 0, txR_ = 0;
