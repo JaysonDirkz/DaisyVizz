@@ -186,7 +186,7 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
 - **Een bron:** `shared/nodes.json`. `core/ng_types.h` (`python3 tools/gen_header.py`) en `NODES.md` (`python3 tools/gen_docs.py`) worden
   daaruit gegenereerd en **niet met de hand bewerkt**. Nieuwe DaisySP-nodes staan achteraan, in dezelfde volgorde als `NG_DSP_LIST`;
   de DaisySP-nodes zijn het laatste blok (de MCU herkent ze aan `op >= NG_DSP_FIRST`), dus een nieuwe gewone node komt ervoor en de nummers erna schuiven op.
-  Uitzondering: de commentaarbox (`// tekst`, type `comment`) staat niet in `nodes.json` maar in `editor/compiler.py` (id -1): hij bestaat
+  Uitzondering: de commentaarbox (`// tekst`, type `comment`) staat niet in `nodes.json` maar in `editor/nodespec.py` (id -1): hij bestaat
   alleen in de editor, en zo veranderen de type-id's en `ng_types.h` van de MCU niet. `flatten()` laat hem weg.
   Net zo de loop-box (`for i 0 8`, type `for`, id -2): `flatten()` rolt hem uit tot een kopie per waarde; kopie k van loop-box
   f krijgt basis `f * 1000 + k` (`LOOP_MUL`), een box erin dus `(f * 1000 + k + 1) * 100000 + uid`. Een argument dat van een

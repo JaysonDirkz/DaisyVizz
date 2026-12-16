@@ -14,10 +14,15 @@ delay/looper/granular) zijn ook nodes als je firmware met `-DNG_DAISYSP` gebouwd
 - `examples/seed_basic/`: volledig libDaisy-voorbeeld (USB-CDC, UART-MIDI, QSPI-opslag)
 - `shared/nodes.json`: de enige definitie van nodetypes, protocol-ID's, limieten, aantal I/O en foutcodes
 - `tools/gen_header.py`: maakt `core/ng_types.h` uit nodes.json (opnieuw draaien na elke wijziging); `tools/gen_docs.py`: maakt `NODES.md`
-- `editor/editor.py`: de GUI (Pure Data-stijl, eigen canvas op een Dear PyGui-drawlist)
-- `editor/canvas.py`: alle canvas-logica zonder GUI (boxes, hit-testing, slepen, verbinden, tekst parsen, geen overlap)
+- `editor/editor.py`: de GUI (Pure Data-stijl, eigen canvas op een Dear PyGui-drawlist); delen in `ed_draw.py` (tekenen),
+  `ed_files.py` (bestanden), `ed_device.py` (de MCU, MIDI-learn), `ed_code.py` (code editor, paneel, hulp), `ui_style.py`
+  (kleuren, voorkeuren, toetsen)
+- `editor/canvas.py`: alle canvas-logica zonder GUI (boxes, hit-testing, slepen, verbinden, tekst parsen, geen overlap); delen in
+  `canvas_mouse.py`, `canvas_edit.py` en `canvas_base.py` (maten, boxtekst, draadvormen)
 - `editor/router.py`: draden met rechte hoeken om de boxes heen en naast elkaar (zonder GUI)
-- `editor/compiler.py`: graph, volgorde en feedback-analyse, celindeling (`Device`) en de berichten naar de MCU
+- `editor/compiler.py`: graph, volgorde en feedback-analyse, celindeling (`Device`) en de berichten naar de MCU; verzamelt alleen,
+  de code staat in `nodespec.py`, `graph.py`, `device.py`, `adopt.py`, `devcommon.py` en `patchpack.py`
+- `editor/textmode.py`: de code editor zonder GUI; verzamelt alleen, de code staat in `textparse.py`, `text2graph.py` en `graph2text.py`
 - `editor/protocol.py` (framing en berichten), `editor/link.py` (serieel)
 - `core/NodeGraphDaisySP.cpp/.h`: de DaisySP-objecten als nodes (alleen met `-DNG_DAISYSP`)
 - `test/`: de kern op de PC getest tegen een Python-referentie (`test_daisysp.py`: de DaisySP-nodes), canvas-logica en een smoketest van de editor

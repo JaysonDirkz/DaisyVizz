@@ -1,0 +1,150 @@
+"""Editor-deel: de patch als bestand opslaan en openen (ook erin slepen) en de projectmap."""
+import json
+import os
+import time
+import dearpygui.dearpygui as dpg
+
+import subfiles
+from compiler import Graph, GraphError
+
+
+class EditorFiles:
+    """Editor-deel: bestanden. Zie editor.py."""
+
+    # ---- opslaan / laden ------------------------------------------------------------------
+    def _snapshot(self):
+        return json.dumps(self.cv.root.to_dict(), sort_keys=True)
+
+    def unsaved(self):
+        """Is er in de editor iets dat niet in een bestand staat? (Een lege, nooit opgeslagen patch telt niet.)"""
+        if self._saved_snapshot is None:
+            return bool(self.cv.root.nodes)
+        return self._snapshot() != self._saved_snapshot
+
+    def write_patch(self, path):
+        """Schrijft de patch. In een project (een map met subpatchers/) ook de subpatches die nieuw of hier veranderd zijn."""
+        left = {}
+        try:
+            if subfiles.is_project(path):
+                left = subfiles.save_all(self.cv.root, subfiles.sub_dir(path))   # eerst: zet "synced" in de patch
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(dict(self.cv.root.to_dict(), update_hz=self.update_hz), f, indent=1)
+        except OSError as e:
+            self.set_msg(f"opslaan mislukt: {e}")
+            return False
+        self.cur_path, self._saved_snapshot = path, self._snapshot()
+        self.set_project(path)
+        self.set_msg(f"opgeslagen: {path}" + self.sync_note(left))
+        return True
+
+    def set_project(self, path):
+        """De subpatchers-map van het project van `path` (of geen, voor een los bestand)."""
+        self.cv.sub_folder = subfiles.sub_dir(path) if subfiles.is_project(path) else None
+        self.refresh_sub_status()
+
+    def refresh_sub_status(self):
+        self._sub_check = time.time()
+        self.sub_status = subfiles.statuses(self.cv.root, self.cv.sub_folder) if self.cv.sub_folder else {}
+
+    @staticmethod
+    def sync_note(left):
+        """Melding voor subpatches die niet synchroon zijn met hun bestand."""
+        if not left:
+            return ""
+        return "; niet synchroon: " + ", ".join(f"{k} ({subfiles.TEXT[v]})" for k, v in sorted(left.items())) + \
+            " - rechtsklik op de box: opnieuw laden of opslaan naar bestand"
+
+    def save(self, *_):
+        path = dpg.get_value(self.file_name)
+        if not subfiles.is_project(path):                       # een los bestand: eerst een project van maken
+            self.set_msg("deze patch staat nog niet in een projectmap: kies een plek en een naam (Opslaan als)")
+            return self.save_as()
+        self.write_patch(path)
+
+    def save_as(self, *_):
+        """Opent de bestandskiezer in de map van het huidige bestand, met de huidige naam voorgevuld."""
+        cur = os.path.abspath(dpg.get_value(self.file_name) or "patch.json")
+        name = os.path.splitext(os.path.basename(cur))[0] or "patch"
+        dpg.configure_item("saveas_dlg", default_path=os.path.dirname(cur), default_filename=name, show=True)
+
+    def on_save_as(self, sender, app_data, *_):
+        path = (app_data or {}).get("file_path_name", "")
+        if not path:
+            return
+        while path.lower().endswith(".json.json"):            # de kiezer plakt het filter er soms nog eens achter
+            path = path[:-5]
+        path = subfiles.project_path(path)                   # <map>/<naam>/<naam>.json, of in een bestaand project
+        try:
+            os.makedirs(subfiles.sub_dir(path), exist_ok=True)
+        except OSError as e:
+            return self.set_msg(f"opslaan mislukt: {e}")
+        if self.write_patch(path):
+            dpg.set_value(self.file_name, path)
+
+    def open_file(self, *_):
+        """Openen...: de bestandskiezer in de map van het huidige bestand."""
+        cur = os.path.abspath(dpg.get_value(self.file_name) or "patch.json")
+        dpg.configure_item("open_dlg", default_path=os.path.dirname(cur), show=True)
+
+    def on_open(self, sender, app_data, *_):
+        path = (app_data or {}).get("file_path_name", "")
+        while path.lower().endswith(".json.json"):            # de kiezer plakt het filter er soms nog eens achter
+            path = path[:-5]
+        if path:
+            self.open_dropped([path])
+
+    def open_dropped(self, paths):
+        """Bestanden uit de Verkenner op het venster gesleept: open het eerste .json-bestand (met de vraag om eerst op te slaan)."""
+        js = [p for p in paths if p.lower().endswith(".json")]
+        if not js:
+            return self.set_msg("losgelaten bestand is geen .json")
+        if self._load_pending:
+            return self.set_msg("beantwoord eerst de vraag over opslaan")
+        dpg.set_value(self.file_name, js[0])
+        self.request_load()
+
+    def request_load(self, *_):
+        """Laden: eerst vragen wat er met de huidige, niet opgeslagen patch moet gebeuren."""
+        if self.unsaved():
+            dpg.set_value(self.load_text, f"De huidige patch ({self.cur_path or 'nog zonder naam'}) is niet opgeslagen. "
+                                          f"Wil je hem opslaan voordat je '{dpg.get_value(self.file_name)}' opent?")
+            dpg.configure_item("load_modal", show=True)
+            self._load_pending = True
+        else:
+            self.load()
+
+    def load_answer(self, what):
+        dpg.configure_item("load_modal", show=False)
+        self._load_pending = False
+        if what == "cancel":
+            return self.set_msg("laden geannuleerd")
+        if what == "save":
+            path = self.cur_path
+            if not path:                                       # nog geen bestand: kies een naam die niets overschrijft
+                path = "patch.json"
+                if os.path.exists(path):
+                    path = time.strftime("patch-%Y%m%d-%H%M%S.json")
+            if not self.write_patch(path):
+                return
+        self.load()
+
+    def load(self, *_):
+        path = dpg.get_value(self.file_name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+                g = Graph.from_dict(data)
+        except (OSError, ValueError, KeyError, GraphError) as e:
+            return self.set_msg(f"laden mislukt: {e}")
+        try:
+            self.update_hz = max(1, min(100, int(data.get("update_hz", self.update_hz))))
+        except (TypeError, ValueError, AttributeError):
+            pass
+        dpg.set_value(self.update_input, self.update_hz)
+        self.cv.set_graph(g)
+        self.cur_path, self._saved_snapshot = path, self._snapshot()
+        self.set_project(path)
+        self.cv.fix_overlaps()                  # na de momentopname: verschoven boxes tellen als niet opgeslagen (Ctrl+Z zet terug)
+        self.cellvals.clear()
+        self.set_msg(f"geladen: {path}" + self.sync_note({k: v for k, v in self.sub_status.items() if v in subfiles.OUT_OF_SYNC}))
+        self.mark_dirty()

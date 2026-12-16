@@ -114,12 +114,23 @@ pkg.dearpygui = fake
 sys.modules["dearpygui"], sys.modules["dearpygui.dearpygui"] = pkg, fake
 
 import editor  # noqa: E402
-editor.PREFS_PATH = os.path.join(tempfile.mkdtemp(), "prefs.json")   # nooit de echte voorkeuren van de gebruiker
+import ui_style, ed_code, ed_device, ed_draw, ed_files  # noqa: E402,E401
+import compiler  # noqa: E402
+
+
+def edset(name, value):
+    """Vervangt een naam in editor.py en in de modules waarin de Editor is opgesplitst (elk leest zijn eigen kopie)."""
+    for m in (editor, ui_style, ed_code, ed_device, ed_draw, ed_files):
+        if hasattr(m, name):
+            setattr(m, name, value)
+
+
+edset("PREFS_PATH", os.path.join(tempfile.mkdtemp(), "prefs.json"))   # nooit de echte voorkeuren van de gebruiker
 import protocol as proto  # noqa: E402
 from compiler import to_raw  # noqa: E402
 
 CLOCK = [1000.0]
-editor.time = types.SimpleNamespace(time=lambda: CLOCK[0], sleep=lambda t: CLOCK.__setitem__(0, CLOCK[0] + t))
+edset("time", types.SimpleNamespace(time=lambda: CLOCK[0], sleep=lambda t: CLOCK.__setitem__(0, CLOCK[0] + t)))
 CTRL, KEY_N, KEY_DEL, KEY_ESC = {341}, 78, 261, 256
 
 
@@ -634,8 +645,8 @@ check("flush_save wacht tot SAVED binnen is", not ed.save_inflight)
 made = []
 class _L(FakeLink):
     def __init__(self, port, baud): super().__init__(); made.append(port)
-editor.SerialLink = _L
-editor.list_port_labels = lambda: [("COM3", "COM3 - USB Serial")]
+edset("SerialLink", _L)
+edset("list_port_labels", lambda: [("COM3", "COM3 - USB Serial")])
 ed2 = editor.Editor(); ed2.build()
 ed2.auto_select_port()
 check("een poort: gekozen in het menu", fake.values.get(ed2.port_combo) == "COM3 - USB Serial" and not made)
@@ -643,7 +654,7 @@ ed2.frame(); check("... maar pas na een korte wachttijd verbonden", not made)
 CLOCK[0] += 0.2; ed2.frame()
 check("... daarna verbonden met de apparaatnaam", made == ["COM3"] and ed2.link is not None, made)
 made.clear()
-editor.list_port_labels = lambda: [("COM3", "COM3 - USB Serial"), ("COM7", "COM7")]
+edset("list_port_labels", lambda: [("COM3", "COM3 - USB Serial"), ("COM7", "COM7")])
 ed4 = editor.Editor(); ed4.build(); fake.values.pop(ed4.port_combo, None)
 ed4.auto_select_port(); CLOCK[0] += 0.5; ed4.frame()
 check("meerdere poorten: niets gekozen, niets verbonden", not made and ed4.link is None and not fake.values.get(ed4.port_combo))
@@ -725,7 +736,7 @@ _old = os.getcwd(); os.chdir(_tf.mkdtemp())
 edl = editor.Editor(); edl.build()
 edl.cv.graph.add_node("abs", pos=(50, 50))
 fake.values[edl.file_name] = "ander.json"
-open("ander.json", "w").write(__import__("json").dumps(editor.Graph().to_dict()))
+open("ander.json", "w").write(__import__("json").dumps(compiler.Graph().to_dict()))
 edl.request_load()
 check("niet opgeslagen patch: eerst een vraag", edl._load_pending and fake.config["load_modal"].get("show") is True and len(edl.cv.graph.nodes) == 1)
 edl.load_answer("cancel")
@@ -739,7 +750,7 @@ check("laden zonder opslaan gooit de wijziging weg", len(edl.cv.graph.nodes) == 
 os.chdir(_old)
 
 # 14. Daisy: verbinden, limieten, MIDI-learn
-import canvas as _canvas_mod
+import canvas_base as _canvas_mod                # daar leest de canvas MAX_NODES
 _D = proto.SPEC["limits"]
 _supp = {n["id"] for n in proto.SPEC["nodes"] if "pc" not in n["targets"]}
 PONG7 = dict(PONG, supported=_supp)
@@ -763,7 +774,7 @@ check("LEARNED vult kanaal en cc in", edd.cv.graph.nodes[uid]["args"] == [2, 74]
 check("na learn: box is 'geleerd' en learn is klaar", edd.cv.io_kind(uid) == "learned" and edd.learn is None and not edd.learning_here(uid))
 check("label: waaraan de box gekoppeld is (kanaal 1..16)", edd.cv.midi_label(uid) == "<- CC 74, kanaal 3", edd.cv.midi_label(uid))
 check("melding noemt de koppeling", "CC 74, kanaal 3" in edd.note, edd.note)
-check("learn wordt in het patchbestand bewaard", editor.Graph.from_dict(edd.cv.root.to_dict()).nodes[uid].get("learn") == {"kind": "cc", "ch": 2, "num": 74})
+check("learn wordt in het patchbestand bewaard", compiler.Graph.from_dict(edd.cv.root.to_dict()).nodes[uid].get("learn") == {"kind": "cc", "ch": 2, "num": 74})
 edd.cv.undo()
 check("learn is ongedaan te maken (Ctrl+Z)", edd.cv.graph.nodes[uid]["args"] == [0, 1] and edd.cv.io_kind(uid) == "midi", edd.cv.graph.nodes[uid])
 edd.cv.redo()
@@ -831,11 +842,11 @@ check("Ctrl+E geeft het subpatch een naam", edd.cv.graph.nodes[pp]["args"] == ["
 edd.cv.set_args(pp, ["mijn_ingang"])
 edd.push_program()
 meta7 = edd.meta_bytes()
-check("Daisy-meta bevat de ingepakte patch", meta7[editor.patch_offset(len(meta7)):editor.patch_offset(len(meta7)) + 4] == b"NGP1" and editor.unpack_patch(meta7)["patch"] == edd.cv.root.to_dict())
+check("Daisy-meta bevat de ingepakte patch", meta7[compiler.patch_offset(len(meta7)):compiler.patch_offset(len(meta7)) + 4] == b"NGP1" and compiler.unpack_patch(meta7)["patch"] == edd.cv.root.to_dict())
 prog7, cells7 = edd.compiled.program, [0.0] * _D["cells"]
 for a_, r_ in edd.compiled.writes:
     cells7[a_] = r_
-edd.cv.set_graph(editor.Graph())                                 # de editor is de patch kwijt, de Daisy niet
+edd.cv.set_graph(compiler.Graph())                                 # de editor is de patch kwijt, de Daisy niet
 edd.device.reset(); edd.request_dump()
 q7 = edd.link.events
 q7.put(("dump", proto.DUMP_HEAD, (len(prog7), edd.compiled.watch_n)))
@@ -845,22 +856,22 @@ used = len(meta7.rstrip(b"\x00"))
 for o_ in range(0, used, 64):
     q7.put(("dump", proto.DUMP_META, (o_, meta7[o_:o_ + 64])))
 q7.put(("dump", proto.DUMP_END, None)); edd.poll_events()
-names7 = {editor.TYPES[n["type"]]["name"]: n for n in edd.cv.root.nodes.values()}
+names7 = {compiler.TYPES[n["type"]]["name"]: n for n in edd.cv.root.nodes.values()}
 check("laden uit de Daisy: subpatch met naam komt terug", "patcher" in names7 and names7["patcher"]["args"] == ["mijn_ingang"] and "complete patch" in edd.note, (sorted(names7), edd.note))
-check("... met wat erin zat (adc in het subpatch)", any(editor.TYPES[n["type"]]["name"] == "adc" for n in names7["patcher"]["sub"].nodes.values()))
+check("... met wat erin zat (adc in het subpatch)", any(compiler.TYPES[n["type"]]["name"] == "adc" for n in names7["patcher"]["sub"].nodes.values()))
 check("... en de MIDI-learn-markering", any(n.get("learn") for n in edd.cv.root.nodes.values()))
 check("... zonder iets opnieuw te sturen", not edd.dirty and edd.compiled.program == prog7)
 # mc-boxen naast een subpatch: de mc-tabel volgt de platte graph, anders verwerpt recall de patch (gaf "plat: ...")
 for txt_, pos_ in (("mc.== 0 1 2 3", (300, 300)), ("mc.split", (300, 400))):
     edd.cv.new_box(*pos_); edd.cv.commit_edit(txt_)
-mcs = {editor.TYPES[n["type"]]["name"]: u for u, n in edd.cv.root.nodes.items()}
+mcs = {compiler.TYPES[n["type"]]["name"]: u for u, n in edd.cv.root.nodes.items()}
 edd.cv.graph.connect(mcs["mc.=="], mcs["mc.split"], 0)
 edd.push_program()
 meta8 = edd.meta_bytes()
 prog8, cells8 = edd.compiled.program, [0.0] * _D["cells"]
 for a_, r_ in edd.compiled.writes:
     cells7[a_] = r_
-edd.cv.set_graph(editor.Graph()); edd.device.reset(); edd.request_dump()
+edd.cv.set_graph(compiler.Graph()); edd.device.reset(); edd.request_dump()
 q8 = edd.link.events
 q8.put(("dump", proto.DUMP_HEAD, (len(prog8), edd.compiled.watch_n)))
 q8.put(("dump", proto.DUMP_PROG, (0, prog8)))
@@ -868,13 +879,13 @@ q8.put(("dump", proto.DUMP_CELLS, (0, cells7)))
 for o_ in range(0, len(meta8.rstrip(b"\x00")), 64):
     q8.put(("dump", proto.DUMP_META, (o_, meta8[o_:o_ + 64])))
 q8.put(("dump", proto.DUMP_END, None)); edd.poll_events()
-names8 = sorted(editor.TYPES[n["type"]]["name"] for n in edd.cv.root.nodes.values())
+names8 = sorted(compiler.TYPES[n["type"]]["name"] for n in edd.cv.root.nodes.values())
 check("laden uit de Daisy: subpatch en mc-boxen samen komen compleet terug", "complete patch" in edd.note and "plat" not in edd.note
       and "patcher" in names8 and "mc.==" in names8 and "mc.split" in names8, (edd.note, names8))
 # een const in een subpatch met dezelfde waarde als een constante elders: adopt() zet zijn cel in pend; recall moet hem
 # toch aannemen (anders "plat: opgeslagen patch klopt niet met het programma op de MCU" en waren de subpatches weg)
-g9 = editor.Graph()
-sb9 = editor.Graph()
+g9 = compiler.Graph()
+sb9 = compiler.Graph()
 i0, i1 = sb9.add_node("inlet", [0], (10, 10)), sb9.add_node("inlet", [1], (100, 10))
 for k in range(4):
     eq_, sel_, c0_ = sb9.add_node("==", [float(k)], (10 + 90 * k, 60)), sb9.add_node("?", [], (10 + 90 * k, 110)), sb9.add_node("const", [0.0], (50 + 90 * k, 80))
@@ -889,7 +900,7 @@ edd.cv.set_graph(g9); edd.device.reset(); edd.push_program()          # schone s
 meta9, prog9, cells9 = edd.meta_bytes(), edd.compiled.program, [0.0] * _D["cells"]
 for a_, r_ in edd.compiled.writes:
     cells9[a_] = r_
-edd.cv.set_graph(editor.Graph()); edd.device.reset(); edd.request_dump()
+edd.cv.set_graph(compiler.Graph()); edd.device.reset(); edd.request_dump()
 q9 = edd.link.events
 q9.put(("dump", proto.DUMP_HEAD, (len(prog9), edd.compiled.watch_n)))
 q9.put(("dump", proto.DUMP_PROG, (0, prog9)))
@@ -898,7 +909,7 @@ for o_ in range(0, len(meta9.rstrip(b"\x00")), 64):
     q9.put(("dump", proto.DUMP_META, (o_, meta9[o_:o_ + 64])))
 q9.put(("dump", proto.DUMP_END, None)); edd.poll_events()
 check("laden uit de Daisy: subpatch met const 0-boxes (zoals een preset selector) komt compleet terug", "complete patch" in edd.note
-      and any(editor.TYPES[n["type"]]["name"] == "patcher" for n in edd.cv.root.nodes.values()), edd.note)
+      and any(compiler.TYPES[n["type"]]["name"] == "patcher" for n in edd.cv.root.nodes.values()), edd.note)
 edd.disconnect("test")
 check("na verbreken: niet meer verbonden", edd.pong is None and edd.link is None)
 
@@ -949,7 +960,7 @@ edu.toggle_help()
 check("F1 opent het hulpvenster", edu.help_open and fake.config["help_win"]["show"] is True)
 fake.pressed = {editor.KEY_F1}; edu.handle_input(); fake.pressed = set()
 check("F1 sluit hem weer", not edu.help_open)
-check("hulp: zoeken op woord", [h for h, _, _ in edu.help_entries("clip")][0].startswith("clip") and len(edu.help_entries("zzzzzz")) == 0 and len(edu.help_entries("")) == sum(1 for n in proto.SPEC["nodes"] if not n.get("internal") and n["name"] not in editor.OLD_NOTE) + 4)   # + midi.note, lookup, bank, midi.sysexout
+check("hulp: zoeken op woord", [h for h, _, _ in edu.help_entries("clip")][0].startswith("clip") and len(edu.help_entries("zzzzzz")) == 0 and len(edu.help_entries("")) == sum(1 for n in proto.SPEC["nodes"] if not n.get("internal") and n["name"] not in compiler.OLD_NOTE) + 4)   # + midi.note, lookup, bank, midi.sysexout
 edu.pong = dict(PONG, supported={n["id"] for n in proto.SPEC["nodes"] if n["name"] != "adc"})
 check("hulp: nodes die deze MCU niet kent zijn gemarkeerd", any(off for _, _, off in edu.help_entries("adc")) and not any(off for hd, _, off in edu.help_entries("clip") if hd.startswith("clip")))
 edu.zoom = 1.0
@@ -994,7 +1005,7 @@ check("uitlijnlijn getekend (doorzichtig)", any(d[0] == "draw_line" and len(d[2]
 ct.drag = None
 ct.sel = {cl, ab}
 edt.do_encapsulate()
-pp = next(u for u, n in ct.graph.nodes.items() if editor.TYPES[n["type"]]["name"] == "patcher")
+pp = next(u for u, n in ct.graph.nodes.items() if compiler.TYPES[n["type"]]["name"] == "patcher")
 check("Ctrl+E maakt een patcher van de selectie", ct.sel == {pp} and cl not in ct.graph.nodes)
 ct.enter(pp); fake.draws.clear(); edt.draw()
 check("in het subpatch: broodkruimel in de werkbalk (naam van de subpatch)", fake.values.get(edt.crumb, "").startswith("hoofdpatch > "),
@@ -1026,7 +1037,7 @@ edt2 = editor.Editor(); edt2.build(); edt2.link = None
 fake.clip = text
 edt2.do_paste((300, 300))
 g2 = edt2.cv.graph
-names = sorted(editor.TYPES[n["type"]]["name"] for n in g2.nodes.values())
+names = sorted(compiler.TYPES[n["type"]]["name"] for n in g2.nodes.values())
 check("patchbestand plakken: alle boxes erin", names == sorted(["adc", "slider", "*", "midi.cc"]), names)
 check("patchbestand plakken: draden, waarden en learn mee", len(g2.links) == 2 and any(n.get("val") == 0.25 for n in g2.nodes.values())
       and any(n.get("learn", {}).get("cc") == 74 for n in g2.nodes.values()), (g2.links,))
@@ -1182,7 +1193,7 @@ go.connect(go.add_node("adc", [0], (10, 10)), go.add_node("dac", [0], (10, 80)),
 edo.link.events.put(("pong", dict(PONG7, flags=5))); edo.poll_events()
 edo.dirty = True; edo.push_program(); edo.dirty = False
 progo = edo.compiled.program
-edo.cv.set_graph(editor.Graph()); edo.device.reset(); edo.request_dump()
+edo.cv.set_graph(compiler.Graph()); edo.device.reset(); edo.request_dump()
 qo = edo.link.events
 qo.put(("dump", proto.DUMP_HEAD, (len(progo), edo.compiled.watch_n, 0, 2)))
 qo.put(("dump", proto.DUMP_PROG, (0, progo)))
@@ -1304,9 +1315,9 @@ edt.set_view("nodes"); tframe()
 check("fout opgelost: terug naar de nodes", not edt.text_mode and fake.config["area"].get("show") is True)
 check("Ctrl+Z in de nodes draait de tekstwijziging terug", edt.cv.undo()
       and [n["args"][0] for n in edt.cv.root.nodes.values() if _T[n["type"]]["name"] == "expr"] == ["mul(dsy.osc(220), )"])
-edt.cv.set_graph(editor.Graph())
+edt.cv.set_graph(compiler.Graph())
 tkey(editor.KEY_T, ctrl=True)
-edt.cv.set_graph(editor.Graph.from_dict({"version": 2, "nodes": [{"uid": 5, "type": "adc", "args": [1], "pos": [0, 0]},
+edt.cv.set_graph(compiler.Graph.from_dict({"version": 2, "nodes": [{"uid": 5, "type": "adc", "args": [1], "pos": [0, 0]},
                                                                   {"uid": 6, "type": "dac", "args": [2], "pos": [0, 60]}],
                                           "links": [[5, 6, 0]]}))
 tframe()
@@ -1413,7 +1424,7 @@ edk3.set_mode("geel")
 check("oude sleutel dark vervalt, de rest blijft", editor.load_prefs() == {"split_code_w": 0.4, "mode": "geel"})
 editor.save_prefs({"mode": "paars"})
 check("onbekende modus in de voorkeuren: licht", editor.Editor().mode == "licht")
-editor.PREFS_PATH = os.path.join(tempfile.mkdtemp(), "nee", "prefs.json")   # map bestaat niet: niet bewaren, geen fout
+edset("PREFS_PATH", os.path.join(tempfile.mkdtemp(), "nee", "prefs.json"))   # map bestaat niet: niet bewaren, geen fout
 edk3.set_mode("licht")
 check("voorkeuren niet te schrijven: geen fout", editor.load_prefs() == {})
 # ---- parameters in de editor: hernoemen, opslaan, code editor, uitklappen, undo ------------------------------------------
@@ -1445,9 +1456,9 @@ def settle(n=3):
 
 def compiles():
     try:
-        editor.flatten(cv.root)
+        compiler.flatten(cv.root)
         return True
-    except editor.GraphError as ex:
+    except compiler.GraphError as ex:
         return str(ex)
 
 
@@ -1506,7 +1517,7 @@ eds.on_save_as("saveas_dlg", {"file_path_name": os.path.join(pdir, "proj")})
 cs.new_box(10, 10); cs.commit_edit("echo wrap(in(0), , 100)"); se = max(cs.graph.nodes)
 eds.save()
 check("project opslaan: subpatch als bestand", os.path.exists(os.path.join(pdir, "proj", "subpatchers", "echo.json")), eds.note)
-other = editor.Graph.from_dict(cs.graph.nodes[se]["sub"].to_dict()); other.add_node("+", [1.0], (300, 300))
+other = compiler.Graph.from_dict(cs.graph.nodes[se]["sub"].to_dict()); other.add_node("+", [1.0], (300, 300))
 editor.subfiles.write(os.path.join(pdir, "proj", "subpatchers"), "echo", other)    # een andere patch veranderde echo
 CLOCK[0] += 2; eds.frame()
 cs.sel = set(); fake.draws.clear(); eds.draw()

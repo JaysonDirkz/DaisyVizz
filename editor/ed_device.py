@@ -1,0 +1,628 @@
+"""Editor-deel: de MCU (verbinden, het programma sturen, de graph ophalen of terugzetten, bewaren in de MCU,
+overbelasting, de profiler en MIDI-learn)."""
+import os
+import queue
+import time
+import dearpygui.dearpygui as dpg
+
+import canvas_base
+import protocol as proto
+from compiler import (GraphError, LEARN_WIDGETS, TYPES, VALUE_WIDGETS, build_mc_table, flatten, macro_sub, pack_patch,
+    patch_offset, to_raw, unpack_patch, walk_fids)
+from link import SerialLink, list_port_labels
+from protocol import SPEC
+from ui_style import DUMP_TIMEOUT, ERR_RED, ERR_SHOW_S, OK_GREEN, OVL_LABELS, PING_TRIES, RESET_WAIT, SAVE_DELAY, WARN_AMBER
+
+
+class EditorDevice:
+    """Editor-deel: de MCU en MIDI-learn. Zie editor.py."""
+
+    # ---- verbinding -------------------------------------------------------------------------
+    def auto_select_port(self):
+        """Is er precies een poort, dan kiezen we die (en verbinden kort daarna); bij meerdere kiezen we niets."""
+        self.refresh_ports()
+        if not self.link and len(self._port_map) == 1:
+            label = next(iter(self._port_map))
+            dpg.set_value(self.port_combo, label)
+            self.auto_connect_at = time.time() + 0.1             # even wachten tot de poort echt vrij is
+
+    def on_port_combo(self, sender, label):
+        """Een poort kiezen in het uitklapmenu verbindt meteen."""
+        if not self.link:
+            self.connect_to(self._port_map.get(label, label).split(" - ")[0].strip())
+
+    def refresh_ports(self, *_):
+        ports = list_port_labels()
+        self._port_map = {label: dev for dev, label in ports}
+        dpg.configure_item(self.port_combo, items=[label for _, label in ports])
+
+    def toggle_connect(self, *_):
+        if self.link:
+            self.flush_save()
+            return self.disconnect("verbinding gesloten; de graph blijft op de MCU draaien")
+        label = dpg.get_value(self.port_combo)
+        self.connect_to(self._port_map.get(label, label))
+
+    def connect_to(self, port):
+        port = (str(port) if port else "").split(" - ")[0].strip()          # lijsttekst -> apparaatnaam (COM4)
+        if not port or port == "None":
+            return self.set_msg("kies eerst een COM-poort")
+        try:
+            self.link = SerialLink(port, SPEC["baud"])
+        except Exception as e:
+            self.link = None
+            return self.set_msg(f"openen van {port} mislukt: {e}")
+        dpg.set_item_label(self.connect_btn, "Disconnect")
+        self.set_status(f"o verbinden met {port}...", WARN_AMBER)
+        self.pong, self.ping_tries = None, 0
+        self._settings_sent = None
+        self._meta_sent = None                                  # onbekend wat er in de meta van deze MCU staat: de eerste opslag stuurt alles
+        self.device.reset()                                     # nieuwe sessie: eerst RESET, dan alles opnieuw
+        self.mark_dirty(RESET_WAIT)
+
+    def disconnect(self, text):
+        if self.link:
+            self.link.close()
+            self.link = None
+        dpg.set_item_label(self.connect_btn, "Connect")
+        self.set_status("o niet verbonden", ERR_RED)
+        self.cellvals.clear()
+        self.act, self.cpu, self.blocksize = None, None, 0
+        self.prof_on, self.prof, self._prof_buf = False, {}, None
+        dpg.set_value(self.prof_chk, False)
+        dpg.configure_item(self.ovl_combo, show=False)
+        self.last_midi, self._last_seq, self.learn, self._meta_sent = None, None, None, None
+        self.last_midi_out, self._last_out_seq = None, None
+        self.pong = None
+        self.sync_state, self.dump, self.save_at, self.save_inflight = None, None, None, False
+        dpg.configure_item("sync_modal", show=False)
+        self.set_msg(text)
+
+    # ---- programma sturen en terugkoppeling ----------------------------------------------------
+    def mark_dirty(self, delay=0.05):
+        self.dirty = True
+        self.push_at = time.time() + delay
+
+    def cells_div(self):
+        """Milliseconden tussen twee CELLS-berichten, zo dat elke getalbox ongeveer update_hz keer per seconde ververst wordt."""
+        chunks = max(1, -(-(self.compiled.watch_n if self.compiled else 0) // proto.CELLS_CHUNK))
+        return max(1, min(65535, round(self.pong["report_hz"] / (self.update_hz * chunks))))
+
+    def adopt_settings(self, watch):
+        """Graph uit de MCU geladen: dan hoort ook zijn vernieuwsnelheid in de werkbalk."""
+        if not self.pong:
+            return
+        chunks = max(1, -(-watch // proto.CELLS_CHUNK))
+        div = max(1, int(self.pong.get("cells_div", 1)))
+        self.update_hz = max(1, min(100, round(self.pong["report_hz"] / (div * chunks))))
+        dpg.set_value(self.update_input, self.update_hz)
+        self._settings_sent = div
+
+    def on_settings(self, *_):
+        try:
+            self.update_hz = max(1, min(100, int(dpg.get_value(self.update_input))))
+        except (TypeError, ValueError):
+            return
+        self.send_settings()
+        self.schedule_save()
+
+    def send_settings(self, force=False):
+        if not self.link or self.pong is None:
+            return
+        cur = self.cells_div()
+        if force or cur != self._settings_sent:
+            try:
+                self.link.send_frames([proto.msg_settings(cur)])
+            except Exception as e:
+                return self.disconnect(f"versturen mislukt: {e}")
+            self._settings_sent = cur
+
+    def push_program(self):
+        if self.sync_state:
+            return self.mark_dirty(0.3)                        # eerst afmaken welke graph we houden
+        self.dirty = False
+        if self.link and self.pong is None:                     # eerst weten wat de firmware kan
+            if self.ping_tries >= PING_TRIES:
+                return self.set_msg("geen antwoord van de MCU: staat de firmware erop en klopt de baudrate?")
+            self.ping_tries += 1
+            self.link.ping()
+            return self.mark_dirty(0.5)
+        try:
+            c = self.device.compile(self.cv.root, dry=self.link is None)
+        except GraphError as e:
+            if e.uid in self.cv.root.nodes:
+                self.err_until[e.uid] = float("inf")                # rood tot de fout weg is
+            inner = getattr(e, "inner_uid", None)
+            if inner is not None:
+                self.err_until[inner] = float("inf")                # (de box in het subpatch zelf, als je daar kijkt)
+            return self.set_msg(f"graph niet gestuurd: {e}")    # de MCU draait gewoon het vorige programma door
+        if self.compiled is None or c.offsets != self.compiled.offsets:
+            self.prof = {}                                      # andere instructies: de oude meting klopt niet meer
+        self.compiled = c
+        self.update_room(c)
+        self.err_until = {u: v for u, v in self.err_until.items() if v != float("inf")}
+        self.cell_uid = c.uid_of_cell()
+        self.cv.delays, self.cv.delay_wires = c.delays, c.delay_wires
+        if self.link:
+            fresh = self.device._need_reset                    # na een RESET de instellingen opnieuw sturen
+            try:
+                self.link.send_frames(self.device.frames(c))
+            except Exception as e:
+                self.device.reset()
+                return self.disconnect(f"versturen mislukt: {e}")
+            self.send_settings(force=fresh)
+            self.schedule_save()
+            self.set_msg(f"{len(c.order)} nodes gestuurd ({len(c.program)} bytes)"
+                         + (f", {len(c.delays)} draad(en) met een sample vertraging" if c.delays else ""))
+
+    # ---- keuze bij verbinden, graph uit de MCU halen -----------------------------------------
+    def ask_sync(self):
+        n = self.pong["prog_len"]
+        dpg.set_value(self.sync_text, f"Op de MCU draait al een graph ({n} bytes programma), en in de editor staat ook een patch.\n\n"
+                      "Wil je de graph uit de MCU laden (jouw huidige patch in de editor wordt dan vervangen), "
+                      "of de patch uit de editor naar de MCU uploaden (de graph daar wordt dan vervangen)?")
+        dpg.configure_item("sync_modal", show=True)
+        self.sync_state = "ask"
+
+    def choose_upload(self, *_):
+        dpg.configure_item("sync_modal", show=False)
+        self.sync_state = None
+        self.device.reset()
+        self.send_overload()
+        self.mark_dirty(0.0)
+
+    def choose_load(self, *_):
+        dpg.configure_item("sync_modal", show=False)
+        self.request_dump()
+
+    def request_dump(self):
+        if not self.link:
+            return
+        self.sync_state = "dump"
+        dv = self.device
+        self.dump = {"plen": 0, "watch": 0, "prog": bytearray(dv.prog_bytes), "cells": [0] * dv.cells, "meta": bytearray(dv.meta_bytes)}
+        self.dump_deadline = time.time() + DUMP_TIMEOUT
+        self.link.send_frames([proto.msg_dump()])
+        self.set_msg("graph uit de MCU ophalen...")
+
+    def on_dump(self, kind, data):
+        d = self.dump
+        if d is None or self.sync_state != "dump":
+            return
+        if kind == proto.DUMP_HEAD:
+            d["plen"], d["watch"] = data[:2]
+            d["ctrl"] = data[2] if len(data) > 2 else 0
+            d["ovl"] = data[3] if len(data) > 3 else 0
+        elif kind == proto.DUMP_PROG:
+            d["prog"][data[0]:data[0] + len(data[1])] = data[1]
+        elif kind == proto.DUMP_CELLS:
+            d["cells"][data[0]:data[0] + len(data[1])] = data[1]
+        elif kind == proto.DUMP_META:
+            d["meta"][data[0]:data[0] + len(data[1])] = data[1]
+        elif kind == proto.DUMP_END:
+            self.sync_state = None
+            prog, how = bytes(d["prog"][:d["plen"]]), ""
+            try:
+                g = self.device.adopt(d["plen"], d["watch"], prog, d["cells"], bytes(d["meta"]), d.get("ctrl", 0))
+                rec = unpack_patch(bytes(d["meta"]))            # de complete patch (subpatches, namen), als de editor hem bewaard heeft
+                self._recalled_file = None
+                if rec is not None:
+                    try:
+                        g = self.device.recall(rec, prog, d["cells"])
+                        self._recalled_file = rec.get("file")
+                        how = " (complete patch" + (f" '{rec['file']}'" if rec.get("file") else "") + ")"
+                    except GraphError as e:
+                        how = f" (plat: {e})"
+                c = self.device.compile(g, dry=True)
+            except GraphError as e:
+                self.device.reset()
+                return self.set_msg(f"graph uit de MCU laden mislukt: {e}")
+            self.cv.set_graph(g)
+            self.cellvals.clear()
+            self.adopt_settings(d["watch"])
+            self._saved_snapshot = self._snapshot()
+            self.cv.fix_overlaps()                              # overlappende boxes uit elkaar (Ctrl+Z zet ze terug)
+            self.compiled, self.cell_uid, self.cv.delays, self.cv.delay_wires = c, c.uid_of_cell(), c.delays, c.delay_wires
+            self.ovl = d.get("ovl", 0) if d.get("ovl", 0) < len(OVL_LABELS) else 0
+            dpg.set_value(self.ovl_combo, OVL_LABELS[self.ovl])
+            self._meta_sent = bytes(d["meta"])                  # wat er nu werkelijk in de meta van de MCU staat
+            self.dump = None
+            self.set_msg(f"graph uit de MCU geladen: {len(g.nodes)} boxes{how}")
+            if c.program != prog:                               # niet precies terug te bouwen: laat de PC het verschil sturen
+                self.mark_dirty(0.2)
+
+    # ---- bewaren in de MCU ------------------------------------------------------------------
+    def meta_bytes(self):
+        """Wat de editor in de meta-ruimte van de MCU zet: posities (per uitgangscel), de mc-tabel en, als er ruimte is,
+        de complete patch met subpatches, namen en MIDI-learn (zie compiler.pack_patch)."""
+        meta = bytearray(self.device.meta_bytes)
+        if self.compiled:
+            root, o = self.cv.root, self.device.out_cells
+            poff = patch_offset(len(meta))
+            for uid, cell in self.compiled.out_cell.items():
+                if uid in root.nodes and 2 * cell + 1 < 2 * o:
+                    x, y = root.nodes[uid]["pos"]
+                    meta[2 * cell], meta[2 * cell + 1] = max(1, min(255, round(x / 16))), max(1, min(255, round(y / 16)))   # nooit 0: (0, 0) betekent 'geen box'
+            flat = flatten(root)[0]                             # de mc-tabel volgt de platte graph (die bouwt adopt() terug), ook met subpatches
+            if all(u in self.compiled.chan or TYPES[n["type"]]["kind"] == "virtual" for u, n in flat.nodes.items()):
+                table = build_mc_table(flat, self.compiled, (poff or len(meta)) - 2 * o)
+                if table is None:
+                    if not self._mc_warned:
+                        self._mc_warned = True
+                        self.set_msg("mc-boxen te groot om terug te laden uit de MCU (ze werken wel); laden geeft gewone boxes")
+                else:
+                    self._mc_warned = False
+                    meta[2 * o:2 * o + len(table)] = table
+            if poff is not None:
+                pk = self.packed_patch()
+                if len(pk) <= len(meta) - poff:
+                    meta[poff:poff + len(pk)] = pk
+                    self._patch_warned = False
+                elif not self._patch_warned:
+                    self._patch_warned = True
+                    self.set_msg(f"patch te groot om compleet in de MCU te bewaren ({len(pk)} bytes); "
+                                 "laden uit de MCU geeft dan een platte graph")
+        return bytes(meta)
+
+    def packed_patch(self):
+        """De patch ingepakt voor de meta-ruimte; onthouden zolang patch en celindeling niet veranderen."""
+        key = (self._snapshot(), id(self.compiled), tuple(sorted(self.device._s.bufs.items())))
+        if key != self._pk_key:
+            name = os.path.basename(self.cur_path) if self.cur_path else self._recalled_file
+            self._pk = pack_patch(self.cv.root, self.compiled, self.device._s.bufs, {"file": name} if name else None)
+            self._pk_key = key
+        return self._pk
+
+    def set_autosave(self, on):
+        self.autosave = on
+        if not on:
+            self.save_at = None                                # een al geplande opslag vervalt
+
+    def schedule_save(self):
+        if self.autosave and self.link:
+            self.save_at = time.time() + SAVE_DELAY
+
+    def maybe_save(self):
+        now = time.time()
+        if not self.link or self.pong is None or self.sync_state or self.dirty or self.compiled is None:
+            return
+        if now - self._meta_check > 0.3:                      # boxes verplaatst? dan ook de posities bewaren
+            self._meta_check = now
+            try:
+                changed = self.meta_bytes() != self._meta_sent
+            except GraphError:                                 # de patch heeft nu een fout: niets bewaren
+                changed = False
+            if self.autosave and self.save_at is None and changed:
+                self.schedule_save()
+        if self.save_at is not None and now >= self.save_at:
+            self.save_now()
+
+    def save_now(self, *_):
+        self.save_at = None
+        if not self.link or self.pong is None or self.dirty or self.compiled is None:
+            return self.set_msg("nog niet verbonden of nog niet gestuurd: niets te bewaren")
+        try:
+            meta = self.meta_bytes()
+        except GraphError as e:
+            return self.set_msg(f"niet bewaard: de patch heeft een fout ({e})")
+        old, C = self._meta_sent, proto.META_CHUNK
+        if old is not None and len(old) != len(meta):
+            old = None
+        # alleen de stukken die veranderd zijn (de meta is 16 kB); weet de editor niet wat er staat, dan alles
+        frames = [proto.msg_meta_write(o, meta[o:o + C]) for o in range(0, len(meta), C) if old is None or old[o:o + C] != meta[o:o + C]]
+        frames.append(proto.msg_save())
+        try:
+            self.link.send_frames(frames)
+        except Exception as e:
+            return self.disconnect(f"versturen mislukt: {e}")
+        self._meta_sent = meta
+        self.save_inflight = True
+
+    def flush_save(self, timeout=None):
+        """Voor het sluiten: een lopende of geplande opslag afmaken (wachten op SAVED)."""
+        if self.link and self.save_at is not None and not self.dirty:
+            self.save_now()
+        end = time.time() + (3.0 if timeout is None else timeout)
+        while self.link and self.save_inflight and time.time() < end:
+            self.poll_events()
+            time.sleep(0.02)
+
+    def resync(self):
+        """Begin opnieuw: nieuwe sessie (RESET) en alles opnieuw sturen. Hoogstens een keer per seconde."""
+        now = time.time()
+        if now - self._last_resync < 1.0:
+            return
+        self._last_resync = now
+        self.device.reset()
+        self._meta_sent = None                                 # na een fout of herstart van de MCU: bij de volgende opslag alles sturen
+        self.mark_dirty(0.1)
+
+    def poll_events(self):
+        if self.sync_state == "dump" and time.time() > self.dump_deadline:
+            self.sync_state, self.dump = None, None
+            self.set_msg("de MCU antwoordde niet op het ophalen van de graph")
+        while self.link:
+            try:
+                ev = self.link.events.get_nowait()
+            except queue.Empty:
+                break
+            kind = ev[0]
+            if kind == "cells" and not self.dirty:
+                for k, v in enumerate(ev[2]):
+                    self.cellvals[ev[1] + k] = v
+                self.sync_bound_widgets()
+            elif kind == "pong":
+                if self.pong is not None:
+                    continue                                    # een dubbele PONG van een herhaalde ping
+                if ev[1]["version"] != SPEC["protocol_version"]:
+                    self.set_msg(f"firmware spreekt protocol {ev[1]['version']}, deze editor {SPEC['protocol_version']}: "
+                                 "bouw de firmware opnieuw met deze DaisyVizz-versie")
+                    self.ping_tries = PING_TRIES
+                else:
+                    self.pong = ev[1]
+                    self.device.configure(self.pong)            # limieten en ondersteunde nodes, en nieuwe sessie
+                    canvas_base.MAX_NODES = self.device.out_cells   # de canvas leest hem daar (canvas_base.MAX_NODES)
+                    self.set_status("* MCU verbonden", OK_GREEN)
+                    if self.pong["flags"] & 2:
+                        self.link.profile(False)                # een profiler van een vorige sessie stoppen
+                    dpg.configure_item(self.ovl_combo, show=bool(self.pong["flags"] & 4))
+                    theirs, mine = self.pong["prog_len"] > 0, len(self.cv.root.nodes) > 0
+                    if theirs and mine:
+                        self.ask_sync()
+                    elif theirs:
+                        self.request_dump()                     # neemt ook de overbelastingsmodus van de MCU over
+                    else:
+                        self.send_overload()
+                        self.mark_dirty(0.0)
+            elif kind == "dump":
+                self.on_dump(ev[1], ev[2])
+            elif kind == "saved":
+                self.save_inflight = False
+                self.set_msg("graph bewaard in het geheugen van de MCU")
+            elif kind == "learned":
+                self.on_learned(ev[1], ev[2], ev[3])
+            elif kind == "profile":
+                self.on_profile(ev[1])
+            elif kind == "error" and ev[1] == "BAD_CMD" and ev[2] == SPEC["commands"]["PROFILE"]:
+                self.stop_profile("de firmware kan niet meten: geen klok voor de profiler (setProfiler) ingesteld")
+            elif kind == "error":
+                name, detail = ev[1], ev[2]
+                uid = self.compiled.offsets.get(detail) if self.compiled and name in ("BAD_OP", "BAD_IMM", "BAD_ADDR") else None
+                if uid is not None:
+                    top = self.compiled.owner.get(uid, uid)             # een box in een subpatch: ook de patcher-box rood
+                    self.err_until[top] = self.err_until[uid] = time.time() + ERR_SHOW_S
+                    uid = top
+                self.set_msg(f"MCU-fout {name} ({detail})"
+                             + (f" bij '{self.cv.text_of(uid)}'" if uid in self.cv.graph.nodes else ""))
+                self.resync()
+            elif kind == "stats":
+                s = ev[1]
+                self.show_stats(s)
+                if self.compiled and not self.dirty and s["prog_len"] != len(self.compiled.program):
+                    self.resync()                               # de MCU heeft een ander programma: herstart of verloren frame
+            elif kind == "activity":
+                a, now = ev[1], time.time()
+                self.act = {"in": [v / 255 for v in a["in"]], "out": [v / 255 for v in a["out"]], "t": now}
+                for k in ("in", "out"):
+                    if a["midi_" + k]:
+                        self.midi_t[k] = now
+                if "last" in a and a["last"][0] >= 0x80 and a["last_seq"] != self._last_seq:
+                    fresh = self._last_seq is not None              # het eerste bericht na verbinden kan al oud zijn
+                    self._last_seq = a["last_seq"]
+                    self.last_midi = (a["last"], now if fresh else now - 10.0)
+                if "last_out" in a and a["last_out"][0] >= 0x80 and a["last_out_seq"] != self._last_out_seq:
+                    fresh = self._last_out_seq is not None
+                    self._last_out_seq = a["last_out_seq"]
+                    self.last_midi_out = (a["last_out"], now if fresh else now - 10.0)
+            elif kind == "closed":
+                self.disconnect(f"verbinding verbroken: {ev[1]}")
+
+    # ---- overbelasting ------------------------------------------------------------------------
+    def set_overload(self, mode):
+        """Keuzelijst: wat de audio doet als de patch te zwaar is. Meteen naar de MCU, en (auto-)opslaan bewaart het daar."""
+        self.ovl = mode
+        self.send_overload()
+        self.schedule_save()
+
+    def send_overload(self):
+        if self.link and self.pong is not None and self.pong["flags"] & 4:
+            self.link.overload(self.ovl)
+
+    # ---- profiler ---------------------------------------------------------------------------
+    def set_profile(self, on):
+        """Vinkje 'cpu per box': de MCU meet per instructie de rekentijd en stuurt elke seconde een PROFILE."""
+        if on and (not self.link or self.pong is None):
+            return self.stop_profile("cpu per box: kies eerst een poort en verbind")
+        if on and not self.pong["flags"] & 2:
+            return self.stop_profile("cpu per box: deze firmware heeft geen klok voor de profiler (setProfiler)")
+        self.prof_on, self.prof, self._prof_buf = on, {}, None
+        if self.link:
+            self.link.profile(on)
+        self.set_msg("cpu per box: meten... (elke seconde nieuw)" if on else "", False)
+
+    def stop_profile(self, text):
+        self.prof_on, self.prof, self._prof_buf = False, {}, None
+        dpg.set_value(self.prof_chk, False)
+        self.set_msg(text)
+
+    def on_profile(self, d):
+        """Een stuk van een meting: steekproeven per instructie in programmavolgorde. Compleet: per box het deel van de rekentijd."""
+        if not self.prof_on:
+            return
+        if d["first"] == 0:
+            self._prof_buf = []
+        buf = self._prof_buf
+        if buf is None or len(buf) != d["first"]:
+            self._prof_buf = None                               # een stuk gemist: wacht op de volgende meting
+            return
+        buf.extend(d["hits"])
+        if len(buf) < d["ninstr"]:
+            return
+        self._prof_buf = None
+        c = self.compiled
+        if c is None or self.dirty or d["ninstr"] != len(c.offsets) or not d["total"]:
+            return                                              # ander programma dan wat de editor nu heeft
+        prof = {}                                               # deel van de rekentijd = deel van een blok
+        for off, hits in zip(sorted(c.offsets), buf):
+            uid = c.offsets[off]
+            prof[uid] = prof.get(uid, 0.0) + 100.0 * hits / d["total"]
+        self.prof = prof
+
+    def box_load(self, uid):
+        """% van een blok voor een box in de huidige weergave; een patcher telt alles erin op. None: geen instructies."""
+        f = self.cv.fid(uid)
+        n = self.cv.graph.nodes[uid]
+        sub = n.get("sub") if n.get("sub") is not None else (macro_sub(n, f) if TYPES[n["type"]]["kind"] == "macro" else None)
+        fids = [f] + ([g for g, _ in walk_fids(sub, f)] if sub is not None else [])   # lookup/bank: de nodes waar hij uit bestaat
+        vals = [self.prof[g] for g in fids if g in self.prof]
+        return sum(vals) if vals else None
+
+    # ---- MIDI-learn ---------------------------------------------------------------------------
+    LEARN_NODES = {"midi.cc": "cc", "midi.ccout": "cc", "midi.note": "ch", "midi.pitch": "ch", "midi.vel": "ch", "midi.gate": "ch",
+                   "midi.bend": "ch", "midi.noteout": "ch", "midi.nrpn": "nrpn", "midi.nrpnout": "nrpn"}
+
+    LEARN_KINDS = ("controller (CC)", "noot", "pitch bend", "NRPN", "kanaal-aftertouch", "polyfone aftertouch",
+                   "program change")                            # soort uit LEARNED, leesbaar
+
+    LEARN_KEYS = ("cc", "note", "bend", "nrpn", "at", "pat", "prog")   # soort uit LEARNED -> 'kind' in node['learn']
+
+    def learn_mode(self, uid):
+        """Waar een box op wacht bij MIDI-learn: 'cc', 'nrpn', 'ch' (midi-boxen), 'gate' (toggle/trigger: een noot),
+        'value' (slider/knob/numbox: CC, NRPN, bend, velocity, aftertouch of program change) of None."""
+        w = self.cv.widget(uid)
+        if w in ("toggle", "trigger"):
+            return "gate"
+        if w in LEARN_WIDGETS:
+            return "value"
+        return self.LEARN_NODES.get(self.cv.kind_of(uid)["name"])
+
+    def _arm_learn(self, mode):
+        self.link.learn(True, nrpn=mode == "nrpn", any_msg=mode == "value")
+
+    def start_learn(self):
+        """L op een geselecteerde midi-box of bedieningsbox: het volgende MIDI-bericht koppelt hem (bij een midi-box: vult
+        zijn kanaal (en cc) in). Loopt er al een MIDI-learn, dan stopt L hem (net als Esc)."""
+        if self.learn:
+            return self.stop_learn("MIDI-learn gestopt")
+        sel = [u for u in self.cv.sel if u in self.cv.graph.nodes]
+        if len(sel) != 1 or self.learn_mode(sel[0]) is None:
+            return self.set_msg("MIDI-learn: selecteer eerst een midi-box (midi.cc, midi.note, ...) of een bedieningsbox "
+                                "(slider, knob, numbox, toggle, trigger) en druk op L")
+        if not self.link or self.pong is None:
+            return self.set_msg("MIDI-learn werkt alleen met een verbonden MCU")
+        try:
+            self._arm_learn(self.learn_mode(sel[0]))
+        except Exception as e:
+            return self.disconnect(f"versturen mislukt: {e}")
+        self.learn = {"path": tuple(self.cv.path), "uid": sel[0], "t": time.time()}
+        self.set_msg(f"MIDI-learn: '{self.cv.text_of(sel[0])}' {self.learn_wait_text(sel[0])} (L of Esc stopt)", False)
+
+    def stop_learn(self, text=None):
+        """MIDI-learn afbreken (ook op de MCU)."""
+        if self.learn and self.link:
+            try:
+                self.link.learn(False)
+            except Exception:                                       # noqa: BLE001  de verbinding is weg; disconnect volgt via 'closed'
+                pass
+        self.learn = None
+        if text:
+            self.set_msg(text, False)
+
+    def learning_here(self, uid):
+        """Wacht deze box (in het subpatch dat je nu ziet) op MIDI-learn?"""
+        return bool(self.learn and self.learn["uid"] == uid and self.learn["path"] == tuple(self.cv.path))
+
+    def unlearn(self):
+        """Shift+L: de MIDI-learn van de geselecteerde bedieningsboxen loskoppelen."""
+        sel = [u for u in self.cv.sel if u in self.cv.graph.nodes and self.cv.widget(u) in LEARN_WIDGETS
+               and self.cv.graph.nodes[u].get("learn")]
+        if not sel:
+            return self.set_msg("MIDI-learn loskoppelen: selecteer een gekoppelde bedieningsbox en druk op Shift+L")
+        self.cv.clear_learn(sel)
+        self.set_msg(f"MIDI-learn losgekoppeld ({len(sel)} box{'en' if len(sel) > 1 else ''})", False)
+
+    def sync_bound_widgets(self):
+        """MIDI-learn: de stand die de MCU zelf zette (midi.bind) overnemen in de boxen en in wat de compiler denkt dat
+        de MCU heeft, zonder iets terug te sturen. Een box die je nu met de muis bedient, slaat hij over."""
+        c, binds = self.compiled, self.device._s.binds
+        if not c or not binds:
+            return
+        d = self.cv.drag
+        busy = self.cv.fid(d["uid"]) if d and d.get("uid") in self.cv.graph.nodes else None
+        shadow = self.device._s.shadow
+        for f, n in walk_fids(self.cv.root):
+            cell = c.views.get(f)
+            if f not in binds or f == busy or cell is None or TYPES[n["type"]].get("widget") not in VALUE_WIDGETS:
+                continue
+            v = self.cellvals.get(cell)
+            if v is not None and n.get("val") != v:
+                n["val"] = v
+                shadow[cell] = to_raw(v)
+
+    def learn_wait_text(self, uid):
+        mode = self.learn_mode(uid)
+        return {"cc": "wacht op een regelaar (CC)...", "nrpn": "wacht op een NRPN (CC 99/98 + 6)...",
+                "gate": "wacht op een noot...",
+                "value": "wacht op een regelaar (CC/NRPN), pitch bend, aftertouch, program change of noot (velocity)..."}.get(
+            mode, "wacht op een noot, regelaar of pitch bend...")
+
+    def update_learn_text(self, now):
+        """Tekst in de werkbalk zolang MIDI-learn loopt (knippert), anders leeg."""
+        if not self.learn:
+            dpg.set_value(self.learn_text, "")
+            return
+        on = int((now - self.learn["t"]) * 3) % 2 == 0
+        where = "" if self.learn["path"] == tuple(self.cv.path) else " (ander subpatch)"
+        dpg.set_value(self.learn_text, f"{'[*]' if on else '[ ]'} MIDI-learn loopt{where} (L/Esc stopt)")
+
+    def on_learned(self, kind, ch, num):
+        lr, self.learn = self.learn, None
+        if lr is None:
+            return
+        cv, here = self.cv, list(self.cv.path)
+        try:                                                    # de box kan in een ander subpatch zitten dan wat je nu ziet
+            cv.path = list(lr["path"])
+            uid = lr["uid"]
+            if uid not in cv.graph.nodes:
+                return self.set_msg("MIDI-learn: de box bestaat niet meer")
+            node = cv.graph.nodes[uid]
+            mode = self.learn_mode(uid)
+            args = list(node["args"])
+            if mode in ("gate", "value"):                       # bedieningsbox: de koppeling zelf, de argumenten blijven
+                if mode == "gate" and kind != 1 or kind >= len(self.LEARN_KEYS):
+                    self.learn = lr
+                    try:
+                        self._arm_learn(mode)
+                    except Exception as e:                      # noqa: BLE001
+                        self.learn = None
+                        return self.disconnect(f"versturen mislukt: {e}")
+                    return self.set_msg(f"MIDI-learn: dat was een {self.LEARN_KINDS[min(kind, 6)]}; druk een toets (noot) "
+                                        "voor deze box", False)
+                cv.set_learn(uid, {"kind": self.LEARN_KEYS[kind], "ch": ch, "num": num})
+                return self.set_msg(f"MIDI-learn: '{cv.text_of(uid)}' {cv.midi_label(uid)}", False)
+            if mode in ("cc", "nrpn"):
+                want = 0 if mode == "cc" else 3
+                if kind != want:                                # verkeerde soort (bijv. een noot voor een cc-box): blijf wachten
+                    self.learn = lr
+                    try:
+                        self._arm_learn(mode)
+                    except Exception as e:                      # noqa: BLE001
+                        self.learn = None
+                        return self.disconnect(f"versturen mislukt: {e}")
+                    return self.set_msg(f"MIDI-learn: dat was een {self.LEARN_KINDS[min(kind, 3)]}, geen {self.LEARN_KINDS[want]}; "
+                                        f"beweeg een {'regelaar (CC)' if mode == 'cc' else 'NRPN-regelaar'} voor deze box", False)
+                args = [ch, num] + (args[2:] if mode == "nrpn" else [])   # nrpn: 'bits' blijft staan
+            elif mode == "ch":
+                args = [ch] + args[1:]
+            else:
+                return
+            what = ("cc", "note", "bend", "nrpn")[min(kind, 3)]
+            cv.set_args(uid, args, learn={"kind": what, "ch": ch, "num": num})
+            self.set_msg(f"MIDI-learn: '{cv.text_of(uid)}' {cv.midi_label(uid)}", False)
+        finally:
+            if cv.path != here:
+                try:
+                    cv.path = here
+                    cv.graph                                    # bestaat het subpatch nog?
+                except KeyError:
+                    cv.path = []

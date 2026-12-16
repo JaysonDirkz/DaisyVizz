@@ -1,0 +1,429 @@
+"""Editor zonder de klasse zelf: maten en tijden, de kleurmodi (PALETTES, set_palette), voorkeuren, toetsen en
+MIDI-berichten als tekst. De kleurnamen (BG, BOX_FILL, ...) wisselen met de kleurmodus: een module die ze gebruikt
+roept use_palette(globals()) aan, dan zet set_palette ze ook daar."""
+import json
+import os
+import sys
+import dearpygui.dearpygui as dpg
+
+from canvas import ALIGN_MENU
+
+
+CANVAS_MARGIN = 300                   # lege ruimte rechts/onder de laatste box (wereldcoordinaten)
+
+
+ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.3, 3.0, 1.1
+
+
+WHEEL_STEP = 60.0   # scrollwiel zonder Ctrl: zoveel pixels schuiven per tik
+
+
+DEFAULT_UPDATE_HZ = 10
+
+
+RESET_WAIT = 0.3                      # even wachten na het openen van de poort voor de eerste PING
+
+
+DOUBLE_CLICK_S = 0.4
+
+
+ERR_SHOW_S = 3.0
+
+
+TIP_DELAY = 0.7                       # seconden stilhouden boven een box voor de uitleg
+
+
+LOAD_WARN = 85                        # % belasting waarbij de statusregel rood wordt
+
+
+OVL_LABELS = ["overload: ragged", "overload: silence", "overload: repeat", "overload: half speed"]
+
+
+PROF_WARN = 10                        # % van een blok waarbij het profiler-getal bij een box rood wordt
+
+
+ERROR_WORDS = ("niet gestuurd", "fout", "mislukt", "verbroken", "geen antwoord", "antwoordde niet", "kies eerst")
+
+
+HELP_KEYS = [
+    ("N", "nieuwe box op de muispositie (draad geselecteerd: midden op die draad)"),
+    ("dubbelklik / Enter / F2", "tekst van een box bewerken (een geselecteerde box: Enter of F2); typ de naam en argumenten, bijv. clip 0 1 of 0.8; Tab maakt de box af, Enter geeft een nieuwe regel (expressiebox met meerdere uitgangen)"),
+    ("slepen uit een uitgang", "draad maken; ook van een ingang naar een uitgang kan"),
+    ("slepen op leeg canvas", "selectiebox: kiest boxes en de draden die erdoor lopen (Shift: erbij)"),
+    ("Shift + box slepen", "de box laat de draad meteen los (draad loopt door); loslaten boven een draad plaatst hem erin"),
+    ("Alt + slepen", "kopieren (Alt mag ook pas tijdens het slepen)"),
+    ("Ctrl+C / Ctrl+V", "kopieren en plakken; de selectie staat als JSON op het klembord en is te plakken in een andere editor"),
+    ("Ctrl+E", "de selectie samennemen in een subpatch (patcher) met in- en uitgangen; Ctrl+klik opent hem, dubbelklik bewerkt zijn naam, Esc (zonder selectie), Backspace of de knop gaat terug"),
+    ("Esc", "selectie opheffen; zonder selectie: het subpatch sluiten (tijdens bewerken: de bewerking annuleren; tijdens MIDI-learn: stoppen)"),
+    ("knob / numbox", "verticaal slepen verandert de waarde (Shift = fijn); de kop van de knob en het driehoekje van de numbox slepen de box"),
+    ("numbox: getal typen", "kies de numbox (klik) en typ cijfers, '.' of '-'; Enter zet de waarde (binnen de grenzen), Esc of een klik elders annuleert"),
+    ("toggle / trigger", "klikken zet de toggle om of geeft een puls van een sample; slepen verplaatst de box"),
+    ("rand van een box slepen", "box breder maken (schuif en getalbox ook hoger); de ingangen verdelen zich over de breedte"),
+    ("draadeinde slepen", "geselecteerde draden hebben handvatten: sleep er een naar een andere ingang/uitgang; met meerdere draden geselecteerd gaat die kant van allemaal mee (Alt + sleep vanaf een aangesloten ingang kan ook)"),
+    ("rechtsklik op een box", "menu: subpatch maken, naam wijzigen, verwijderen; bij een subpatch ook uitklappen en openen"),
+    ("Ctrl+Z / Ctrl+Y", "ongedaan maken / opnieuw (ook Ctrl+Shift+Z)"),
+    ("Ctrl+A", "alles selecteren"),
+    ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
+    ("Alt+pijltjes, Alt+H/V", "selectie uitlijnen: links, rechts, boven, onder; Alt+H midden horizontaal, Alt+V midden verticaal. "
+                              "Alt+Shift+H/V verdeelt (vanaf drie boxes). Ook via rechtsklik op een groep of Edit > Align / Distribute"),
+    ("Delete", "selectie of geselecteerde draden verwijderen"),
+    ("B / rechtsklik op een draad", "blokvertraging aan/uit: de draad levert de bron een blok (48 samples) later, blauw gestreept; "
+                                    "een lus erdoor rekent per blok (veel sneller dan per sample) en de draad telt als een box"),
+    ("CPU per Box", "vinkje in het menu View: de MCU meet elke seconde hoeveel van een blok elke box kost en zet dat boven de box (een patcher telt zijn inhoud op); steekproeven, dus de getallen schommelen wat; kost bijna niets"),
+    ("overload: ...", "keuzelijst in het menu Device: wat de audio doet als de patch te zwaar is (een blok rekent langer dan het duurt): rafelig doorrekenen, een blok stilte, het vorige blok herhalen of op halve snelheid (octaaf lager); de editor blijft werken, en haal je een box weg dan herstelt alles. Wordt op de MCU bewaard"),
+    ("L", "MIDI-learn voor de geselecteerde midi-box of bedieningsbox: de box knippert tot er een bericht komt; nog eens L of Esc stopt"),
+    ("Shift+L", "MIDI-learn van de geselecteerde bedieningsboxen loskoppelen"),
+    ("F", "alles in beeld"),
+    ("scrollwiel", "verticaal schuiven"),
+    ("Shift+scrollwiel", "horizontaal schuiven"),
+    ("Ctrl+scrollwiel", "zoomen rond de muis"),
+    ("F1", "dit hulpvenster"),
+    ("Ctrl+T", "weergave wisselen: nodes, code of split (code links, nodes rechts; de rand ertussen kun je slepen). De code "
+               "editor is C++-achtig: osc1 = dsy.osc(440) * 0.5, dac(0) = osc1 (zie SPEC.md). In split kiest een klik op een regel (of de pijltjes) zijn boxes, en geselecteerde "
+               "boxes kleuren hun regelnummer. In 'code' staan de bedieningsboxen in een paneel ernaast"),
+]
+
+
+CODE_DELAY = 0.3                      # seconden na de laatste toets in de code editor: dan lezen en (als het klopt) sturen
+
+
+PANEL_W = 270                         # breedte van het paneel met bedieningsboxen in de weergave 'code'
+
+
+VIEWS = ("nodes", "code", "split")    # de weergaven (Ctrl+T wisselt in deze volgorde)
+
+
+GUTTER_W = 40                         # breedte van de kolom met regelnummers naast de code
+
+
+CODE_PAD_Y = 3                        # ruimte boven de eerste regel in het tekstveld (FramePadding van Dear PyGui)
+
+
+CODE_PAD_X = 4                        # ruimte links van de eerste letter in het tekstveld
+
+
+SPLIT_BAR_W = 8                       # de sleepbare rand tussen nodes en code
+
+
+SPLIT_MIN = 200                       # zo smal kan een helft van de split hooguit worden
+
+
+PING_TRIES = 6
+
+
+SAVE_DELAY = 10.0                     # seconden rust voordat de graph in het geheugen van de MCU wordt bewaard
+
+
+DUMP_TIMEOUT = 4.0
+
+
+LOG_MAX = 300                         # meldingen die het meldingenvenster onthoudt
+
+
+ROOM_WARN = 0.9                       # deel van een limiet waarbij de ruimte-aanduiding oranje wordt
+
+
+SUGG_ROW_H = 18
+
+
+EDIT_H = 24                           # hoogte van het venstertje met het tekstveld (pixels)
+
+
+EDIT_LINE = 17                        # extra hoogte per regel in het tekstveld
+
+
+# Kleuren van het canvas: licht in de stijl van Cycling '74 Max (lichtgrijs patcher-vlak, lichte boxen met een donkere rand,
+# donkere draden, blauw voor selectie) of donker. set_palette() zet de namen hieronder om; de werkbalk is altijd donker.
+WHITE, BLACK = (255, 255, 255, 255), (0, 0, 0, 255)
+
+
+PALETTES = {
+    "licht": {
+        "BG": (229, 229, 229, 255),              # patcher-achtergrond
+        "BOX_FILL": (248, 248, 248, 255),
+        "BOX_SEL_FILL": (222, 232, 252, 255),
+        "BOX_LINE": (96, 96, 96, 255),
+        "TEXT": (25, 25, 25, 255),
+        "CURSOR": (0, 0, 0, 255),                # typcursor in het tekstveld van een box
+        "WIRE": (58, 58, 58, 255),               # draden en in-/uitgangen
+        "SEL": (46, 108, 232, 255),              # selectie: Max-blauw
+        "RED": (214, 48, 49, 255),
+        "GRAY": (120, 120, 120, 255),            # bijschriften op het canvas
+        "ORANGE": (222, 125, 0, 255),            # draad met een sample vertraging (feedback)
+        "BLOCK_WIRE": (0, 150, 190, 255),        # draad met blokvertraging
+        "GUIDE": (255, 64, 160, 130),            # doorzichtige uitlijnlijn bij het slepen
+        "RUBBER": (46, 108, 232, 40),
+        "GREEN": (36, 168, 82, 255),
+        "SYNC": (190, 140, 0, 255),              # rand van een subpatch die niet synchroon is met zijn bestand
+        "TIP_FILL": (255, 253, 225, 255),
+        "WIDGET_FILL": (255, 255, 255, 255),     # binnenkant van schuif-, knop- en draadhandvatten en de suggestielijst
+        # in- en uitgangen van de MCU: audio groen, MIDI lila, via MIDI-learn gekoppelde boxes oranje (rand en label in dezelfde tint)
+        "IO_FILL": {"audio": (214, 238, 220, 255), "midi": (234, 224, 250, 255), "learned": (255, 228, 190, 255)},
+        "IO_LINE": {"audio": (52, 140, 80, 255), "midi": (124, 84, 196, 255), "learned": (214, 120, 20, 255)},
+        "LEARN_A": (255, 214, 120, 255), "LEARN_B": (255, 250, 230, 255),   # knipperen tijdens MIDI-learn
+    },
+    "donker": {
+        "BG": (36, 37, 40, 255),
+        "BOX_FILL": (58, 60, 65, 255),
+        "BOX_SEL_FILL": (40, 62, 104, 255),
+        "BOX_LINE": (150, 152, 158, 255),
+        "TEXT": (228, 228, 228, 255),
+        "CURSOR": (240, 240, 240, 255),
+        "WIRE": (190, 192, 196, 255),
+        "SEL": (96, 156, 255, 255),
+        "RED": (245, 96, 96, 255),
+        "GRAY": (150, 152, 158, 255),
+        "ORANGE": (245, 155, 45, 255),
+        "BLOCK_WIRE": (40, 190, 230, 255),
+        "GUIDE": (255, 90, 180, 150),
+        "RUBBER": (96, 156, 255, 50),
+        "GREEN": (70, 205, 115, 255),
+        "SYNC": (235, 190, 50, 255),
+        "TIP_FILL": (66, 64, 50, 255),
+        "WIDGET_FILL": (34, 35, 38, 255),
+        "IO_FILL": {"audio": (36, 72, 48, 255), "midi": (64, 52, 94, 255), "learned": (92, 62, 28, 255)},
+        "IO_LINE": {"audio": (95, 195, 125, 255), "midi": (175, 135, 245, 255), "learned": (245, 155, 55, 255)},
+        "LEARN_A": (200, 140, 40, 255), "LEARN_B": (92, 76, 40, 255),
+    },
+    "geel": {                                    # licht: crèmekleurig papier met donkerbruine tekst en draden
+        "BG": (240, 230, 190, 255),
+        "BOX_FILL": (252, 247, 222, 255),
+        "BOX_SEL_FILL": (222, 232, 252, 255),
+        "BOX_LINE": (112, 92, 52, 255),
+        "TEXT": (50, 38, 15, 255),
+        "CURSOR": (40, 30, 10, 255),
+        "WIRE": (82, 64, 32, 255),
+        "SEL": (46, 108, 232, 255),
+        "RED": (204, 42, 42, 255),
+        "GRAY": (132, 116, 84, 255),
+        "ORANGE": (215, 110, 0, 255),
+        "BLOCK_WIRE": (0, 140, 180, 255),
+        "GUIDE": (255, 64, 160, 130),
+        "RUBBER": (46, 108, 232, 40),
+        "GREEN": (36, 150, 70, 255),
+        "SYNC": (170, 110, 0, 255),
+        "TIP_FILL": (255, 252, 235, 255),
+        "WIDGET_FILL": (255, 252, 238, 255),
+        "IO_FILL": {"audio": (220, 236, 200, 255), "midi": (236, 224, 240, 255), "learned": (255, 222, 170, 255)},
+        "IO_LINE": {"audio": (52, 140, 80, 255), "midi": (124, 84, 196, 255), "learned": (214, 120, 20, 255)},
+        "LEARN_A": (255, 200, 90, 255), "LEARN_B": (255, 248, 220, 255),
+    },
+    "groen": {                                   # donker: bijna zwart met fel groene tekst en draden, zoals een oude terminal
+        "BG": (10, 18, 12, 255),
+        "BOX_FILL": (18, 40, 24, 255),
+        "BOX_SEL_FILL": (16, 50, 66, 255),
+        "BOX_LINE": (60, 150, 85, 255),
+        "TEXT": (120, 240, 140, 255),
+        "CURSOR": (170, 255, 180, 255),
+        "WIRE": (80, 200, 110, 255),
+        "SEL": (90, 200, 255, 255),
+        "RED": (245, 96, 96, 255),
+        "GRAY": (80, 140, 95, 255),
+        "ORANGE": (245, 155, 45, 255),
+        "BLOCK_WIRE": (40, 190, 230, 255),
+        "GUIDE": (255, 90, 180, 150),
+        "RUBBER": (90, 200, 255, 50),
+        "GREEN": (150, 255, 120, 255),
+        "SYNC": (220, 200, 60, 255),
+        "TIP_FILL": (20, 44, 28, 255),
+        "WIDGET_FILL": (8, 16, 10, 255),
+        "IO_FILL": {"audio": (24, 70, 36, 255), "midi": (52, 44, 84, 255), "learned": (84, 58, 24, 255)},
+        "IO_LINE": {"audio": (110, 230, 140, 255), "midi": (175, 135, 245, 255), "learned": (245, 155, 55, 255)},
+        "LEARN_A": (200, 140, 40, 255), "LEARN_B": (60, 70, 30, 255),
+    },
+}
+
+
+# kleurmodi in het View-menu: (naam in PALETTES, menutekst)
+COLOR_MODES = [("licht", "Light Mode"), ("donker", "Dark Mode"), ("geel", "Yellow Mode"), ("groen", "Green Mode")]
+
+
+_PALETTE_USERS = [globals()]                       # de globals() van de modules die de kleurnamen gebruiken (use_palette)
+_MODE = ["licht"]
+
+
+def set_palette(mode):
+    """Zet de canvaskleuren (de namen uit PALETTES) op een kleurmodus: licht, donker, geel of groen."""
+    _MODE[0] = mode
+    for g in _PALETTE_USERS:
+        g.update(PALETTES[mode])
+
+
+def use_palette(g):
+    """Een module die de kleurnamen gebruikt roept use_palette(globals()) aan: dan zet set_palette ze ook daar."""
+    _PALETTE_USERS.append(g)
+    g.update(PALETTES[_MODE[0]])
+
+
+set_palette("licht")
+
+
+PREFS_PATH = os.path.join(os.path.expanduser("~"), ".daisyvizz.json")   # voorkeuren van de editor (kleurmodus, breedte van de split)
+
+
+def load_prefs():
+    try:
+        with open(PREFS_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_prefs(prefs):
+    try:
+        with open(PREFS_PATH, "w", encoding="utf-8") as f:
+            json.dump(prefs, f)
+    except OSError:
+        pass                                            # geen schrijfrechten: dan alleen voor deze sessie
+
+
+# werkbalk (donker venster van Dear PyGui)
+TOOL_GRAY = (175, 205, 230, 255)
+
+
+OK_GREEN, WARN_AMBER, ERR_RED = (90, 230, 130, 255), (255, 200, 80, 255), (255, 110, 110, 255)
+
+
+SEL_HL = (96, 156, 255, 255)         # regelnummer van een regel waarvan de boxes geselecteerd zijn
+
+
+VIEWPORT_TITLE = "Node-graph livecoding"
+
+
+IOBAR_W, IOBAR_H = 720, 22            # IO-balk bovenin: peilmeters, MIDI-lampjes, samplerate/cpu en het laatste MIDI-bericht
+
+
+BAR_DARK, BAR_OFF = (60, 64, 72, 255), (90, 96, 106, 255)
+
+
+MIDI_KINDS = {0x80: "noot uit", 0x90: "noot aan", 0xA0: "aftertouch", 0xB0: "CC", 0xC0: "program", 0xD0: "kanaaldruk", 0xE0: "pitch bend"}
+
+
+def format_midi(st, d1, d2):
+    """Een MIDI-bericht leesbaar: 'CC 74 = 127, kanaal 1  [B0 4A 7F]' (kanalen 1..16 zoals op apparaten)."""
+    if st == 0xF0:                                     # sysex (midi.sysexout): F0 en de eerste twee bytes
+        return f"sysex  [F0 {d1:02X} {d2:02X} ...]"
+    kind = st & 0xF0
+    if kind == 0x90 and d2 == 0:
+        kind = 0x80
+    if kind in (0x80, 0x90):
+        what = f"{MIDI_KINDS[kind]} {d1}" + (f" aanslag {d2}" if kind == 0x90 else "")
+    elif kind == 0xA0:
+        what = f"aftertouch noot {d1} = {d2}"
+    elif kind == 0xB0:
+        what = f"CC {d1} = {d2}"
+    elif kind in (0xC0, 0xD0):
+        what = f"{MIDI_KINDS[kind]} {d1}"
+    elif kind == 0xE0:
+        what = f"pitch bend {((d2 << 7) | d1) - 8192:+d}"
+    else:
+        what = "?"
+    return f"{what}, kanaal {(st & 15) + 1}  [{st:02X} {d1:02X} {d2:02X}]"
+
+
+def _key(*names):
+    """Eerste bestaande toetsconstante; versies van Dear PyGui verschillen hierin."""
+    for n in names:
+        v = getattr(dpg, n, None)
+        if isinstance(v, int):
+            return v
+    return None
+
+
+KEY_N, KEY_C, KEY_V = _key("mvKey_N"), _key("mvKey_C"), _key("mvKey_V")
+
+
+KEY_UP, KEY_DOWN, KEY_TAB = _key("mvKey_Up"), _key("mvKey_Down"), _key("mvKey_Tab")
+
+
+KEY_DELETE = _key("mvKey_Delete")
+
+
+KEY_L = _key("mvKey_L")
+
+
+KEY_B = _key("mvKey_B")
+
+
+KEY_E, KEY_BACKSPACE = _key("mvKey_E"), _key("mvKey_Back")
+
+
+KEY_Z, KEY_Y, KEY_A, KEY_F, KEY_F1 = (_key("mvKey_Z"), _key("mvKey_Y"), _key("mvKey_A"), _key("mvKey_F"), _key("mvKey_F1"))
+
+
+KEY_LEFT, KEY_RIGHT = _key("mvKey_Left"), _key("mvKey_Right")
+
+
+KEY_ENTER, KEY_F2 = _key("mvKey_Return", "mvKey_Enter"), _key("mvKey_F2")
+
+
+KEY_T = _key("mvKey_T")
+
+
+KEY_HOME, KEY_END = _key("mvKey_Home"), _key("mvKey_End")
+
+
+KEY_PGUP, KEY_PGDN = _key("mvKey_Prior", "mvKey_PageUp"), _key("mvKey_Next", "mvKey_PageDown")
+
+
+ALIGN_LABELS = {label: mode for mode, label, _key in ALIGN_MENU}
+
+
+KEY_H = _key("mvKey_H")
+
+
+ALIGN_KEYS = {(KEY_LEFT, False): "links", (KEY_RIGHT, False): "rechts", (KEY_UP, False): "boven", (KEY_DOWN, False): "onder",
+              (KEY_H, False): "midden horizontaal", (KEY_V, False): "midden verticaal",
+              (KEY_H, True): "verdeel horizontaal", (KEY_V, True): "verdeel verticaal"}   # (toets, Shift) met Alt
+
+
+KEY_ESCAPE = _key("mvKey_Escape")
+
+
+KEY_PAD_ENTER = _key("mvKey_NumPadEnter")
+
+
+# een getal typen in een numbox: toets -> teken (cijfers boven en op het numpad, punt/komma, min)
+NUM_KEYS = [(k, ch) for names, ch in
+            [((f"mvKey_{d}", f"mvKey_NumPad{d}"), str(d)) for d in range(10)]
+            + [(("mvKey_Period", "mvKey_Decimal", "mvKey_Comma"), "."), (("mvKey_Minus", "mvKey_Subtract"), "-")]
+            for k in (_key(n) for n in names) if k is not None]
+
+
+def _mods(*names):
+    return [k for k in (_key(n) for n in names) if k is not None]
+
+
+KEYS_CTRL = _mods("mvKey_LControl", "mvKey_RControl", "mvKey_Control", "mvKey_ModCtrl")
+
+
+KEYS_SHIFT = _mods("mvKey_LShift", "mvKey_RShift", "mvKey_Shift", "mvKey_ModShift")
+
+
+KEYS_ALT = _mods("mvKey_LAlt", "mvKey_RAlt", "mvKey_Alt", "mvKey_ModAlt")
+
+
+MOUSE_LEFT = getattr(dpg, "mvMouseButton_Left", 0)
+
+
+MOUSE_RIGHT = getattr(dpg, "mvMouseButton_Right", 1)
+
+
+def _press_end():
+    """Stuurt een End-toets naar het venster (alleen Windows): een opnieuw gemaakt tekstveld zet de cursor vooraan en Dear
+    PyGui kan de cursor niet zetten. Geeft False als het niet kan."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        VK_END, KEYUP = 0x23, 0x0002
+        ctypes.windll.user32.keybd_event(VK_END, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(VK_END, 0, KEYUP, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _any_down(keys):
+    return any(dpg.is_key_down(k) for k in keys)
