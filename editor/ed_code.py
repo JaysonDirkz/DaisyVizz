@@ -19,10 +19,6 @@ class EditorCode:
     """Editor-deel: code editor, paneel en hulp. Zie editor.py."""
 
     # ---- code editor ---------------------------------------------------------------------------------
-    def set_text_mode(self, on):
-        """Alleen code (True) of alleen nodes (False)."""
-        self.set_view("code" if on else "nodes")
-
     def set_view(self, view):
         """Weergave kiezen: nodes, code of split. Naar alleen nodes kan alleen als de code klopt."""
         if view not in VIEWS or view == self.view:

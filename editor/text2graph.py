@@ -349,32 +349,37 @@ class _Builder:
             self.wires.append((v, uid, i, ex.line if ex is not None else e.line))
         return uid
 
+    def sysex_node(self, spec, pairs, named, e):
+        """midi.sysexout("abc", , 65, x): tekst, vaste bytes en ingangen door elkaar."""
+        line = e.line
+        if named:
+            raise TextError("midi.sysexout: geen ingangen bij naam", line)
+        args, wires = [], []
+        for ex, v in pairs:
+            if v is not None and v[0] == "str":
+                args.append(v[1])
+            elif v is not None and v[0] in ("lit", "sym"):
+                args.append(self.num(v))
+            else:
+                if v is not None:
+                    wires.append((sum(1 for a in args if a is None), ex, v))
+                args.append(None)
+        err = macro_error(spec, args)
+        if err:
+            raise TextError(err, line)
+        uid = self.make(spec, args, e.key, line)
+        for i, ex, v in wires:
+            self.wires.append((v, uid, i, ex.line if ex is not None else line))
+        return uid
+
     def node_from(self, spec, pairs, named, e):
         line = e.line
         kind, role = spec["kind"], mc_role(spec)
         tn = text_name(spec)
         if kind in ("sub", "port"):
             raise TextError(f"{tn}: schrijf een subpatch als sub naam(...) {{ }}, in(n) en out(n) = x", line)
-        if spec is SYSEX_TEXT:                             # midi.sysexout("abc", , 65, x): tekst, vaste bytes en ingangen door elkaar
-            if named:
-                raise TextError("midi.sysexout: geen ingangen bij naam", line)
-            args, wires = [], []
-            for ex, v in pairs:
-                if v is not None and v[0] == "str":
-                    args.append(v[1])
-                elif v is not None and v[0] in ("lit", "sym"):
-                    args.append(self.num(v))
-                else:
-                    if v is not None:
-                        wires.append((sum(1 for a in args if a is None), ex, v))
-                    args.append(None)
-            err = macro_error(spec, args)
-            if err:
-                raise TextError(err, line)
-            uid = self.make(spec, args, e.key, line)
-            for i, ex, v in wires:
-                self.wires.append((v, uid, i, ex.line if ex is not None else line))
-            return uid
+        if spec is SYSEX_TEXT:
+            return self.sysex_node(spec, pairs, named, e)
         strs = []
         while pairs and pairs[0][1] is not None and pairs[0][1][0] == "str":
             strs.append(pairs.pop(0)[1][1])
@@ -974,14 +979,6 @@ def _box_program(t, loopvars):
             return Member(calls(x.base), x.attr, x.line)
         return x
     return [(kind, tg, calls(e)) for kind, tg, e in prog]
-
-
-def _box_expr(t, loopvars):
-    """Een box met een expressie (een regel zonder =): die expressie. Gooit TextError."""
-    prog = _box_program(t, loopvars)
-    if len(prog) != 1 or prog[0][0] != "bare":
-        raise TextError("hier past maar een expressie", 1)
-    return prog[0][2]
 
 
 def program_text(prog):

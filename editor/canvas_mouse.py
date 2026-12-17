@@ -318,18 +318,24 @@ class CanvasMouse:
                     new = d.get("new", set())
                     self.sel_links = {l for l in new if l in self.graph.links}
 
+    def _drop_outlet(self, px, py):
+        """De uitgang waar een losgelaten draad op valt: (box, uitgang) of None. Eerst snappen; anders een uitgang onder de
+        muis, of een box (dan zijn uitgang het dichtst bij de muis)."""
+        snap = self.snap_outlet(px, py)
+        if snap is None:
+            h = self.hit(px, py)
+            if h and h[0] in ("outlet", "box") and self.has_outlet(h[1]):
+                snap = (h[1], h[2] if h[0] == "outlet" else min(
+                    range(self.n_outlets(h[1])), key=lambda j: abs(px - (self.outlet_x(h[1], j) + IO_W / 2))))
+        return snap
+
     def _finish_rewire(self, d, px, py):
         """Loslaten tijdens herverbinden: de losse kant van elke draad gaat naar de plek onder de muis. Een uitgang krijgt
         alle draden; bij ingangen krijgt elke draad zijn eigen ingang, van links naar rechts vanaf de aangewezen ingang
         (op volgorde van hun bron). Wat niet past gaat terug."""
         rw, placed, new = d["rewire"], set(), set()
         if "dst" in d:                                            # de uitgangskant is los: een nieuwe bron
-            snap = self.snap_outlet(px, py)
-            if snap is None:
-                h = self.hit(px, py)
-                if h and h[0] in ("outlet", "box") and self.has_outlet(h[1]):
-                    snap = (h[1], h[2] if h[0] == "outlet" else min(
-                        range(self.n_outlets(h[1])), key=lambda j: abs(px - (self.outlet_x(h[1], j) + IO_W / 2))))
+            snap = self._drop_outlet(px, py)
             if snap:
                 src, out = snap
                 for k, r in enumerate(rw):
@@ -365,12 +371,7 @@ class CanvasMouse:
 
     def _finish_drag(self, d, px, py, shift=False):
         if d and d["kind"] == "link" and "dst" in d:
-            snap = self.snap_outlet(px, py)
-            if snap is None:
-                h = self.hit(px, py)
-                if h and h[0] in ("outlet", "box") and self.has_outlet(h[1]):
-                    snap = (h[1], h[2] if h[0] == "outlet" else min(
-                        range(self.n_outlets(h[1])), key=lambda j: abs(px - (self.outlet_x(h[1], j) + IO_W / 2))))
+            snap = self._drop_outlet(px, py)
             if snap:
                 src, out = snap
                 if (src, d["dst"], d["slot"]) not in self.graph.links or self.graph.outlet_of((src, d["dst"], d["slot"])) != out:

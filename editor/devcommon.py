@@ -1,4 +1,4 @@
-"""Gedeeld door device.py en adopt.py: de toestand van de celindeling (_State) en de codering van instructies."""
+"""Gedeeld door device.py, devcompile.py en adopt.py: de toestand van de celindeling (_State) en de codering van instructies."""
 from nodespec import LIM
 
 

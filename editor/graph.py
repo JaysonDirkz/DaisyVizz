@@ -656,21 +656,15 @@ def flatten(root: "Graph", prov=None):
         seen.add((id(ctx), u, out))
         if sp["name"] == "inlet" and ctx.copies is not None and ctx.k > 0 and carried(ctx.g, u) is not None:
             prev, o = ctx.copies[ctx.k - 1], carried(ctx.g, u)          # doorgeven: de outlet van de vorige kopie
-            link = next((l for l in prev.g.links if l[1] == o and l[2] == 0), None)
-            r = resolve(prev, link[0], prev.g.outlet_of(link), seen) if link else None
-            return r and (r[0], r[1], r[2] + [(prev, link)])
+            return follow(prev, next((l for l in prev.g.links if l[1] == o and l[2] == 0), None), seen)
         if sp["name"] == "inlet" and ctx.parent is not None:
             k = ports_of(ctx.g, "inlet").index(u)
-            link = next((l for l in ctx.parent.g.links if l[1] == ctx.puid and l[2] == k), None)
-            r = resolve(ctx.parent, link[0], ctx.parent.g.outlet_of(link), seen) if link else None
-            return r and (r[0], r[1], r[2] + [(ctx.parent, link)])
+            return follow(ctx.parent, next((l for l in ctx.parent.g.links if l[1] == ctx.puid and l[2] == k), None), seen)
         if sp["kind"] in ("sub", "expr", "macro"):
             child, outs = ctx.children[u], ports_of(ctx.children[u].g, "outlet")
             if out >= len(outs):
                 return None
-            link = next((l for l in child.g.links if l[1] == outs[out] and l[2] == 0), None)
-            r = resolve(child, link[0], child.g.outlet_of(link), seen) if link else None
-            return r and (r[0], r[1], r[2] + [(child, link)])
+            return follow(child, next((l for l in child.g.links if l[1] == outs[out] and l[2] == 0), None), seen)
         if sp["kind"] == "loop":
             body, copies = ctx.g.nodes[u]["sub"], ctx.children[u]
             outs = ports_of(body, "outlet")
@@ -680,14 +674,15 @@ def flatten(root: "Graph", prov=None):
                 nm = port_name(body, outs[out])
                 ins = ports_of(body, "inlet")
                 k = next((j for j, i in enumerate(ins) if nm and port_name(body, i) == nm), None)
-                link = next((l for l in ctx.g.links if l[1] == u and l[2] == k), None) if k is not None else None
-                r = resolve(ctx, link[0], ctx.g.outlet_of(link), seen) if link else None
-                return r and (r[0], r[1], r[2] + [(ctx, link)])
+                return follow(ctx, next((l for l in ctx.g.links if l[1] == u and l[2] == k), None) if k is not None else None, seen)
             last = copies[-1]
-            link = next((l for l in last.g.links if l[1] == outs[out] and l[2] == 0), None)
-            r = resolve(last, link[0], last.g.outlet_of(link), seen) if link else None
-            return r and (r[0], r[1], r[2] + [(last, link)])
+            return follow(last, next((l for l in last.g.links if l[1] == outs[out] and l[2] == 0), None), seen)
         return None
+
+    def follow(ctx, link, seen):
+        """resolve() langs draad `link` in ctx (None: geen draad, dan geen bron), met die draad erbij in het pad."""
+        r = resolve(ctx, link[0], ctx.g.outlet_of(link), seen) if link else None
+        return r and (r[0], r[1], r[2] + [(ctx, link)])
 
     def wire(ctx):
         for link in ctx.g.links:

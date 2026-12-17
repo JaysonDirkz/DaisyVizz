@@ -1,0 +1,677 @@
+"""Een compilatie naar het MCU-programma, stap voor stap (Device._compile in device.py): controle, de pool, de celindeling,
+de volgorde, de blokplanning en de bytes van het programma."""
+from devcommon import NTMP, OB, OB_ISLAND, OB_NONE, TMP_ADDR, _addr, _enc_len
+from graph import Compiled, Graph, MIDI_OUTS, _tarjan, plan_blocks
+from nodespec import (BIND, DELAY_ID, DELAY_LATE, DELAY_RD, DELAY_WR, FAST_OBJ, GraphError, LOOKUP, TMP_GET, TMP_PUT, TYPES,
+    VALUE_WIDGETS, ZB_IDS, ZB_RD, ZB_WORDS, ZB_WR, ZS, buf_mode, const_value, control_rate, holds_value, is_dsp, mc_args_error,
+    mc_channels, mc_role, midi_bind, n_inputs_of, n_outs, split_args, to_raw)
+
+
+def _outs(x):
+    """De cellen die instructie x schrijft."""
+    if x["b"][0] in (DELAY_WR["id"], ZB_WR["id"]):
+        return []                                        # schrijft alleen y terug in de cel van de delay (delay.rd maakt hem)
+    return [x["b"][1][1] + k for k in range(max(1, len(TYPES[x["b"][0]]["outs"])))]
+
+
+def _inpos(x):
+    """De plekken van de ingangen in de bytes van instructie x."""
+    sp = TYPES[x["b"][0]]
+    first = 3 + (1 if sp["state"] else 0)
+    return range(first, first + len(sp["inputs"]))
+
+
+class Compilation:
+    """Een compilatie van de opengeklapte graph `g` voor Device `dev`, met de indeling `s` (die hij bijwerkt). run() doet de
+    stappen in volgorde; elke stap legt zijn resultaat vast als attributen voor de volgende."""
+
+    def __init__(self, dev, g: Graph, s):
+        self.dev, self.g, self.s = dev, g, s
+        self.nodes = g.nodes
+        self.spec_of = {u: TYPES[n["type"]] for u, n in g.nodes.items()}
+        self.fresh, self.writes = set(), {}              # nieuwe cellen; cel -> ruwe beginwaarde die de MCU moet schrijven
+        self.memo = {}                                   # kanaallijsten per (box, uitgang)
+
+    def run(self) -> Compiled:
+        self.check()
+        self.place_pool()
+        self.analyze()
+        self.place_boxes()
+        self.place_block_delays()
+        self.place_binds()
+        self.order()
+        self.plan_segments()
+        self.build_plan()
+        self.place_consts()
+        self.write_values()
+        return self.result()
+
+    # ---- controle en de pool --------------------------------------------------------
+    def check(self):
+        """Kent de MCU elk type, kloppen de argumenten, past het aantal boxes. Legt vast welke boxes echt zijn (virtual:
+        mc.combine/mc.split, alleen draadwerk), hun aantal kanalen (nch) en hun argumenten (resolved)."""
+        g, nodes, spec_of, dev = self.g, self.nodes, self.spec_of, self.dev
+        for uid, n in nodes.items():
+            sp = spec_of[uid]
+            tid = LOOKUP[sp["mc"]["base"]]["id"] if sp["kind"] == "mc" else n["type"]
+            if dev.supported is not None and sp["kind"] != "virtual" and tid not in dev.supported:
+                raise GraphError(f"de MCU-firmware kent '{spec_of[uid]['name']}' niet", uid)
+            err = mc_args_error(spec_of[uid], n["args"])
+            if err:
+                raise GraphError(err, uid)
+        for src, dst, slot in g.links:
+            if spec_of[src].get("viewer"):
+                raise GraphError("een getalbox heeft geen uitgang", src)
+        virtual = self.virtual = {u for u, sp in spec_of.items() if sp["kind"] == "virtual"}
+        real = self.real = sorted(u for u in nodes if u not in virtual)
+        nch = self.nch = {u: (len(mc_channels(nodes[u], spec_of[u])) if mc_role(spec_of[u]) == "chan" else n_outs(spec_of[u]))
+                          for u in real}
+        if sum(nch.values()) + len(g.block_delays) > dev.out_cells:   # een draad met blokvertraging telt als een box (een uitgangscel)
+            raise GraphError(f"te veel nodes: {sum(nch.values()) + len(g.block_delays)} (max {dev.out_cells})")
+        self.resolved = {uid: g.resolve_args(uid) for uid in real}
+
+    def place_pool(self):
+        """Buffers en DaisySP-objecten in de pool."""
+        dev, s, nodes, spec_of = self.dev, self.s, self.nodes, self.spec_of
+        # De pool: wat het draaiende programma gebruikt blijft bezet tot de wissel (de MCU start nieuwe objecten en wist nieuwe
+        # buffers voordat het oude programma stopt), dus geheugen dat nu vrijkomt wordt pas bij een volgende compilatie weer uitgedeeld.
+        self.busy = [(a, a + n) for a, n in dev.regions(s)]
+        self.bufid, self.bufs = dev._buffers(self.g, self.real, spec_of, s, self.busy)
+        # DaisySP-objecten: een box houdt zijn adres (en dus zijn toestand op de MCU) zolang type en buffer gelijk blijven; de MCU
+        # start een object opnieuw als het niet met hetzelfde type op hetzelfde adres in het draaiende programma zat.
+        for uid in list(s.dsp):
+            t, _a, b = s.dsp[uid]
+            if uid not in nodes or uid in self.virtual or nodes[uid]["type"] != t or self.dsp_buffer(uid) != b:
+                del s.dsp[uid]
+        for uid in self.real:
+            sp = spec_of[uid]
+            if not is_dsp(sp) or uid in s.dsp:
+                continue
+            n = dev.dsp_words(sp["id"])
+            at = dev._alloc(self.busy, n, 4 * n <= FAST_OBJ, f"'{sp['name']}'", uid)
+            s.dsp[uid] = (sp["id"], at, self.dsp_buffer(uid))
+
+    def dsp_buffer(self, uid):
+        """(begin, grootte) van de buffer van een DaisySP-box (looper, granular), of None."""
+        if not self.spec_of[uid]["strs"]:
+            return None
+        name = split_args(self.nodes[uid]["args"])[0][0]
+        if name not in self.bufid:
+            raise GraphError(f"buffer '{name}' bestaat niet: maak hem met 'buffer {name} grootte'", uid)
+        return tuple(self.bufs[name])
+
+    def bufbytes(self, uid):
+        """Ruwe bytes achter een buffer/read/write-instructie: id (en adres+grootte, of modus); bij DaisySP: adres (en buffer-id)."""
+        n, sp, bufid = self.nodes[uid], self.spec_of[uid], self.bufid
+        strs, nums = split_args(n["args"])
+        if is_dsp(sp):
+            return list(self.s.dsp[uid][1].to_bytes(3, "big")) + ([bufid[strs[0]]] if sp["strs"] else [])
+        name = strs[0]
+        if sp["name"] == "buffer":
+            off, size = self.bufs[name]
+            return [bufid[name]] + list(off.to_bytes(3, "big")) + list(size.to_bytes(3, "big"))
+        if name not in bufid:
+            raise GraphError(f"buffer '{name}' bestaat niet: maak hem met 'buffer {name} grootte'", uid)
+        return [bufid[name], buf_mode(sp, strs)]
+
+    # ---- de graph van de echte boxes ------------------------------------------------
+    def analyze(self):
+        """Volgorde en feedback op de echte boxes (eg, an): een draad via mc.combine/mc.split telt als draad van de echte bron."""
+        g, nodes, virtual, dev = self.g, self.nodes, self.virtual, self.dev
+        self.by_dst = {(d, slot): (src, g.outlet_of((src, d, slot))) for src, d, slot in g.links}
+        eg = self.eg = Graph()
+        eg.nodes = {u: nodes[u] for u in self.real}
+        seen_links = set()
+        for src, dst, slot in g.links:
+            if dst in virtual:
+                continue
+            for rs in sorted(self.real_sources(src, set())):
+                if (rs, dst, slot) not in seen_links:
+                    seen_links.add((rs, dst, slot))
+                    eg.links.append((rs, dst, slot))
+        eg.fixed_delays = {l for l in g.fixed_delays if l in seen_links}
+        for l in g.block_delays:
+            why = g.block_delay_ok(l)
+            if why:
+                raise GraphError(why, l[1])
+        eg.block_delays = {l for l in g.block_delays if l in seen_links}
+        if eg.block_delays and dev.supported is not None and not {ZB_RD["id"], ZB_WR["id"]} <= dev.supported:
+            raise GraphError("de MCU-firmware kent blokvertraging op een draad niet (firmware bijwerken)", min(eg.block_delays)[1])
+        self.an = eg.analyze()
+
+    def real_sources(self, u, seen):
+        if u not in self.virtual:
+            return {u}
+        if u in seen:
+            return set()
+        seen.add(u)
+        out = set()
+        for (d, _), (src, _o) in self.by_dst.items():
+            if d == u:
+                out |= self.real_sources(src, seen)
+        return out
+
+    # ---- de celindeling -------------------------------------------------------------
+    def take_cell(self, cell, write=True):
+        """Neemt een vrije cel in gebruik: nieuw, en (write) op 0 te zetten."""
+        self.s.free.discard(cell)
+        self.fresh.add(cell)
+        if write:
+            self.writes[cell] = 0
+
+    def lowest_cell(self, what, uid):
+        """De laagste vrije uitgangscel, in gebruik genomen."""
+        cell = self.dev._lowest(self.s.free, below=self.dev.out_cells)
+        if cell is None:
+            raise GraphError(f"geen vrije cel voor {what}", uid)
+        self.take_cell(cell)
+        return cell
+
+    def release_node(self, uid):
+        s = self.s
+        cell, _ = s.out.pop(uid)
+        for c in s.chs.pop(uid, [cell]):
+            s.pend.add(c)
+            s.shadow.pop(c, None)
+        if uid in s.blocks:
+            base, n = s.blocks.pop(uid)
+            s.pend.update(range(base, base + n))
+
+    def place_boxes(self):
+        """Uitgangscellen (een per kanaal; aaneengesloten bij meerdere uitgangen) en toestandscellen. Een box houdt zijn cellen
+        zolang zijn type en aantal kanalen gelijk blijven."""
+        s, nodes, spec_of, nch, dev = self.s, self.nodes, self.spec_of, self.nch, self.dev
+        # cellen die vorige keer vrijkwamen zijn nu pas herbruikbaar
+        s.free |= s.pend
+        s.pend = set()
+        for uid in list(s.out):
+            if uid not in nodes or uid in self.virtual or s.out[uid][1] != nodes[uid]["type"] \
+                    or len(s.chs.get(uid, [0])) != nch[uid]:
+                self.release_node(uid)
+        for uid in self.real:
+            spec = spec_of[uid]
+            if uid in s.out:
+                continue
+            cells = []
+            if spec["outs"]:                             # meerdere uitgangen: aaneengesloten cellen (de MCU schrijft dst, dst+1, ...)
+                base = dev._lowest(s.free, nch[uid], below=dev.out_cells - nch[uid] + 1)
+                if base is None:
+                    raise GraphError("geen vrije cellen voor een box", uid)
+                cells = list(range(base, base + nch[uid]))
+                for cell in cells:
+                    self.take_cell(cell)
+            for _ in range(0 if spec["outs"] else nch[uid]):
+                cell = dev._lowest(s.free, below=dev.out_cells)
+                if cell is None:
+                    raise GraphError("geen vrije cel voor een box", uid)
+                self.take_cell(cell, spec["kind"] != "const")
+                cells.append(cell)
+            s.out[uid] = (cells[0], nodes[uid]["type"])
+            s.chs[uid] = cells
+            if spec["state"]:
+                base = dev._highest(s.free, spec["state"])
+                if base is None:
+                    raise GraphError("geheugen voor toestand is vol", uid)
+                for k in range(spec["state"]):
+                    self.take_cell(base + k)
+                s.blocks[uid] = (base, spec["state"])
+
+    def place_block_delays(self):
+        """Draden met blokvertraging: een uitgangscel voor zb.rd (telt als een box) en een ring in de pool (gedeeld met zb.wr;
+        de MCU wist hem als hij nieuw is); beide blijven zolang de draad blijft."""
+        s, eg = self.s, self.eg
+        for l in list(s.bw):
+            if l not in eg.block_delays:
+                s.pend.add(s.bw.pop(l)[0])               # de ring komt vrij met de volgende compilatie (busy is al gemaakt)
+        for l in sorted(eg.block_delays):
+            if l in s.bw:
+                continue
+            c = self.lowest_cell("een draad met blokvertraging", l[1])
+            s.bw[l] = (c, self.dev._alloc(self.busy, ZB_WORDS, True, "blokvertraging", l[1]))
+        self.bw_id = {}                                  # draad -> (nummer zb.rd, nummer zb.wr) in deze compilatie (negatief)
+        self.bw_of = {}                                  # nummer -> (draad, 'rd'/'wr')
+        for k, l in enumerate(sorted(eg.block_delays)):
+            self.bw_id[l] = (-(ZB_IDS + 2 * k), -(ZB_IDS + 2 * k + 1))
+            self.bw_of[self.bw_id[l][0]], self.bw_of[self.bw_id[l][1]] = (l, "rd"), (l, "wr")
+        self.bw_in = {(l[1], l[2]): s.bw[l][0] for l in eg.block_delays}   # (lezer, ingang) -> cel van zb.rd
+
+    def place_binds(self):
+        """MIDI-learn op bedieningsboxen: per box een midi.bind-instructie met een eigen cel (de laatst geziene MIDI-waarde + 1).
+        Een nieuwe of gewijzigde koppeling krijgt een nieuwe cel (0), zodat de box pas bij het volgende bericht meegaat."""
+        s, nodes, spec_of, dev = self.s, self.nodes, self.spec_of, self.dev
+        binds = {}
+        for uid in self.real:
+            b = midi_bind(nodes[uid], spec_of[uid])
+            if b is None:
+                continue
+            if dev.supported is not None and BIND["id"] not in dev.supported:
+                raise GraphError("de MCU-firmware kent MIDI-learn op bedieningsboxen niet (firmware bijwerken)", uid)
+            target = s.blocks[uid][0] if spec_of[uid]["widget"] == "trigger" else s.out[uid][0]
+            binds[uid] = tuple(to_raw(x) for x in b) + (target,)
+        for uid in list(s.binds):
+            if binds.get(uid) != s.binds[uid][1]:
+                s.pend.add(s.binds.pop(uid)[0])
+        for uid in sorted(binds):
+            if uid not in s.binds:
+                s.binds[uid] = (self.lowest_cell("MIDI-learn", uid), binds[uid])
+
+    # ---- kanaallijsten en instructies -----------------------------------------------
+    def cells_of(self, u):
+        return self.s.chs.get(u) or [self.s.out[u][0]]
+
+    def chan(self, u, outlet=0, stack=()):
+        """Kanaallijst van een box (uitgang): de cellen van zijn kanalen; ("c", raw) is een gedeelde constante."""
+        key = (u, outlet)
+        if key in self.memo:
+            return self.memo[key]
+        nodes, spec_of, by_dst = self.nodes, self.spec_of, self.by_dst
+        if u not in self.virtual:
+            r = list(self.cells_of(u))
+            if spec_of[u]["outs"]:                       # node met meerdere uitgangen: elke uitgang is een eigen cel
+                r = r[outlet:outlet + 1]
+        elif key in stack:
+            r = []                                       # een lus die alleen uit draadwerk bestaat levert niets
+        elif mc_role(spec_of[u]) == "combine":
+            r = []
+            for slot in range(n_inputs_of(nodes[u], spec_of[u])):
+                w = by_dst.get((u, slot))
+                r += self.chan(w[0], w[1], stack + (key,)) if w else [("c", 0)]
+        else:                                            # split
+            w = by_dst.get((u, 0))
+            full = self.chan(w[0], w[1], stack + (key,)) if w else []
+            sizes = [int(a) for a in nodes[u]["args"]]
+            if outlet < len(sizes):
+                start = sum(sizes[:outlet])
+                r = full[start:start + sizes[outlet]]
+            else:
+                r = full[sum(sizes):]
+        self.memo[key] = r
+        return r
+
+    def inlist(self, u, slot, n, default_raw):
+        """De n kanalen voor een ingang: te veel kanalen vallen af, te weinig: het laatste wordt herhaald."""
+        if (u, slot) in self.bw_in:                      # draad met blokvertraging: de cel van zb.rd
+            return [self.bw_in[(u, slot)]] * n
+        w = self.by_dst.get((u, slot))
+        full = self.chan(w[0], w[1]) if w else []
+        if not full:
+            return [("c", default_raw)] * n
+        return [full[k] if k < len(full) else full[-1] for k in range(n)]
+
+    # programma als lijst instructies met symbolische constanten: eerst MIDI-learn en het blokdeel (een keer per blok), dan het
+    # sampledeel in blokken (een box rekent een heel stuk achter elkaar, via tijdelijke buffers) en eilanden (lussen e.d., per sample)
+    def emit(self, uid, zs=False):
+        """De instructie(s) van een box (een per kanaal bij een multikanaals box); zs: een z die buiten een lus per blok draait.
+        -uid (negatief): het schrijfdeel van een gesplitste delay; bw_of: lees/schrijfdeel van een draad met blokvertraging."""
+        s, by_dst, inlist = self.s, self.by_dst, self.inlist
+        if uid in self.bw_of:
+            l, part = self.bw_of[uid]
+            c, at = s.bw[l]
+            adr = list(at.to_bytes(3, "big"))
+            if part == "rd":
+                return [[ZB_RD["id"], ("a", c), OB] + adr]
+            w = by_dst[(l[1], l[2])]
+            return [[ZB_WR["id"], ("a", c), OB, _addr(self.chan(w[0], w[1])[0])] + adr]
+        if uid < 0 or uid in self.split:
+            d = -uid if uid < 0 else uid
+            raws_d = self.resolved[d][0]
+            cell = self.cells_of(d)[0]
+
+            def inp(slot):
+                return _addr(inlist(d, slot, 1, raws_d[slot])[0]) if (d, slot) in by_dst else ("c", raws_d[slot])
+            if uid < 0:               # delay.wr: in, feedback, y (de cel van de delay)
+                return [[DELAY_WR["id"], ("a", cell), OB, inp(0), inp(2), ("a", cell)] + self.bufbytes(d)]
+            return [[DELAY_RD["id"], ("a", cell), OB, inp(1)] + self.bufbytes(d)]
+        n, spec = self.nodes[uid], self.spec_of[uid]
+        raws, imm = self.resolved[uid]
+        cells = self.cells_of(uid)
+        if mc_role(spec) == "chan":
+            base = LOOKUP[spec["mc"]["base"]]
+            param, args = spec["mc"]["param"], mc_channels(n, spec)
+            ins_all = inlist(uid, 0, len(cells), to_raw(spec["inputs"][0]["default"])) if spec["inputs"] else None
+            out = []
+            for k, cell in enumerate(cells):
+                ins = []
+                for i in range(len(base["inputs"])):
+                    ins.append(("c", to_raw(args[k])) if param == i else _addr(ins_all[k]))
+                out.append([base["id"], ("a", cell), OB] + ins + ([int(args[k])] if param == "imm" else (self.bufbytes(uid) if param == "buf" else [])))
+            return out
+        if zs:
+            if uid not in s.blocks:                      # een z krijgt pas toestand als hij per blok draait
+                st = self.dev._highest(s.free)
+                if st is None:
+                    raise GraphError("geheugen voor toestand is vol", uid)
+                self.take_cell(st)
+                s.blocks[uid] = (st, 1)
+            return [[ZS["id"], ("a", cells[0]), OB, ("a", s.blocks[uid][0]), _addr(inlist(uid, 0, 1, raws[0])[0]) if (uid, 0) in by_dst else ("c", raws[0])]]
+        ins_bytes = [spec["id"], ("a", cells[0]), OB]
+        if spec["state"]:
+            ins_bytes.append(("a", s.blocks[uid][0]))
+        for i, raw in enumerate(raws):
+            ins_bytes.append(_addr(inlist(uid, i, 1, raw)[0]) if (uid, i) in by_dst else ("c", raw))
+        if spec["imm"]:
+            ins_bytes.append(imm)
+        if spec["immlen"]:
+            ins_bytes += self.bufbytes(uid)
+        return [ins_bytes]
+
+    # ---- volgorde en blokplanning ---------------------------------------------------
+    def order(self):
+        """Blokdeel (ctrl) en sampledeel; delays in een lus gesplitst; met de lees/schrijfdelen van gesplitste delays en blokdraden
+        erbij: sample_x, met hun plek in apos."""
+        eg, an, spec_of, dev = self.eg, self.an, self.spec_of, self.dev
+        ctrl = self.ctrl = control_rate(eg, an, self.nodes, spec_of)
+        sample = self.sample = [u for u in an.order if u not in ctrl]
+        apos = self.apos = {u: k for k, u in enumerate(an.order)}
+        sset = self.sset = set(sample)
+        # Een delay waarvan in/feedback uit een box komt die later rekent (een lus door de delay): delay.rd op zijn plek (leest
+        # eerst) en delay.wr (-uid) na de laatste bron van in/feedback. Anders gewoon delay (lezen en schrijven samen).
+        # Ook een lus via een z (de bron rekent eerder, maar hangt via de z van de delay af): gesplitst kan die lus per blok.
+        split = self.split = {}
+        comp_of = {}
+        if any(spec_of[u]["id"] == DELAY_ID for u in sample):
+            for k, comp in enumerate(_tarjan(sample, [l for l in eg.links if l[0] in sset and l[1] in sset and l not in eg.block_delays])):
+                for x in comp:
+                    comp_of[x] = k
+        for u in sample:
+            if spec_of[u]["id"] != DELAY_ID:
+                continue
+            late = [l[0] for l in eg.links if l[1] == u and l[2] in DELAY_LATE and l[0] in sset and l not in eg.block_delays]
+            # een z telt niet voor de plek: die rekent per sample als laatste, zijn cel is tot dan de vorige sample
+            late_nz = [x for x in late if spec_of[x]["kind"] != "delay"]
+            if not any(apos[x] >= apos[u] for x in late_nz) and not any(comp_of[x] == comp_of[u] for x in late):
+                continue
+            if dev.supported is not None and not {DELAY_RD["id"], DELAY_WR["id"]} <= dev.supported:
+                raise GraphError("de MCU-firmware kent een delay in een lus niet (firmware bijwerken)", u)
+            split[u] = max(late_nz + [u], key=apos.get)  # delay.wr komt direct na deze box (voor de z's)
+        # het sampledeel met de schrijfdelen erbij; blokdraden: zb.rd vooraan (voor alles, dus ook voor zijn zb.wr), zb.wr na de bron
+        sample_x = self.sample_x = []
+        for k, l in enumerate(sorted(eg.block_delays)):
+            sample_x.append(self.bw_id[l][0])
+            apos[self.bw_id[l][0]] = -1.0 - (len(eg.block_delays) - k) * 1e-3
+        for u in sample:
+            sample_x.append(u)
+            for d, after in sorted(split.items(), key=lambda kv: apos[kv[0]]):
+                if after == u:
+                    sample_x.append(-d)
+                    apos[-d] = apos[u] + 0.5
+        for k, l in enumerate(sorted(eg.block_delays)):
+            wid = self.bw_id[l][1]
+            if l[0] in sset:                             # na de bron (en voor de z's)
+                at = sample_x.index(l[0]) + 1
+                apos[wid] = apos[l[0]] + 0.25
+            else:                                        # bron uit het blokdeel of een constante: direct na de zb.rd's
+                at = len(eg.block_delays)
+                apos[wid] = -0.5 + k * 1e-3
+            sample_x.insert(at, wid)
+
+    def unit_spec(self, u):
+        return LOOKUP[self.spec_of[u]["mc"]["base"]] if mc_role(self.spec_of[u]) == "chan" else self.spec_of[u]
+
+    def sx_change(self, u):
+        """midi.sysexoutbuf in modus verandering kijkt alleen naar het eind van het blok: zijn buffer en hijzelf hoeven niet
+        per sample (geen eiland); de writes in die buffer komen in blokken voor hem."""
+        return self.unit_spec(u)["name"] == "midi.sysexoutbuf" and split_args(self.nodes[u]["args"])[0][1:2] == ["verandering"]
+
+    def fixed_place(self, u):
+        l = next((l for l in self.eg.links if l[1] == u and l[2] == 0), None)
+        return l is not None and self.spec_of[l[0]]["kind"] == "const" and self.nodes[l[0]]["args"][:1]
+
+    def order_free(self, v):
+        """Maakt de volgorde tussen de writes v niet uit: een write, of elke write op een eigen vaste plek."""
+        if len(v) == 1:
+            return True
+        if not all(self.fixed_place(u) for u in v):
+            return False
+        at = [self.nodes[next(l for l in self.eg.links if l[1] == u and l[2] == 0)[0]]["args"][0] for u in v]
+        return len(set(at)) == len(at)
+
+    def plan_segments(self):
+        """Het sampledeel in segs = [(eiland, [box])]: blokken (een box rekent een heel stuk achter elkaar) en eilanden (lussen
+        e.d., per sample)."""
+        dev, eg, an, nodes, spec_of = self.dev, self.eg, self.an, self.nodes, self.spec_of
+        sample, sset, split = self.sample, self.sset, self.split
+        blocks_ok = dev.supported is None or {TMP_GET["id"], TMP_PUT["id"], ZS["id"]} <= dev.supported
+        self.segs = [(True, self.sample_x)]              # zonder blokuitvoering (oude firmware): alles per sample, als vroeger
+        if not (blocks_ok and sample):
+            return
+        edges = set()
+        for l in eg.links:
+            if l in eg.block_delays:                     # blokdraad: bron -> zb.wr, zb.rd -> lezer, zb.rd voor zb.wr
+                rd_, wr_ = self.bw_id[l]
+                edges |= {(rd_, l[1] if l[1] not in split or l[2] not in DELAY_LATE else -l[1]), (rd_, wr_)}
+                if l[0] in sset:
+                    edges.add((l[0], wr_))
+            elif l[0] in sset and l[1] in sset:
+                edges.add((l[0], -l[1] if l[1] in split and l[2] in DELAY_LATE else l[1]))
+        edges |= {(d, -d) for d in split}
+        together = [{l[0], l[1]} for l in an.broken if l[0] in sset and l[1] in sset]
+        # een delay.rd per blok leest een heel stuk vooruit: dat kan alleen met een vaste vertraging (blokdeel of constante);
+        # wordt time per sample berekend, dan lezen en schrijven samen per sample (een eiland)
+        together += [{d, -d} for d in split if any(l[1] == d and l[2] == 1 and l[0] in sset for l in eg.links)]
+        sx_change, unit_spec = self.sx_change, self.unit_spec
+        lazy = {split_args(nodes[u]["args"])[0][0] for u in sample if sx_change(u)}
+        for u in sample:
+            if unit_spec(u)["name"] == "write" and split_args(nodes[u]["args"])[0][0] in lazy:
+                edges |= {(u, x) for x in sample if sx_change(x) and split_args(nodes[x]["args"])[0][0] == split_args(nodes[u]["args"])[0][0]}
+        users, written, readers = {}, set(), set()
+        for u in sample:
+            bs = unit_spec(u)
+            if bs["name"] in ("read", "write", "midi.sysexoutbuf") or (is_dsp(bs) and bs["strs"]):
+                strs = split_args(nodes[u]["args"])[0]
+                if strs:
+                    users.setdefault(strs[0], []).append(u)
+                    if bs["name"] not in ("read", "midi.sysexoutbuf"):
+                        written.add(strs[0])
+                    if bs["name"] != "write":
+                        readers.add(strs[0])
+        # alleen writes op een buffer (bijv. een bank die alleen buiten dit sampledeel gelezen wordt): geen eiland nodig, als
+        # de volgorde tussen de writes niet uitmaakt
+        together += [set(v) for k, v in users.items()
+                     if k in written and len(v) > 1 and k not in lazy and (k in readers or not self.order_free(v))]
+        midi = {u for u in sample if unit_spec(u)["name"] in MIDI_OUTS and not sx_change(u)}
+        if len(midi) > 1:
+            together.append(midi)
+        self.segs = plan_blocks(self.sample_x, edges, together, self.apos, {u for u in sample if spec_of[u]["kind"] == "delay"})
+
+    # ---- het programma --------------------------------------------------------------
+    def build_plan(self):
+        """Het programma als lijst instructies (plan) met de box op elke byte-offset; zijn er te veel tijdelijke buffers
+        tegelijk nodig, dan alles per sample (werkt altijd)."""
+        F = self.layout(self.segs)
+        if F is None:
+            self.segs = [(True, self.sample_x)]
+            F = self.layout(self.segs)
+        ctrl = self.ctrl
+        self.seq = [u for u in self.an.order if u in ctrl] + [u for _i, us in self.segs for u in us if u > 0]
+        plan, offsets, pos, ctrl_len = [], {}, 0, None
+        for x in F:
+            if x["mode"] != "ctrl" and ctrl_len is None:
+                ctrl_len = pos
+            offsets[pos] = x["uid"]
+            plan.append(x)
+            pos += _enc_len(x["b"])
+        if ctrl_len is None:
+            ctrl_len = pos
+        if pos > self.dev.prog_bytes:
+            raise GraphError(f"programma te groot: {pos} bytes (max {self.dev.prog_bytes})")
+        self.plan, self.offsets, self.ctrl_len = plan, offsets, ctrl_len
+
+    def layout(self, segs):
+        """Instructies met hun soort ('ctrl', 'blk', 'isl'), tmp.get/tmp.put en tijdelijke buffers; None als er meer
+        buffers tegelijk nodig zijn dan de MCU heeft."""
+        L = self.instructions(segs)
+        return self.tmp_buffers(L, self.tmp_links(L))
+
+    def instructions(self, segs):
+        """Alle instructies in volgorde: MIDI-learn, het blokdeel, dan de segmenten van het sampledeel."""
+        s, spec_of, bw_of = self.s, self.spec_of, self.bw_of
+        L = []
+        for uid in sorted(s.binds, key=lambda u: s.binds[u][0]):   # eerst MIDI-learn (op celvolgorde: adopt geeft hetzelfde programma)
+            cell, key = s.binds[uid]
+            L.append({"b": [BIND["id"], ("a", cell), OB] + [("c", r) for r in key[:5]] + [("a", key[5])], "uid": uid, "mode": "ctrl"})
+        for uid in self.an.order:
+            if uid in self.ctrl:
+                L += [{"b": b, "uid": uid, "mode": "ctrl"} for b in self.emit(uid)]
+        for k, (isl, us) in enumerate(segs):
+            for uid in us:
+                zs = not isl and uid > 0 and spec_of[uid]["kind"] == "delay"
+                box = (bw_of[uid][0][1] if bw_of[uid][1] == "rd" else bw_of[uid][0][0]) if uid in bw_of else (-uid if uid < 0 else uid)
+                L += [{"b": b, "uid": box, "mode": "isl" if isl else "blk", "seg": k} for b in self.emit(uid, zs)]
+        return L
+
+    @staticmethod
+    def tmp_links(L):
+        """Waar een waarde tussen blokken en eilanden gaat: een blok schrijft in een tijdelijke uitgangsbuffer (ob), een eiland
+        haalt een buffer op (tmp.get) en zet zijn waarde erin (tmp.put); een ingang die zo leest wordt ("t", sleutel, cel).
+        Geeft de instructies met tmp.get/tmp.put erbij."""
+        ncs = len([x for x in L if x["mode"] == "ctrl"])
+        prod = {}
+        for i, x in enumerate(L):
+            if x["mode"] != "ctrl":
+                for c in _outs(x):
+                    prod[c] = i
+        gets, puts = {}, {}                              # eiland -> [(sleutel, cel)];  instructie -> [cel]
+        for i, x in enumerate(L):
+            if x["mode"] == "ctrl":
+                continue
+            for k in _inpos(x):
+                a = x["b"][k]
+                if not (isinstance(a, tuple) and a[0] == "a" and a[1] in prod):
+                    continue
+                p, c = prod[a[1]], a[1]
+                P = L[p]
+                if P["mode"] == "isl" and x["mode"] == "isl" and P["seg"] == x["seg"]:
+                    continue                             # in hetzelfde eiland: gewoon de cel
+                if P["mode"] == "blk":
+                    P["ob"] = True
+                    key = ("ob", p)
+                else:
+                    puts.setdefault(p, [])
+                    if c not in puts[p]:
+                        puts[p].append(c)
+                    key = ("put", p, c)
+                if x["mode"] == "blk":
+                    x["b"][k] = ("t", key, c)
+                else:
+                    gl = gets.setdefault(x["seg"], [])
+                    if (key, c) not in gl:
+                        gl.append((key, c))
+        F, done = L[:ncs], set()
+        for i, x in enumerate(L[ncs:], ncs):
+            if x["mode"] == "isl" and x["seg"] not in done:
+                done.add(x["seg"])
+                for key, c in gets.get(x["seg"], []):
+                    F.append({"b": [TMP_GET["id"], ("a", c), OB, ("t", key, c)], "uid": L[key[1]]["uid"], "mode": "isl"})
+            pl = [{"b": [TMP_PUT["id"], ("a", c), OB, ("a", c)], "uid": x["uid"], "mode": "isl", "make": ("put", i, c), "base": c, "n": 1}
+                  for c in puts.get(i, [])]
+            if x["b"][0] == LOOKUP["z"]["id"]:
+                F += pl                                  # z in een lus: de cel is nog de vorige sample (z draait na zijn lezers)
+            if x.get("ob"):
+                x["make"], x["base"], x["n"] = ("ob", i), x["b"][1][1], len(_outs(x))
+            F.append(x)
+            if x["b"][0] != LOOKUP["z"]["id"]:
+                F += pl
+        return F
+
+    @staticmethod
+    def tmp_buffers(L, F):
+        """Tijdelijke buffers: van de maker tot de laatste lezer; daarna weer vrij (pas voor een latere maker). Zet ("t", sleutel,
+        cel) om in ("t", adres van de buffer van die cel); None als ze niet passen."""
+        last = {}
+        for j, x in enumerate(F):
+            for a in x["b"]:
+                if isinstance(a, tuple) and a[0] == "t":
+                    last[a[1]] = j
+        free, ids, base = [True] * NTMP, {}, {}
+        for j, x in enumerate(F):
+            if "make" in x and x["make"] in last:
+                n = x["n"]
+                at = next((k for k in range(NTMP - n + 1) if all(free[k:k + n])), None)
+                if at is None:
+                    return None
+                for k in range(at, at + n):
+                    free[k] = False
+                ids[x["make"]], base[x["make"]] = at, x["base"]
+                x["obid"] = at
+            for key, lj in last.items():
+                if lj == j and key in ids:
+                    for k in range(ids[key], ids[key] + (len(_outs(L[key[1]])) if key[0] == "ob" else 1)):
+                        free[k] = True
+        for x in F:
+            x["b"] = [("t", TMP_ADDR + ids[a[1]] + a[2] - base[a[1]]) if isinstance(a, tuple) and a[0] == "t" else a for a in x["b"]]
+        return F
+
+    # ---- waarden in de cellen -------------------------------------------------------
+    def place_consts(self):
+        """Constante-cellen voor losse ingangen (gedeeld per waarde)."""
+        s, writes = self.s, self.writes
+        needed = []
+        for x in self.plan:
+            for b in x["b"]:
+                if isinstance(b, tuple) and b[0] == "c" and b[1] not in needed:
+                    needed.append(b[1])
+        for raw in list(s.consts):
+            if raw not in needed:
+                cell = s.consts.pop(raw)
+                s.pend.add(cell)
+                s.shadow.pop(cell, None)
+        for raw in needed:
+            if raw not in s.consts:
+                cell = self.dev._highest(s.free)
+                if cell is None:
+                    raise GraphError("geheugen voor constanten is vol")
+                self.take_cell(cell, False)
+                s.consts[raw] = cell
+        for raw, cell in s.consts.items():
+            if s.shadow.get(cell) != raw:
+                writes[cell] = raw
+                s.shadow[cell] = raw
+
+    def write_values(self):
+        """Const-nodes en sliders: waarde in de eigen uitgangscel; triggers: de klikteller."""
+        s, writes = self.s, self.writes
+        for uid in self.real:
+            n, spec = self.nodes[uid], self.spec_of[uid]
+            if holds_value(spec):
+                cell = s.out[uid][0]
+                if spec["kind"] == "const" and len(n["args"]) > len(spec["args"]):
+                    raise GraphError(f"'{spec['name']}' heeft maar {len(spec['args'])} argument(en)", uid)
+                raw = to_raw(const_value(n, spec))
+                if s.shadow.get(cell) != raw:
+                    writes[cell] = raw
+                    s.shadow[cell] = raw
+            else:
+                for c in self.cells_of(uid):
+                    s.shadow.pop(c, None)
+            if spec.get("widget") == "trigger" and n.get("hits") is not None:
+                # trigger: de klikteller in toestandscel 0; de MCU geeft een sample lang 1 als hij verandert. Een nieuwe box
+                # krijgt de teller in beide cellen (toestandscel 1 = wat de MCU al gezien heeft), dan komt er geen puls bij het maken.
+                base = s.blocks[uid][0]
+                raw = to_raw(float(n["hits"]))
+                for c in ((base, base + 1) if base in self.fresh else (base,)):
+                    if s.shadow.get(c) != raw:
+                        writes[c] = raw
+                        s.shadow[c] = raw
+
+    def result(self) -> Compiled:
+        """De bytes van het programma en wat de editor erbij moet weten."""
+        s, real, spec_of = self.s, self.real, self.spec_of
+        prog = bytearray()
+        for ins in self.plan:                            # celadressen (een box-cel of een gedeelde constante) als u16, de rest als byte
+            ob = ins.get("obid", OB_NONE)                # ob: bit 7 = eiland, bit 0..6 = tijdelijke uitgangsbuffer (0x7F = geen)
+            for k, x in enumerate(ins["b"]):
+                if k == 2:
+                    prog.append(ob | (OB_ISLAND if ins["mode"] == "isl" else 0))
+                elif isinstance(x, tuple):
+                    prog += (s.consts[x[1]] if x[0] == "c" else x[1]).to_bytes(2, "little")
+                else:
+                    prog.append(x)
+        out_cell = {u: s.out[u][0] for u in real}
+        views = {u: out_cell[u] for u in real if spec_of[u].get("viewer")}   # een getalbox kopieert zijn ingang naar zijn eigen cel
+        for u in s.binds:                                # MIDI-learn: de editor leest de stand terug die de MCU zet
+            if spec_of[u].get("widget") in VALUE_WIDGETS:
+                views[u] = out_cell[u]
+        watch_n = max(views.values()) + 1 if views else 0
+        return Compiled(bytes(prog), self.seq, out_cell, watch_n, set(self.an.broken), sorted(self.writes.items()), self.fresh,
+                        self.offsets, views, {u: list(self.cells_of(u)) for u in real}, self.ctrl_len, self.ctrl)

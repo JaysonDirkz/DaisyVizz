@@ -625,6 +625,85 @@ class CanvasEdit:
         self.sel, self.msg = {uid}, ""
         self.edit = Edit(uid, x, y, self.text_of(uid))
 
+    def _edit_new(self, ed, spec, args, sub):
+        """commit_edit van een nieuwe box: maken (met de inhoud van een subpatch of expressie), eventueel in een draad."""
+        uid = self.graph.add_node(spec["name"], args, (ed.x, ed.y))
+        if sub is not None:
+            if spec["kind"] == "sub":
+                copy_def(sub, self.graph.nodes[uid])       # [naam]: zelfde inhoud; [naam code]: de inhoud uit de code
+            else:
+                self.graph.nodes[uid]["sub"] = sub
+        self.sel = {uid}
+        if ed.insert and ed.insert in self.graph.links:
+            if spec["inputs"]:
+                self._insert(uid, ed.insert)
+            else:
+                self.msg = f"'{spec['name']}' heeft geen ingang: niet in de draad geplaatst"
+        self.events.append(("structure",))
+        return uid
+
+    def _edit_change(self, ed, spec, args, sub):
+        """commit_edit van een bestaande box: type, argumenten of inhoud wijzigen (met het event voor de editor)."""
+        node = self.graph.nodes[ed.uid]
+        if node.get("sub") is not None and spec["kind"] == "sub" and sub_name(node) != next(
+                (a for a in args if isinstance(a, str)), None):
+            self._renamed.append(tuple(self.path) + (ed.uid,))    # andere naam: zie _share
+        if spec["kind"] in ("sub", "loop") and node.get("sub") is None:
+            node["sub"] = Graph()                           # een box wordt een loop-box of patcher: eerst leeg
+        if sub is not None and spec["kind"] == "sub":       # een box wordt een (andere) subpatch
+            node["type"], node["args"] = spec["id"], args
+            copy_def(sub, node)
+            node.pop("val", None)
+            self.graph.prune_links()
+            self.events.append(("structure",))
+        elif sub is not None:
+            changed = node["type"] != spec["id"] or node["args"] != args
+            node["type"], node["args"], node["sub"] = spec["id"], args, sub
+            node.pop("val", None)
+            if changed:
+                self.graph.prune_links()                    # minder pinnen: die draden vervallen
+                self.events.append(("structure",))
+        elif node["type"] == EXPR_ID:                       # expressiebox wordt een gewone box
+            node.pop("sub", None)
+            node["type"], node["args"] = spec["id"], args
+            self.graph.prune_links()
+            self.events.append(("structure",))
+        elif node["type"] != spec["id"]:
+            node["type"], node["args"] = spec["id"], args
+            node.pop("val", None)
+            # draden naar ingangen die niet meer bestaan vervallen
+            self.graph.prune_links()
+            self.events.append(("structure",))
+        elif node["args"] != args:
+            node["args"] = args
+            if self.graph.prune_links():                    # minder ingangen/uitgangen (mc.combine, mc.split)
+                self.events.append(("structure",))
+            elif mc_role(TYPES[node["type"]]) or spec["kind"] in ("loop", "param") or self.loop_vars() \
+                    or any(is_expr(a) for a in args):
+                self.events.append(("structure",))          # kanaalaantal, nummers of een loop wijzigen het programma
+            else:
+                self.events.append(("param", ed.uid))
+
+    def _rename_sub_value(self, uid, old_values, new_params):
+        """Een waarde van de subpatch-box `uid` hernoemd (een weg, een nieuw): ook in de subpatch en bij zijn andere boxen."""
+        gone, came = set(old_values) - set(new_params), set(new_params) - set(old_values)
+        if len(gone) == 1 and len(came) == 1:             # een waarde van de subpatch-box hernoemd: ook in de subpatch
+            o_, n_new = gone.pop(), came.pop()
+            name, k_ = sub_name(self.graph.nodes[uid]), 0
+            for _p, _g, m in walk_patchers(self.root):
+                if sub_name(m) != name:
+                    continue
+                k_ += rename_name(m["sub"], o_, n_new) if not any(
+                    TYPES[x["type"]]["kind"] == "param" and x["args"][:1] == [o_] for x in m["sub"].nodes.values()) else 0
+                if m is self.graph.nodes[uid]:
+                    continue
+                if o_ in (m.get("params") or {}):           # de andere boxen van deze subpatch: zelfde nieuwe naam
+                    m["params"] = {(n_new if k == o_ else k): v for k, v in m["params"].items()}
+                else:                                       # die gebruikten de parameter van buiten: blijft zo
+                    m["params"] = {**(m.get("params") or {}), n_new: {"expr": o_}}
+            self.msg = f"'{o_}' heet nu '{n_new}' in subpatch {name}"
+            self.events.append(("structure",))
+
     @_action
     def commit_edit(self, text):
         """Enter. True als het bewerken klaar is; False als de tekst ongeldig is (blijft open)."""
@@ -651,59 +730,9 @@ class CanvasEdit:
             sub = named[2]                                     # [naam code] of [naam]: de inhoud van de subpatch
         new_params = named[3] if named and len(named) > 3 else {}
         if ed.uid is None:
-            uid = self.graph.add_node(spec["name"], args, (ed.x, ed.y))
-            if sub is not None:
-                if spec["kind"] == "sub":
-                    copy_def(sub, self.graph.nodes[uid])       # [naam]: zelfde inhoud; [naam code]: de inhoud uit de code
-                else:
-                    self.graph.nodes[uid]["sub"] = sub
-            self.sel = {uid}
-            if ed.insert and ed.insert in self.graph.links:
-                if spec["inputs"]:
-                    self._insert(uid, ed.insert)
-                else:
-                    self.msg = f"'{spec['name']}' heeft geen ingang: niet in de draad geplaatst"
-            self.events.append(("structure",))
+            uid = self._edit_new(ed, spec, args, sub)
         else:
-            node = self.graph.nodes[ed.uid]
-            if node.get("sub") is not None and spec["kind"] == "sub" and sub_name(node) != next(
-                    (a for a in args if isinstance(a, str)), None):
-                self._renamed.append(tuple(self.path) + (ed.uid,))    # andere naam: zie _share
-            if spec["kind"] in ("sub", "loop") and node.get("sub") is None:
-                node["sub"] = Graph()                           # een box wordt een loop-box of patcher: eerst leeg
-            if sub is not None and spec["kind"] == "sub":       # een box wordt een (andere) subpatch
-                node["type"], node["args"] = spec["id"], args
-                copy_def(sub, node)
-                node.pop("val", None)
-                self.graph.prune_links()
-                self.events.append(("structure",))
-            elif sub is not None:
-                changed = node["type"] != spec["id"] or node["args"] != args
-                node["type"], node["args"], node["sub"] = spec["id"], args, sub
-                node.pop("val", None)
-                if changed:
-                    self.graph.prune_links()                    # minder pinnen: die draden vervallen
-                    self.events.append(("structure",))
-            elif node["type"] == EXPR_ID:                       # expressiebox wordt een gewone box
-                node.pop("sub", None)
-                node["type"], node["args"] = spec["id"], args
-                self.graph.prune_links()
-                self.events.append(("structure",))
-            elif node["type"] != spec["id"]:
-                node["type"], node["args"] = spec["id"], args
-                node.pop("val", None)
-                # draden naar ingangen die niet meer bestaan vervallen
-                self.graph.prune_links()
-                self.events.append(("structure",))
-            elif node["args"] != args:
-                node["args"] = args
-                if self.graph.prune_links():                    # minder ingangen/uitgangen (mc.combine, mc.split)
-                    self.events.append(("structure",))
-                elif mc_role(TYPES[node["type"]]) or spec["kind"] in ("loop", "param") or self.loop_vars() \
-                        or any(is_expr(a) for a in args):
-                    self.events.append(("structure",))          # kanaalaantal, nummers of een loop wijzigen het programma
-                else:
-                    self.events.append(("param", ed.uid))
+            self._edit_change(ed, spec, args, sub)
         self.edit = None
         if spec["kind"] == "sub":                              # waarden van de subpatch-box ([echo time_ms=6])
             target = self.graph.nodes[uid if ed.uid is None else ed.uid]
@@ -720,23 +749,7 @@ class CanvasEdit:
                 self.msg = f"'{old_param}' heet nu '{args[0]}' (ook op {n_} plek{'ken' if n_ > 1 else ''} waar hij gebruikt wordt)"
                 self.events.append(("structure",))
         if spec["kind"] == "sub" and before is not None and old_values:
-            gone, came = set(old_values) - set(new_params), set(new_params) - set(old_values)
-            if len(gone) == 1 and len(came) == 1:             # een waarde van de subpatch-box hernoemd: ook in de subpatch
-                o_, n_new = gone.pop(), came.pop()
-                name, k_ = sub_name(self.graph.nodes[ed.uid]), 0
-                for _p, _g, m in walk_patchers(self.root):
-                    if sub_name(m) != name:
-                        continue
-                    k_ += rename_name(m["sub"], o_, n_new) if not any(
-                        TYPES[x["type"]]["kind"] == "param" and x["args"][:1] == [o_] for x in m["sub"].nodes.values()) else 0
-                    if m is self.graph.nodes[ed.uid]:
-                        continue
-                    if o_ in (m.get("params") or {}):           # de andere boxen van deze subpatch: zelfde nieuwe naam
-                        m["params"] = {(n_new if k == o_ else k): v for k, v in m["params"].items()}
-                    else:                                       # die gebruikten de parameter van buiten: blijft zo
-                        m["params"] = {**(m.get("params") or {}), n_new: {"expr": o_}}
-                self.msg = f"'{o_}' heet nu '{n_new}' in subpatch {name}"
-                self.events.append(("structure",))
+            self._rename_sub_value(ed.uid, old_values, new_params)
         if spec["kind"] == "sub" and (ed.uid is None or old_sub != args[0] or (named and named[2] is not None)):
             self._sync_mark(self.graph.nodes[uid if ed.uid is None else ed.uid])   # nieuw, hernoemd of andere inhoud
         if spec["kind"] == "port":

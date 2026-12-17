@@ -759,7 +759,3 @@ def arg_names(spec) -> list:
     if spec["imm"]:
         names.append(spec["imm"]["name"])
     return names + [d["name"] for d in spec["nums"]]
-
-
-def default_args(spec) -> list:
-    return []

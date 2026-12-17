@@ -20,12 +20,12 @@ ook de tekst in een box) en graph2text.py (graph naar tekst).
 # herexport: wat naar de deelmodules verhuisde is ook hier te importeren
 from textparse import (IDENT, DOTTED, KEYWORDS, PREFIXES, TEXT_ALIAS, BINARY, UNARY, UNARY_OF, P_TERNARY, P_UNARY, P_POSTFIX,
     SINKS, SYMOPS, FOLD, TextError, text_name, FUNCS, fmt_num, Node, Num, Str, Name, Member, Call, Op, Assign, Param, Sink, Bare,
-    Comment, Return, For, SubDef, children, assign_keys, TOKEN, PLACE_W, POS_TAIL, _pos_of, tokenize, tokenize_pos, Parser,
+    Comment, Return, For, SubDef, children, assign_keys, TOKEN, PLACE_W, POS_TAIL, _pos_of, tokenize_pos, Parser,
     parse, anchor_key, prec_of, print_expr, _print, print_stmt, _print_stmt, print_program, expr_reads, stmt_exprs, sub_params,
     loop_vars_in, reads, assigns, first_reads, out_names, arg_ast)
 from text2graph import (KEEP, Built, _Shared, _Builder, _delayed, text_to_graph, apply_places, flat_check, place_ports,
     place_comments, to_corner, place_loop_ports, place_new, program_of, graph_shape, text_changes, _box_sink, OUT_NAME,
-    _box_program, _box_expr, program_text, box_from_text, EXPR_NOT, expr_ok, _Ext, _pin_args, _pin_order, _strip_ext, expr_graph,
+    _box_program, program_text, box_from_text, EXPR_NOT, expr_ok, _Ext, _pin_args, _pin_order, _strip_ext, expr_graph,
     code_subpatch, box_to_text)
 from graph2text import (_ident, ORDERED, _levels, _Gen, inline_exprs, _inline_exprs, graph_to_text, add_places, line_boxes,
     main_key)

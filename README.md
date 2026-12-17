@@ -21,7 +21,7 @@ delay/looper/granular) zijn ook nodes als je firmware met `-DNG_DAISYSP` gebouwd
   `canvas_mouse.py`, `canvas_edit.py` en `canvas_base.py` (maten, boxtekst, draadvormen)
 - `editor/router.py`: draden met rechte hoeken om de boxes heen en naast elkaar (zonder GUI)
 - `editor/compiler.py`: graph, volgorde en feedback-analyse, celindeling (`Device`) en de berichten naar de MCU; verzamelt alleen,
-  de code staat in `nodespec.py`, `graph.py`, `device.py`, `adopt.py`, `devcommon.py` en `patchpack.py`
+  de code staat in `nodespec.py`, `graph.py`, `device.py`, `devcompile.py`, `adopt.py`, `devcommon.py` en `patchpack.py`
 - `editor/textmode.py`: de code editor zonder GUI; verzamelt alleen, de code staat in `textparse.py`, `text2graph.py` en `graph2text.py`
 - `editor/protocol.py` (framing en berichten), `editor/link.py` (serieel)
 - `core/NodeGraphDaisySP.cpp/.h`: de DaisySP-objecten als nodes (alleen met `-DNG_DAISYSP`)

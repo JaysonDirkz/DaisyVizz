@@ -9,8 +9,8 @@ cellen aan de bovenkant van de ruimte (eerst out_cells..cells-1, daarna ook onge
 herhaalde compilatie alleen verschillen hoeft te sturen en de toestand van ongewijzigde nodes blijft bestaan.
 
 Dit bestand verzamelt alleen; de code staat in: nodespec.py (nodetypes en argumenten), graph.py (Graph, analyse, flatten,
-subpatches), device.py (Device: compileren en de pool), adopt.py (Device: overnemen van de MCU), devcommon.py (wat die twee
-delen), patchpack.py (de patch in de meta-ruimte). Importeer gerust uit compiler: alles is hier ook te vinden.
+subpatches), device.py (Device: de pool en de berichten), devcompile.py (de compilatie in stappen), adopt.py (Device: overnemen
+van de MCU), devcommon.py (wat die delen), patchpack.py (de patch in de meta-ruimte). Importeer gerust uit compiler: alles is hier ook te vinden.
 """
 # herexport: wat naar de deelmodules verhuisde is ook hier te importeren
 from graph import (macro_sub, Analysis, _tarjan, MIDI_OUTS, plan_blocks, Graph, FLAT_BASE, flatten, INSTANCE_KEYS, sub_name,
@@ -22,7 +22,7 @@ from nodespec import (TYPES, LOOKUP, COMMENT, LOOP, EXPR, PARAM, LOOKUP_MAX, BAN
     slider_limits, widget_limits, is_dsp, CTRL_SOURCES, CTRL_PURE, base_name, control_rate, holds_value, BUF_MAX, NBUF, FAST_OBJ,
     MAXCH, mc_role, split_args, strs_error, buf_mode, mc_channels, macro_error, bank_size, convert_old_notes, port_nr, ports_of,
     number_ports, port_problem, n_inputs_of, filled_inputs, visible_inputs, clear_arg, drop_wired_args, n_outlets_of, n_outs,
-    mc_args_error, arg_slots, max_args, arg_names, default_args)
+    mc_args_error, arg_slots, max_args, arg_names)
 from devcommon import _State, _addr, OB, OB_NONE, OB_ISLAND, TMP_ADDR, NTMP, _enc_len, _size_txt
 from device import Device, build_mc_table
 from patchpack import PATCH_MAGIC, PATCH_OFF, VREF, patch_offset, walk_fids, pack_patch, unpack_patch

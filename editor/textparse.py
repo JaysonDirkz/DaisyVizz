@@ -253,11 +253,6 @@ def _pos_of(val):
     return (float(m.group(1)), float(m.group(2))) if m else None
 
 
-def tokenize(text):
-    """[(soort, tekst, regel)]; regeleindes binnen haakjes tellen niet."""
-    return tokenize_pos(text)[0]
-
-
 def tokenize_pos(text):
     """(tokens, {regel van een opdracht: (x, y)}, {regel van commentaar: (x, y)}): @(x, y) vooraan een regel (zo schrijft
     graph_to_text hem, in een kolom) of aan het einde is de plek van de box van die regel; hij komt niet in de tokens.
