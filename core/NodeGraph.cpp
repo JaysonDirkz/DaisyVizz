@@ -64,6 +64,13 @@ static inline int ccOf(float x) { int c = (int)(x + 0.5f); return c < 0 ? 0 : (c
 static inline int nrpnOf(float x) { int c = (int)(x + 0.5f); return c < 0 ? 0 : (c > 16383 ? 16383 : c); }
 static inline uint32_t nrpnKey(int ch, int num) { return 1u + (((uint32_t)ch << 14) | (uint32_t)num); }
 
+// het aantal gezette bits in een bitmap van NG_MAX_CELLS bits (keep_: de bewaarde cellen)
+static unsigned countBits(const uint8_t* bits) {
+  unsigned n = 0;
+  for (int i = 0; i < NG_MAX_CELLS; i++) n += (bits[i >> 3] >> (i & 7)) & 1;
+  return n;
+}
+
 static inline uint32_t rd24(const uint8_t* p) { return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2]; }
 
 // Instructie: [op][dst u16][toestand u16?][ingangen u16...][imm?][ruwe bytes]. Celadressen zijn u16 (little-endian);
@@ -111,31 +118,8 @@ static uint8_t g_blob[kBlobMax] NG_POOL_ATTR;
 uint8_t* NodeGraph::blobBuffer() { return g_blob; }
 alignas(8) static uint8_t g_poolBig[(NG_POOL_BIG_BYTES) > 0 ? (NG_POOL_BIG_BYTES) : 8] NG_POOL_ATTR;
 
-NodeGraph::NodeGraph()
-    : active_(0), patching_(false), watch_(0), invSr_(1.0f / NG_DEFAULT_SAMPLE_RATE), sr_(NG_DEFAULT_SAMPLE_RATE),
-      mo_w_(0), mo_r_(0), learn_(false), learnNrpn_(false), learnAny_(false), learned_(false), learnedLen_(3), learnHeld_(-1), learnHeldCh_(0), mstatus_(0), mcount_(0), msysex_(false),
-      write_(nullptr), write_user_(nullptr), save_(nullptr), save_user_(nullptr),
-      rxLen_(0), rxOverflow_(false), pongReq_(false), saveReq_(false), dumpStage_(0), dumpIdx_(0), dumpMetaEnd_(0), sweep_(0),
-      lastCells_(0), lastStats_(0), timeInit_(false) {
-  lastAct_ = 0;
-  mi_w_ = mi_r_ = 0;
-  ndlim_[0] = ndlim_[1] = 0;
-  for (int i = 0; i < NG_BLOCK_MAX; i++) rawSt_[i] = rawD1_[i] = rawD2_[i] = rawNew_[i] = 0.0f;
-  rawLast_[0] = rawLast_[1] = rawLast_[2] = 0.0f;
-  lastIn_[0] = lastIn_[1] = lastIn_[2] = 0;
-  lastSeq_ = 0;
-  lastOut_[0] = lastOut_[1] = lastOut_[2] = 0;
-  lastOutSeq_ = 0;
-  for (int i = 0; i < kAudioIn; i++) inPk_[i] = 0.0f;
-  for (int i = 0; i < kAudioOut; i++) outPk_[i] = 0.0f;
-  plen_[0] = plen_[1] = 0; dlen_[0] = dlen_[1] = 0; clen_[0] = clen_[1] = 0; dctl_[0] = dctl_[1] = 0;
-  dfirst_[0] = dfirst_[1] = 0;
-  ninstr_[0] = ninstr_[1] = nctl_[0] = nctl_[1] = 0;
-  profState_ = kProfOff; profDirty_ = false; profSend_ = -1; lastProf_ = 0; profiler_ = nullptr;
-  ovlOn_ = false; ovl_ = 0;
-  curW_ = nullptr; restW_.u = (uintptr_t)0xFFFu << 8; profTotal_ = profRest_ = 0;
-  memset(bufs_, 0, sizeof bufs_);
-  curBuf_ = bufs_[0];
+// De velden hebben hun beginwaarde in NodeGraph.h; hier de pool en de grote tabellen.
+NodeGraph::NodeGraph() {
   mem_[0] = g_poolFast; memW_[0] = (NG_POOL_FAST_BYTES) / 4;
   mem_[1] = g_poolBig; memW_[1] = (NG_POOL_BIG_BYTES) / 4;
   m_ = (float*)mem_[0];
@@ -144,8 +128,7 @@ NodeGraph::NodeGraph()
   memset(meta_, 0, sizeof meta_);
   memset(chan_, 0, sizeof chan_);
   memset((void*)nrpn_, 0, sizeof nrpn_);
-  memset(learnedMsg_, 0, sizeof learnedMsg_);
-  memset(keep_, 0, sizeof keep_);
+  memset(bufs_, 0, sizeof bufs_);
 }
 
 void NodeGraph::init(float sampleRate) {
@@ -404,85 +387,102 @@ void NodeGraph::buildBufTable(uint8_t slot) {
   }
 }
 
+// Staat er in p[0..len) een instructie `rdOp` met pooladres a (zb.rd bij een zb.wr, delay.rd bij een delay.wr)?
+static bool hasReader(const uint8_t* p, size_t len, uint8_t rdOp, uint32_t a) {
+  for (size_t rc = 0; rc < len; rc += NG_ILEN[p[rc]]) {
+    if (NG_ILEN[p[rc]] == 0) return false;
+    if (p[rc] == rdOp && rc + NG_ILEN[p[rc]] <= len && rd24(p + rc + immAt(rdOp)) == a) return true;
+  }
+  return false;
+}
+
 // ctl: het blokdeel (bytes); daar geen tijdelijke buffers en geen eiland (het draait een keer, op sample 0)
 bool NodeGraph::validate(const uint8_t* p, size_t len, size_t ctl, uint16_t* at, uint8_t* code) const {
+#define FAIL(c) do { *code = (c); return false; } while (0)
   size_t pc = 0;
   while (pc < len) {
     *at = (uint16_t)pc;
     uint8_t op = p[pc];
-    if (op >= NG_NTYPES) { *code = NG_ERR_BAD_OP; return false; }
+    if (op >= NG_NTYPES) FAIL(NG_ERR_BAD_OP);
     uint8_t il = NG_ILEN[op];
-    if (il == 0 || pc + il > len || !supported(op)) { *code = NG_ERR_BAD_OP; return false; }
-    if ((unsigned)rd16(p + pc + 1) + NG_NOUT[op] > NG_OUT_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }   // alle uitgangscellen (midi.in: 4)
+    if (il == 0 || pc + il > len || !supported(op)) FAIL(NG_ERR_BAD_OP);
+    if ((unsigned)rd16(p + pc + 1) + NG_NOUT[op] > NG_OUT_CELLS) FAIL(NG_ERR_BAD_ADDR);   // alle uitgangscellen (midi.in: 4)
     const uint8_t ob = p[pc + 3], obuf = ob & NG_OB_NONE;    // [op][dst][ob]: bit 7 eiland, bit 0..6 uitgangsbuffer
-    if (obuf != NG_OB_NONE && obuf + NG_NOUT[op] > NG_TMP_BUFS) { *code = NG_ERR_BAD_ADDR; return false; }
-    if (pc < ctl && ob != NG_OB_NONE) { *code = NG_ERR_BAD_ADDR; return false; }
+    if (obuf != NG_OB_NONE && obuf + NG_NOUT[op] > NG_TMP_BUFS) FAIL(NG_ERR_BAD_ADDR);
+    if (pc < ctl && ob != NG_OB_NONE) FAIL(NG_ERR_BAD_ADDR);
     // in een eiland schrijft alleen tmp.put een tijdelijke buffer (dan hoeft de rest het niet te controleren); tmp.put moet er een hebben
-    if ((op == NG_TMP_PUT) != (obuf != NG_OB_NONE) && (op == NG_TMP_PUT || (ob & NG_OB_ISLAND))) { *code = NG_ERR_BAD_ADDR; return false; }
+    if ((op == NG_TMP_PUT) != (obuf != NG_OB_NONE) && (op == NG_TMP_PUT || (ob & NG_OB_ISLAND))) FAIL(NG_ERR_BAD_ADDR);
     uint8_t nst = NG_NSTATE[op], ib = 4;
     if (nst) {
-      if ((unsigned)rd16(p + pc + 4) + nst > NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
+      if ((unsigned)rd16(p + pc + 4) + nst > NG_MAX_CELLS) FAIL(NG_ERR_BAD_ADDR);
       ib = 6;
     }
     uint8_t nin = NG_NIN[op];
     for (uint8_t k = 0; k < nin; k++) {
       const uint16_t ad = rd16(p + pc + ib + 2 * k);       // een cel, of NG_TMP_ADDR + id: een tijdelijke buffer (niet in het blokdeel)
       if (ad < NG_MAX_CELLS) {
-        if (op == NG_TMP_GET) { *code = NG_ERR_BAD_ADDR; return false; }   // tmp.get leest altijd een buffer
+        if (op == NG_TMP_GET) FAIL(NG_ERR_BAD_ADDR);   // tmp.get leest altijd een buffer
         continue;
       }
       // niet in het blokdeel, en in een eiland alleen tmp.get: daar leest een box alleen cellen (snel, per sample)
-      if (ad < NG_TMP_ADDR || ad - NG_TMP_ADDR >= NG_TMP_BUFS || pc < ctl || ((ob & NG_OB_ISLAND) && op != NG_TMP_GET)) { *code = NG_ERR_BAD_ADDR; return false; }
+      if (ad < NG_TMP_ADDR || ad - NG_TMP_ADDR >= NG_TMP_BUFS || pc < ctl || ((ob & NG_OB_ISLAND) && op != NG_TMP_GET)) FAIL(NG_ERR_BAD_ADDR);
     }
     // delay.rd: de vertraging moet voor het stuk vastliggen (cel), zie process(); delay.wr: hoort bij een delay.rd op hetzelfde adres
-    if (op == NG_DSP_DELAY_RD && rd16(p + pc + 4) >= NG_MAX_CELLS) { *code = NG_ERR_BAD_ADDR; return false; }
-    if (op == NG_ZB_WR) {                                // zb.wr: hoort bij een zb.rd op hetzelfde pooladres
-      const uint32_t a = rd24(p + pc + immAt(op));
-      bool found = false;
-      for (size_t rc = 0; rc < len && !found; rc += NG_ILEN[p[rc]]) {
-        if (NG_ILEN[p[rc]] == 0) break;
-        found = p[rc] == NG_ZB_RD && rc + NG_ILEN[p[rc]] <= len && rd24(p + rc + immAt(NG_ZB_RD)) == a;
-      }
-      if (!found) { *code = NG_ERR_BAD_ADDR; return false; }
-    }
+    if (op == NG_DSP_DELAY_RD && rd16(p + pc + 4) >= NG_MAX_CELLS) FAIL(NG_ERR_BAD_ADDR);
+    // zb.wr: hoort bij een zb.rd op hetzelfde pooladres
+    if (op == NG_ZB_WR && !hasReader(p, len, NG_ZB_RD, rd24(p + pc + immAt(op)))) FAIL(NG_ERR_BAD_ADDR);
     if (op == NG_DELAY_WR) {
 #ifdef NG_DAISYSP
-      const uint32_t a = rd24(p + pc + immAt(op));
-      bool found = false;
-      for (size_t rc = 0; rc < len && !found; rc += NG_ILEN[p[rc]]) {
-        if (NG_ILEN[p[rc]] == 0) break;
-        found = p[rc] == NG_DSP_DELAY_RD && rc + NG_ILEN[p[rc]] <= len && rd24(p + rc + immAt(NG_DSP_DELAY_RD)) == a;
-      }
-      if (!found) { *code = NG_ERR_BAD_ADDR; return false; }
+      if (!hasReader(p, len, NG_DSP_DELAY_RD, rd24(p + pc + immAt(op)))) FAIL(NG_ERR_BAD_ADDR);
 #else
-      *code = NG_ERR_BAD_OP; return false;
+      FAIL(NG_ERR_BAD_OP);
 #endif
     }
     const uint8_t* q = p + pc + immAt(op);
     uint8_t lim = NG_IMMLIM[op];
-    if (lim && q[0] >= lim) { *code = NG_ERR_BAD_IMM; return false; }
+    if (lim && q[0] >= lim) FAIL(NG_ERR_BAD_IMM);
     if (op == NG_BUFFER || op == NG_READ || op == NG_WRITE) {
-      if (q[0] >= NG_NBUF || (op != NG_BUFFER && q[1] > 3)) { *code = NG_ERR_BAD_IMM; return false; }
+      if (q[0] >= NG_NBUF || (op != NG_BUFFER && q[1] > 3)) FAIL(NG_ERR_BAD_IMM);
     }
-    if (op == NG_MIDI_SYSEXOUTBUF && (q[0] >= NG_NBUF || q[1] > 2)) { *code = NG_ERR_BAD_IMM; return false; }
-    if (isDsp(op) && il - immAt(op) > 3 && q[3] >= NG_NBUF) { *code = NG_ERR_BAD_IMM; return false; }
+    if (op == NG_MIDI_SYSEXOUTBUF && (q[0] >= NG_NBUF || q[1] > 2)) FAIL(NG_ERR_BAD_IMM);
+    if (isDsp(op) && il - immAt(op) > 3 && q[3] >= NG_NBUF) FAIL(NG_ERR_BAD_IMM);
     Region r;
     if (regionOf(p + pc, &r)) {                          // buffer/DaisySP-object: in de pool, uitgelijnd, en niet over een ander heen
-      if (!inPool(r) || (op != NG_BUFFER && (r.a & 1))) { *code = NG_ERR_BAD_ADDR; return false; }
+      if (!inPool(r) || (op != NG_BUFFER && (r.a & 1))) FAIL(NG_ERR_BAD_ADDR);
       for (size_t rc = 0; rc < pc; rc += NG_ILEN[p[rc]]) {
         Region o;
-        if (regionOf(p + rc, &o) && r.a < o.a + o.n && o.a < r.a + r.n) { *code = NG_ERR_BAD_ADDR; return false; }
+        if (regionOf(p + rc, &o) && r.a < o.a + o.n && o.a < r.a + r.n) FAIL(NG_ERR_BAD_ADDR);
       }
     }
     pc += il;
   }
   return true;
+#undef FAIL
 }
 
 bool NodeGraph::onBoundary(const uint8_t* p, size_t len, size_t at) {
   size_t pc = 0;
   while (pc < at && pc < len) pc += NG_ILEN[p[pc]];
   return pc == at;
+}
+
+// Het programma in prog_[slot] (n bytes, de eerste ctl het blokdeel) klaarzetten voor de wissel: controleren, de buffertabel,
+// adressen -> pointers (de audio-kant rekent niets meer uit), nieuwe buffers wissen en nieuwe DaisySP-objecten starten (de rest
+// houdt zijn toestand). false met foutcode en plek: het draaiende programma blijft ongemoeid.
+bool NodeGraph::install(uint8_t slot, uint16_t n, uint16_t ctl, uint16_t* at, uint8_t* code) {
+  if (!validate(prog_[slot], n, ctl, at, code)) return false;
+  if (ctl > n || !onBoundary(prog_[slot], n, ctl)) { *code = NG_ERR_BAD_VALUE; *at = ctl; return false; }
+  plen_[slot] = n;
+  clen_[slot] = ctl;
+  buildBufTable(slot);
+  if (!prepare(slot, at)) {                              // een nieuw object over geheugen dat nu nog in gebruik is
+    plen_[slot] = 0; dlen_[slot] = 0;
+    *code = NG_ERR_BAD_ADDR;
+    return false;
+  }
+  decode(slot);
+  startNew(slot);
+  return true;
 }
 
 // PROG_COMMIT(lengte, watch[, blokdeel]): blokdeel = de lengte (bytes) van het begin van het programma dat maar een keer per
@@ -500,27 +500,11 @@ void NodeGraph::cmdProgCommit(const uint8_t* p, size_t len) {
   }
   uint16_t at = 0;
   uint8_t code = 0;
-  if (!validate(prog_[other], n, ctl, &at, &code)) {
+  if (!install(other, (uint16_t)n, ctl, &at, &code)) {
     patching_ = false;                                   // de draaiende graph blijft ongemoeid
     sendError(code, at);
     return;
   }
-  if (ctl > n || !onBoundary(prog_[other], n, ctl)) {
-    patching_ = false;
-    sendError(NG_ERR_BAD_VALUE, ctl);
-    return;
-  }
-  plen_[other] = (uint16_t)n;
-  clen_[other] = ctl;
-  buildBufTable(other);
-  if (!prepare(other, &at)) {                            // een nieuw object over geheugen dat nu nog in gebruik is: het draaiende programma blijft
-    plen_[other] = 0; dlen_[other] = 0;
-    patching_ = false;
-    sendError(NG_ERR_BAD_ADDR, at);
-    return;
-  }
-  decode(other);                                         // adressen -> pointers (de audio-kant rekent niets meer uit)
-  startNew(other);                                       // nieuwe buffers wissen, nieuwe DaisySP-objecten starten (de rest houdt zijn toestand)
   watch_ = watch;
   if (sweep_ >= watch_) sweep_ = 0;
   active_ = other;                                       // de wissel: een enkele schrijfactie, het audioblok erna draait het nieuwe programma
@@ -626,6 +610,8 @@ void NodeGraph::stepDump() {
   }
 }
 
+static inline uint8_t peakByte(float pk) { const float v = pk * 255.0f; return v >= 255.0f ? 255 : (uint8_t)v; }   // meter: 0..255
+
 void NodeGraph::poll(uint32_t now) {
   if (!timeInit_) { timeInit_ = true; lastCells_ = lastStats_ = now; }
   if (pongReq_) { pongReq_ = false; cmdPing(); }
@@ -657,8 +643,8 @@ void NodeGraph::poll(uint32_t now) {
   if ((uint32_t)(now - lastStats_) >= 1000 && sendStats()) lastStats_ = now;
   if ((uint32_t)(now - lastAct_) >= 50) {                // audio- en MIDI-activiteit voor de meters in de editor (20 keer per seconde)
     uint8_t b[kAudioIn + kAudioOut + 10];
-    for (int i = 0; i < kAudioIn; i++) { float v = inPk_[i] * 255.0f; b[i] = v >= 255.0f ? 255 : (uint8_t)v; }
-    for (int i = 0; i < kAudioOut; i++) { float v = outPk_[i] * 255.0f; b[kAudioIn + i] = v >= 255.0f ? 255 : (uint8_t)v; }
+    for (int i = 0; i < kAudioIn; i++) b[i] = peakByte(inPk_[i]);
+    for (int i = 0; i < kAudioOut; i++) b[kAudioIn + i] = peakByte(outPk_[i]);
     const uint32_t ti = midiInTot_, to = midiOutTot_;     // een keer lezen: de MIDI-/audio-kant telt intussen misschien door
     b[kAudioIn + kAudioOut] = (uint8_t)(ti - midiInSent_ < 255 ? ti - midiInSent_ : 255);
     b[kAudioIn + kAudioOut + 1] = (uint8_t)(to - midiOutSent_ < 255 ? to - midiOutSent_ : 255);
@@ -730,8 +716,7 @@ void NodeGraph::stepProfile(uint32_t now) {
 size_t NodeGraph::serialize(uint8_t* buf, size_t cap) const {
   const uint8_t a = active_;
   const size_t plen = plen_[a];
-  unsigned ncell = 0;
-  for (int i = 0; i < NG_MAX_CELLS; i++) ncell += (keep_[i >> 3] >> (i & 7)) & 1;
+  const unsigned ncell = countBits(keep_);
   unsigned mlen = NG_META_BYTES;
   while (mlen > 0 && meta_[mlen - 1] == 0) mlen--;
   const size_t total = 16 + plen + sizeof keep_ + 4 * ncell + mlen + 1;
@@ -756,25 +741,12 @@ bool NodeGraph::deserialize(const uint8_t* buf, size_t len) {
   if (plen > NG_MAX_PROG || rd16(buf + 5) > NG_OUT_CELLS || mlen > NG_META_BYTES || ncell > NG_MAX_CELLS) return false;
   size_t total = 16 + plen + sizeof keep_ + 4 * ncell + mlen + 1;
   if (len < total || crc8(buf, total - 1) != buf[total - 1]) return false;
-  {
-    const uint8_t* bits = buf + 16 + plen;
-    unsigned count = 0;
-    for (int i = 0; i < NG_MAX_CELLS; i++) count += (bits[i >> 3] >> (i & 7)) & 1;
-    if (count != ncell) return false;
-  }
-  uint16_t at; uint8_t code;
-  const uint16_t ctl = rd16(buf + 9);
-  if (!validate(buf + 16, plen, ctl, &at, &code)) return false;
-  if (ctl > plen || !onBoundary(buf + 16, plen, ctl)) return false;
+  if (countBits(buf + 16 + plen) != ncell) return false;
   uint16_t div = rd16(buf + 7);
   uint8_t other = active_ ^ 1;
   memcpy(prog_[other], buf + 16, plen);
-  plen_[other] = (uint16_t)plen;
-  clen_[other] = ctl;
-  buildBufTable(other);
-  if (!prepare(other, &at)) { plen_[other] = 0; dlen_[other] = 0; return false; }
-  decode(other);
-  startNew(other);
+  uint16_t at; uint8_t code;
+  if (!install(other, (uint16_t)plen, rd16(buf + 9), &at, &code)) return false;
   const uint8_t* q = buf + 16 + plen;
   memcpy(keep_, q, sizeof keep_); q += sizeof keep_;
   for (int i = 0; i < NG_MAX_CELLS; i++)                 // bewaarde cellen terug, de rest (toestand) begint op 0
@@ -942,7 +914,12 @@ void NodeGraph::learnMsg(uint8_t kind, uint8_t ch, uint8_t d1, bool nrpnPart) {
   else if (kind == 0xC0) k = 6;
   if (k < 0) return;
   learnedMsg_[0] = (uint8_t)k; learnedMsg_[1] = ch; learnedMsg_[2] = (uint8_t)num;
-  learnedLen_ = 3;
+  learnDone(3);
+}
+
+// LEARN: het bericht in learnedMsg_ (len bytes) is gevonden; poll() meldt het
+void NodeGraph::learnDone(uint8_t len) {
+  learnedLen_ = len;
   learnHeld_ = -1;
   learn_ = false;
   learned_ = true;
@@ -977,10 +954,7 @@ void NodeGraph::nrpnCC(uint8_t ch, uint8_t d1, uint8_t d2) {
       if (!c.nrpnOn) break;
       if (learn_ && (learnNrpn_ || learnAny_) && !learned_) {   // NRPN-learn: de eerste waarde voor een gekozen NRPN
         learnedMsg_[0] = 3; learnedMsg_[1] = ch; learnedMsg_[2] = c.cc[99]; learnedMsg_[3] = c.cc[98];
-        learnedLen_ = 4;
-        learnHeld_ = -1;
-        learn_ = false;
-        learned_ = true;
+        learnDone(4);
       }
       int s = nrpnFind(nrpnKey(ch, (c.cc[99] << 7) | c.cc[98]), true);
       if (s < 0) break;
@@ -1307,7 +1281,7 @@ inline float NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float
       case NG_SIN: { float x = IN(0); x -= floorf(x); v = sinf(6.28318530718f * x); break; }
       case NG_MTOF: v = 440.0f * exp2f((IN(0) - 69.0f) * (1.0f / 12.0f)); break;
       case NG_ADC: { const float* src = in ? in[IMM[0]] : nullptr; v = src ? src[s] : 0.0f; break; }
-      case NG_DAC: { v = IN(0); float* dst = out ? out[IMM[0]] : nullptr; if (dst) dst[s] = v; break; }
+      case NG_DAC: { v = IN(0); float* o = out ? out[IMM[0]] : nullptr; if (o) o[s] = v; break; }
       case NG_MIDI_CC: v = chan_[chanOf(IN(0))].cc[ccOf(IN(1))] * (1.0f / 127.0f); break;
       case NG_MIDI_PITCH: v = (float)chan_[chanOf(IN(0))].note; break;
       case NG_MIDI_VEL: v = chan_[chanOf(IN(0))].vel * (1.0f / 127.0f); break;
@@ -1525,6 +1499,9 @@ struct Src {
   bool v;                                                // per sample (tijdelijke buffer) of vast (cel)
   explicit Src(uintptr_t u) : p((const float*)(u & ~(uintptr_t)1)), v((u & 1u) != 0) {}
   float last(uint32_t n) const { return p[v ? n - 1 : 0]; }
+  void copyTo(float* d, uint32_t n) const {             // n samples naar d (vast: steeds dezelfde waarde)
+    if (v) for (uint32_t s = 0; s < n; s++) d[s] = p[s]; else for (uint32_t s = 0; s < n; s++) d[s] = *p;
+  }
 };
 }  // namespace
 
@@ -1596,8 +1573,8 @@ bool NodeGraph::runFast(uint8_t op, const DWord* w, uint32_t n, const float* con
       const Src a(w[3].u);
       float* const d = out ? out[w[-2].b[0]] : nullptr;
       float* const o = w[2].p;
-      if (d) { if (a.v) for (uint32_t s = 0; s < n; s++) d[s] = a.p[s]; else for (uint32_t s = 0; s < n; s++) d[s] = *a.p; }
-      if (o) { if (a.v) for (uint32_t s = 0; s < n; s++) o[s] = a.p[s]; else for (uint32_t s = 0; s < n; s++) o[s] = *a.p; }
+      if (d) a.copyTo(d, n);
+      if (o) a.copyTo(o, n);
       *w[1].p = a.last(n);
       return true;
     }
@@ -1605,7 +1582,7 @@ bool NodeGraph::runFast(uint8_t op, const DWord* w, uint32_t n, const float* con
     case NG_DELAY_WR: {                                  // delay in een lus: n samples de lijn in (delay.rd las ze al vooruit)
       const Src x(w[3].u), fb(w[4].u), y(w[5].u);
       dsp::delayWriteBlock(w[-2].v, x.p, x.v ? 1u : 0u, fb.p, fb.v ? 1u : 0u, y.p, y.v ? 1u : 0u, n);
-      if (float* const o = w[2].p) { if (y.v) for (uint32_t s = 0; s < n; s++) o[s] = y.p[s]; else for (uint32_t s = 0; s < n; s++) o[s] = *y.p; }
+      if (float* const o = w[2].p) y.copyTo(o, n);
       *w[1].p = y.last(n);
       return true;
     }

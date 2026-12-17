@@ -50,7 +50,7 @@ class NodeGraph {
 
   void init(float sampleRate);                       // roep voor de eerste process() aan
   void setWriter(WriteFn fn, void* user = nullptr) { write_ = fn; write_user_ = user; }
-  void setSaver(SaveFn fn, void* user = nullptr, SaveStepFn step = nullptr) { save_ = fn; save_user_ = user; saveStep_ = step; }
+  void setSaver(SaveFn fn, void* user = nullptr, SaveStepFn stepFn = nullptr) { save_ = fn; save_user_ = user; saveStep_ = stepFn; }
   // Optioneel: de profiler (rekentijd per box, PROFILE). De kern roept `fn(true)` aan als de editor hem aanzet en `fn(false)` bij uit;
   // zet dan een timer aan die profileSample() zo'n 20000 keer per seconde aanroept, met een hogere interruptprioriteit dan de audio
   // (anders ziet hij nooit wat process() doet). Kies een frequentie die geen veelvoud van de bloksnelheid is (bijv. 19997 Hz).
@@ -125,6 +125,7 @@ class NodeGraph {
   void cmdSettings(const uint8_t* p, size_t len);
   bool validate(const uint8_t* p, size_t len, size_t ctl, uint16_t* at, uint8_t* code) const;
   static bool onBoundary(const uint8_t* p, size_t len, size_t at);   // begint er een instructie op `at` (of is het het einde)?
+  bool install(uint8_t slot, uint16_t n, uint16_t ctl, uint16_t* at, uint8_t* code);   // PROG_COMMIT en deserialize
   void stepDump();
   void stepProfile(uint32_t now);
   bool sendCells();
@@ -165,6 +166,7 @@ class NodeGraph {
   bool pushSysex(const float* m, uint32_t n, float* copy = nullptr);
   void learnStart();                                                    // LEARN-verzoek van feed() overnemen (MIDI-kant)
   void learnMsg(uint8_t kind, uint8_t ch, uint8_t d1, bool nrpnPart);   // LEARN: meldt het eerste passende bericht
+  void learnDone(uint8_t len);
   void nrpnCC(uint8_t ch, uint8_t d1, uint8_t d2);         // CC 99/98/101/100/6/38: NRPN-parser per kanaal
   int nrpnFind(uint32_t key, bool insert);                 // slot in nrpn_ (of -1)
 
@@ -186,20 +188,20 @@ class NodeGraph {
   struct NrpnSlot { volatile uint32_t key; volatile uint16_t val; volatile uint8_t fine; };   // fine: er kwam ooit een CC 38 (14 bit)
   NrpnSlot nrpn_[kNrpnSlots];
 
-  float* m_;                               // de cellen: het begin van het snelle deel van de pool
+  float* m_ = nullptr;                     // de cellen: het begin van het snelle deel van de pool
   uint8_t prog_[2][NG_MAX_PROG];
-  uint16_t plen_[2];
-  uint16_t clen_[2];                       // de eerste clen_ bytes: het blokdeel (een keer per blok, zie process()); de rest per sample
+  uint16_t plen_[2] = {};
+  uint16_t clen_[2] = {};                  // de eerste clen_ bytes: het blokdeel (een keer per blok, zie process()); de rest per sample
   DWord dec_[2][NG_MAX_PROG];              // voorbereid programma: celadressen als pointers (zie decode())
-  uint16_t dlen_[2];
-  uint16_t dctl_[2];                       // kop van de eerste instructie na het blokdeel (of dlen_)
-  uint16_t dfirst_[2];                     // kop van de eerste instructie (er kan toestand/extra voor staan)
-  uint16_t ninstr_[2], nctl_[2];           // aantal instructies, en hoeveel daarvan in het blokdeel
+  uint16_t dlen_[2] = {};
+  uint16_t dctl_[2] = {};                  // kop van de eerste instructie na het blokdeel (of dlen_)
+  uint16_t dfirst_[2] = {};                // kop van de eerste instructie (er kan toestand/extra voor staan)
+  uint16_t ninstr_[2] = {}, nctl_[2] = {}; // aantal instructies, en hoeveel daarvan in het blokdeel
   // delay in een lus (delay.rd ... delay.wr) die niet samen in een eiland zitten: eerst een heel stuk lezen, dan schrijven. Dat kan
   // alleen als het stuk niet langer is dan de vertraging: process() neemt het minimum over deze time-cellen (blokdeel of constante).
   static constexpr uint8_t kMaxDlim = 32, kDlimAll = 0xFF;   // kDlimAll: meer dan kMaxDlim, dan stukken van 1 sample
   const float* dlim_[2][kMaxDlim];
-  uint8_t ndlim_[2];
+  uint8_t ndlim_[2] = {};
   // profiler: steekproeven per instructie over een meetvenster (ongeveer 1 s). profileSample() (timer-interrupt) telt zolang
   // profState_ = kProfRun; de hoofdlus vraagt kProfFreeze, profileSample() bevestigt met kProfFrozen, dan leest en wist alleen de hoofdlus.
   static constexpr int kMaxInstr = NG_MAX_PROG / 3 + 1;   // de kortste instructie is 3 bytes
@@ -207,83 +209,83 @@ class NodeGraph {
   uint32_t profAcc_[kMaxInstr];
   // De kop van de instructie die nu draait (bits 8..19 = haar nummer); nullptr = buiten process(), &restW_ = in process() maar
   // tussen de instructies (nummer 0xFFF). Een pointer opslaan is goedkoper dan een teller bijhouden: dat telt per instructie.
-  const DWord* volatile curW_;
-  DWord restW_;
-  volatile uint32_t profTotal_, profRest_; // alle steekproeven in het venster / die in process() buiten de instructies
-  volatile uint8_t profState_;
-  bool profDirty_;                         // het programma wisselde in dit venster: niet sturen
-  int32_t profSend_;                       // volgende instructie om te sturen (-1 = niet aan het sturen)
-  uint32_t lastProf_;
-  ProfilerFn profiler_;
-  bool ovlOn_;                             // setOverloadModes: de firmware kent de overbelastingsmodi
-  volatile uint8_t ovl_;                   // gekozen modus (OVERLOAD), 0..3
-  volatile uint8_t active_;
-  bool patching_;
-  uint16_t watch_;
+  const DWord* volatile curW_ = nullptr;
+  DWord restW_ = {(uintptr_t)0xFFFu << 8};
+  volatile uint32_t profTotal_ = 0, profRest_ = 0; // alle steekproeven in het venster / die in process() buiten de instructies
+  volatile uint8_t profState_ = kProfOff;
+  bool profDirty_ = false;                 // het programma wisselde in dit venster: niet sturen
+  int32_t profSend_ = -1;                  // volgende instructie om te sturen (-1 = niet aan het sturen)
+  uint32_t lastProf_ = 0;
+  ProfilerFn profiler_ = nullptr;
+  bool ovlOn_ = false;                     // setOverloadModes: de firmware kent de overbelastingsmodi
+  volatile uint8_t ovl_ = 0;               // gekozen modus (OVERLOAD), 0..3
+  volatile uint8_t active_ = 0;
+  bool patching_ = false;
+  uint16_t watch_ = 0;
   uint8_t meta_[NG_META_BYTES];
   struct BufDef { float* mem; uint32_t off, size; };
   BufDef bufs_[2][NG_NBUF];                // per programma: waar elke buffer ligt (size 0 = geen)
-  const BufDef* curBuf_;                   // tabel van het programma dat nu draait (alleen audio-kant)
+  const BufDef* curBuf_ = bufs_[0];        // tabel van het programma dat nu draait (alleen audio-kant)
   uint8_t* mem_[2];                        // de pool: 0 snel (intern RAM), 1 groot (SDRAM)
   uint32_t memW_[2];                       // grootte in woorden
-  volatile float inPk_[kAudioIn], outPk_[kAudioOut];   // piek per kanaal sinds het laatste ACTIVITY-bericht
+  volatile float inPk_[kAudioIn] = {}, outPk_[kAudioOut] = {}; // piek per kanaal sinds het laatste ACTIVITY-bericht
   // aantal MIDI-berichten in/uit: alleen de MIDI- of audio-kant telt op; poll() stuurt het verschil met wat hij al meldde
   volatile uint32_t midiInTot_ = 0, midiOutTot_ = 0;
   uint32_t midiInSent_ = 0, midiOutSent_ = 0;
-  uint32_t lastAct_;
-  float invSr_;
-  float sr_;
+  uint32_t lastAct_ = 0;
+  float invSr_ = 1.0f / NG_DEFAULT_SAMPLE_RATE;
+  float sr_ = NG_DEFAULT_SAMPLE_RATE;
   float meterK_ = 0.99993f;          // meter: verval per sample (ca. 0,3 s tot 1/e bij 48 kHz); init() rekent het uit
   uint32_t blk_ = 0, ticks_ = 0;     // blokgrootte van de laatste process(); samples sinds de start (24 bit)
 
   Chan chan_[16];
   uint8_t mo_[64][3];
-  volatile uint8_t mo_w_, mo_r_;
+  volatile uint8_t mo_w_ = 0, mo_r_ = 0;
   uint8_t so_[1024];                       // sysex-uitgang: hele berichten achter elkaar (F0 ... F7), de audio-kant schrijft
   volatile uint16_t so_w_ = 0, so_r_ = 0;
   // ruwe MIDI-ingang (midi.in): de hoofdlus zet elk bericht in deze ring, process() haalt er een per sample uit
   volatile uint8_t mi_[64][3];
-  volatile uint8_t mi_w_, mi_r_;
-  float rawSt_[NG_BLOCK_MAX], rawD1_[NG_BLOCK_MAX], rawD2_[NG_BLOCK_MAX], rawNew_[NG_BLOCK_MAX];   // per sample van het stuk (audio-kant)
-  float rawLast_[3];                       // het laatst gehaalde bericht (blijft staan tot er een nieuw is)
+  volatile uint8_t mi_w_ = 0, mi_r_ = 0;
+  float rawSt_[NG_BLOCK_MAX] = {}, rawD1_[NG_BLOCK_MAX] = {}, rawD2_[NG_BLOCK_MAX] = {}, rawNew_[NG_BLOCK_MAX] = {}; // per sample van het stuk (audio-kant)
+  float rawLast_[3] = {};                  // het laatst gehaalde bericht (blijft staan tot er een nieuw is)
   uint32_t tick0_ = 0;                     // ticks_ bij de eerste sample van het stuk
   float tmp_[NG_TMP_BUFS][NG_BLOCK_MAX];    // tijdelijke buffers: een draad tussen boxes die per blok rekenen
   float junk_[NG_BLOCK_MAX];               // kernels met toestand zonder lezer in het blok schrijven hierheen (een lus, geen test)
-  volatile uint8_t lastIn_[3], lastSeq_;   // laatst ontvangen bericht en volgnummer, voor de editor (ACTIVITY)
+  volatile uint8_t lastIn_[3] = {}, lastSeq_ = 0; // laatst ontvangen bericht en volgnummer, voor de editor (ACTIVITY)
   bool savedSend_ = false;                 // SAVED moet nog naar de editor (USB was bezig)
   bool saving_ = false;                    // opslaan in stappen loopt (SaveStepFn)
   SaveStepFn saveStep_ = nullptr;
   // cellen die de editor beheert (MEM_WRITE zonder toestandsvlag: constanten, standen van knoppen/sliders/numboxen, triggers):
   // alleen die gaan in het opslagbeeld. De rest is toestand (fases, tellers) of wordt elke sample opnieuw berekend; die begint na een herstart op 0.
-  uint8_t keep_[NG_MAX_CELLS / 8];
+  uint8_t keep_[NG_MAX_CELLS / 8] = {};
   volatile uint8_t learnReq_ = 0;          // LEARN-commando (feed): modus + 1; de MIDI-kant neemt het over bij het volgende bericht
-  volatile uint8_t lastOut_[3], lastOutSeq_;   // laatst verzonden bericht en volgnummer (gezet in de audio-interrupt)
-  volatile bool learn_;
-  volatile bool learnNrpn_;                // LEARN 2: wacht alleen op een NRPN (CC 99/98 + 6/38), geen losse CC/noot/bend
-  volatile bool learnAny_;                 // LEARN 3: CC, noot, bend of NRPN; de CC's van een NRPN (99/98/101/100, en 6/38 erna) tellen niet los
-  volatile bool learned_;
-  uint8_t learnedMsg_[4];                  // soort (0 CC, 1 noot, 2 bend, 3 NRPN, 4 kanaal-AT, 5 poly-AT, 6 program), kanaal, nummer (NRPN: MSB en LSB)
-  uint8_t learnedLen_;
-  int16_t learnHeld_;                      // LEARN 3: de ingedrukte noot die nog wacht (-1 = geen); aftertouch erop gaat voor
-  uint8_t learnHeldCh_;
-  uint8_t mstatus_, mdata_[2], mcount_;
-  bool msysex_;
+  volatile uint8_t lastOut_[3] = {}, lastOutSeq_ = 0; // laatst verzonden bericht en volgnummer (gezet in de audio-interrupt)
+  volatile bool learn_ = false;
+  volatile bool learnNrpn_ = false;        // LEARN 2: wacht alleen op een NRPN (CC 99/98 + 6/38), geen losse CC/noot/bend
+  volatile bool learnAny_ = false;         // LEARN 3: CC, noot, bend of NRPN; de CC's van een NRPN (99/98/101/100, en 6/38 erna) tellen niet los
+  volatile bool learned_ = false;
+  uint8_t learnedMsg_[4] = {};             // soort (0 CC, 1 noot, 2 bend, 3 NRPN, 4 kanaal-AT, 5 poly-AT, 6 program), kanaal, nummer (NRPN: MSB en LSB)
+  uint8_t learnedLen_ = 3;
+  int16_t learnHeld_ = -1;                 // LEARN 3: de ingedrukte noot die nog wacht (-1 = geen); aftertouch erop gaat voor
+  uint8_t learnHeldCh_ = 0;
+  uint8_t mstatus_ = 0, mdata_[2] = {}, mcount_ = 0;
+  bool msysex_ = false;
 
-  WriteFn write_;
-  void* write_user_;
-  SaveFn save_;
-  void* save_user_;
+  WriteFn write_ = nullptr;
+  void* write_user_ = nullptr;
+  SaveFn save_ = nullptr;
+  void* save_user_ = nullptr;
 
   uint8_t rx_[640];
-  size_t rxLen_;
-  bool rxOverflow_;
-  bool pongReq_, saveReq_;
-  uint8_t dumpStage_;
-  uint16_t dumpIdx_;
-  uint16_t dumpMetaEnd_;                   // meta tot en met de laatste byte die niet 0 is (de rest stuurt de dump niet)
-  uint16_t sweep_;
-  uint32_t lastCells_, lastStats_;
-  bool timeInit_;
+  size_t rxLen_ = 0;
+  bool rxOverflow_ = false;
+  bool pongReq_ = false, saveReq_ = false;
+  uint8_t dumpStage_ = 0;
+  uint16_t dumpIdx_ = 0;
+  uint16_t dumpMetaEnd_ = 0;               // meta tot en met de laatste byte die niet 0 is (de rest stuurt de dump niet)
+  uint16_t sweep_ = 0;
+  uint32_t lastCells_ = 0, lastStats_ = 0;
+  bool timeInit_ = false;
 };
 
 }  // namespace ng
