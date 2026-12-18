@@ -189,9 +189,15 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   (1,1 % per stem). VCA (`*`): audio 50731, c-smooth 46452 (0,11 % per stem), c-step 27321 (0,6 % per stem). Lfo+map per sample kost
   ~60 cycli per stem per sample, de `slide` die ervoor in de plaats komt ~50 (een deling per sample): de ruil is bijna een op een, omdat
   de blokuitvoering per-sample-rekenen al goedkoop maakt. Bij de ladder kost `SetFreq` met een cutoff die per sample verandert ~120
-  cycli per sample, in beide varianten. Conclusie: een algemeen k-rate-domein loont niet voor gewone modulatie. Waar nog winst zit, als het ooit nodig is: een goedkopere
-  smoother (lineaire ramp per blok, geschat ~0,5 % per pad, niet gemeten), een c-rate-ingang op de DSP-node zelf (`SetFreq` een keer per
-  blok, zoals c-step: ~1,1 % per ladder, met trapjes in de coefficienten op 1 kHz), of lange control-ketens voor een smoother.
+  cycli per sample, in beide varianten.
+  Lineaire ramp als smoother (*c-ramp*: knob nieuw en vorig blok -> map, `d = t - p` in het blokdeel, per sample `p + d * r` met `*` en
+  `+`; r = adc 1, de ramp zelf kost dan niets), zelfde meting (andere build, audio/c-smooth/c-step binnen 0,1 % gelijk): ladder 348619
+  (0,41 % per stem minder dan audio), VCA 33771 (0,44 % per stem). Het `*`+`+`-paar kost ~16 cycli per stem per sample. Een echte
+  ramp-kernel (`y += stap`) in het prototype van de bench: 4,1 cycli per sample, tegenover 30,6 voor de slide-kernel (zelfde VM).
+  Een ramp-node zou dus ~0,5 % per pad schelen (geschat, dicht bij c-step bij de VCA). Bij de ladder blijft `SetFreq` per sample de
+  grootste post; alleen een c-rate-ingang op de DSP-node zelf (`SetFreq` een keer per blok, zoals c-step: ~1,1 % per ladder, met
+  trapjes in de coefficienten op 1 kHz) haalt die weg. Samengevat: met `slide` levert c-rate bijna niets op (~0,1 % per pad), met een
+  ramp ~0,4..0,5 % per pad, met een c-rate-ingang op de DSP-node ~1 %. Nog niet besloten of het gebouwd wordt.
 
 ## 5. Bytecode en protocol
 
