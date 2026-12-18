@@ -1,5 +1,8 @@
-"""Seriele verbinding met de MCU: leest in een eigen thread, levert events via een queue."""
+"""Seriele verbinding met de MCU: leest in een eigen thread, levert events via een queue.
+Ook de PC-host (platform/pc): dezelfde bytes over TCP; zijn 'poort' heet tcp:<adres>:<poort>."""
+import os
 import queue
+import socket
 import threading
 
 import protocol as proto
@@ -12,27 +15,83 @@ except ImportError:                     # de rest van de code blijft importeerba
     list_ports = None
 
 
+# de PC-host: standaard op deze computer; DAISYVIZZ_PC_HOST=adres:poort kiest een andere
+PC_HOST = os.environ.get("DAISYVIZZ_PC_HOST", "127.0.0.1:5876")
+
+
+def _split_addr(addr):
+    host, _, port = addr.rpartition(":")
+    return host or "127.0.0.1", int(port)
+
+
+def pc_host_running(addr=None, timeout=0.05):
+    """True als er een PC-host luistert. Hij accepteert een editor tegelijk en sluit een tweede verbinding meteen, dus
+    kijken stoort een verbonden editor niet."""
+    try:
+        with socket.create_connection(_split_addr(addr or PC_HOST), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def list_port_names():
-    return [p.device for p in list_ports.comports()] if list_ports else []
+    return [dev for dev, _ in list_port_labels()]
 
 
 def list_port_labels():
-    """[(apparaatnaam, tekst voor de lijst)]; USB-poorten (zoals de Daisy) staan vooraan."""
-    if not list_ports:
-        return []
+    """[(apparaatnaam, tekst voor de lijst)]; USB-poorten (zoals de Daisy) staan vooraan, een draaiende PC-host achteraan."""
     out = []
-    for p in list_ports.comports():
+    for p in (list_ports.comports() if list_ports else []):
         desc = (p.description or "").strip()
         usb = p.vid is not None or "usb" in desc.lower()
         out.append((0 if usb else 1, p.device, f"{p.device} - {desc}" if desc and desc != "n/a" else p.device))
     out.sort(key=lambda t: (t[0], t[1]))
-    return [(dev, label) for _, dev, label in out]
+    ports = [(dev, label) for _, dev, label in out]
+    if pc_host_running():
+        ports.append((f"tcp:{PC_HOST}", f"tcp:{PC_HOST} - PC-host"))
+    return ports
+
+
+class SocketSer:
+    """TCP met dezelfde read/write/close als pyserial, voor de PC-host."""
+
+    def __init__(self, addr, timeout=0.05):
+        try:
+            self.sock = socket.create_connection(_split_addr(addr), timeout=2.0)
+        except (OSError, ValueError) as e:
+            raise RuntimeError(f"geen PC-host op {addr} ({e}); start platform/pc/daisyvizz-host") from e
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.sock.settimeout(timeout)
+        # de host sluit een tweede verbinding meteen: merk dat hier, niet pas bij de eerste PING
+        try:
+            if self.sock.recv(1, socket.MSG_PEEK) == b"":
+                self.sock.close()
+                raise RuntimeError(f"de PC-host op {addr} heeft al een editor")
+        except socket.timeout:
+            pass
+
+    def read(self, n):
+        try:
+            data = self.sock.recv(n)
+        except socket.timeout:
+            return b""
+        if not data:
+            raise ConnectionError("de PC-host sloot de verbinding")
+        return data
+
+    def write(self, data):
+        self.sock.sendall(data)
+
+    def close(self):
+        self.sock.close()
 
 
 class SerialLink:
     """`ser` is een pyserial-achtig object (read/write/close); standaard wordt serial.Serial geopend."""
 
     def __init__(self, port=None, baud=None, ser=None):
+        if ser is None and str(port).startswith("tcp:"):
+            ser = SocketSer(str(port)[4:])
         if ser is None:
             if serial is None:
                 raise RuntimeError("pyserial ontbreekt: pip install pyserial")

@@ -15,6 +15,7 @@ oriëntatie en verwijst naar de bron.
 | Bibliotheken | de originele libDaisy en DaisySP van Electro-Smith; DaisySP (optioneel, `-DNG_DAISYSP`) vanaf master, niet de tag v1.0.0 (`LadderFilter`, `PitchShifter::Process(const float&)`) |
 | Programma | zonder DaisySP in de interne flash (128 kB, `APP_TYPE = BOOT_NONE`). Met DaisySP is de code ca. 160 kB: via de Daisy-bootloader uit het SRAM (`APP_TYPE = BOOT_SRAM`) met `core/STM32H750IB_sram_bss.lds` (libDaisy's `STM32H750IB_sram.lds` met `.bss` in het SRAM, want de statische data is groter dan het DTCM) |
 | Editor | Python 3 met Dear PyGui (`editor/`); compiler en protocol hebben geen GUI-afhankelijkheden |
+| PC-host | `platform/pc/`: dezelfde kern als programma op de PC (Windows, macOS, Linux), om zonder Seed te patchen en te luisteren. Editor via TCP (`127.0.0.1:5876`, in de poortlijst als "PC-host"), geluidskaart via miniaudio (2 in/2 uit op kanaal 0/1), SAVE naar een bestand (`FlashStore`), standaard dezelfde poolgroottes als de Seed. Nog geen MIDI. Geen ander protocol: wat op de PC-host werkt, werkt (qua protocol en geheugen) ook op de Seed. De cpu-meter meet de PC, niet de Seed |
 
 Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder DaisySP); draaien op een echte Daisy is **nog niet getest** (zie `core/README.md`).
 
@@ -50,7 +51,10 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   gebeurt in de **hoofdlus, vóór de wissel**. De wissel is een enkele schrijfactie (`active_`).
 - **Programmawissel:** er zijn twee programmabuffers (bytecode en voorbereid programma). Patchen mag geen stilte of klik geven; de toestand
   van wat blijft (fase, filters, delay-inhoud, buffers) blijft behouden.
-- Aanname: `process()` en de hoofdlus draaien op dezelfde kern (Daisy). Verandert dat, dan moet het vrijgeven van geheugen anders.
+- Aanname: `process()` en de hoofdlus draaien nooit tegelijk (Daisy: een kern, de audio onderbreekt de hoofdlus). Daar rusten de
+  programmawissel en het vrijgeven van geheugen op. De PC-host (`platform/pc`) heeft echte draden op meerdere kernen en houdt de aanname
+  waar met een mutex: de audio per blok, de hoofdlus per ronde (`host.loop`), beide kort. Een andere firmware met meerdere kernen moet
+  hetzelfde doen. De profiler (`profileSample()`) mag wel tegelijk draaien, zoals de timer-interrupt op de Daisy.
 - Een feedbacklus moet een `z` bevatten (precies een sample vertraging); de uitvoering is per sample.
 - **Blokdeel:** wat binnen een blok niet kan veranderen, draait maar een keer per blok, voor de samples (`control_rate()` in de compiler,
   `clen_`/`dctl_` in de kern). Bronnen: bedieningsboxen, `const`, MIDI-waarden (die komen tussen de blokken binnen), `samplerate`, `blocksize`;
@@ -241,6 +245,7 @@ python3 test/test_subfiles.py     # projectmappen en subpatches als bestand
 python3 test/test_canvas.py       # canvas-logica
 python3 test/test_editor_smoke.py # editor zonder echte GUI
 python3 test/test_textmode.py     # code editor: lezen, schrijven, heen-en-terug (zelfde uid's en MCU-programma)
+python3 test/test_pchost.py       # PC-host: het echte programma via TCP (PONG, programma, WAV, SAVE en herstart), g++
 ```
 
 DaisySP staat in `$DAISYSP_DIR` of naast deze repository. Zonder `arm-none-eabi-g++` slaat de geheugentest zichzelf over; draai hem

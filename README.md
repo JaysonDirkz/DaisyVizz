@@ -10,6 +10,7 @@ delay/looper/granular) zijn ook nodes als je firmware met `-DNG_DAISYSP` gebouwd
 ## Mappen
 - `core/`: de bibliotheek (`NodeGraph.h/.cpp`; `ng_types.h` is gegenereerd). Integratie: [core/README.md](core/README.md)
 - `core/NodeGraphHost.h`: optionele hulpjes rond de graph, zonder libDaisy (audio met overbelastingsmodi, MIDI per blok, opslaan in twee vakken)
+- `platform/pc/`: de PC-host, de kern als programma op de PC (geluidskaart, editor via TCP): zie [platform/pc/README.md](platform/pc/README.md)
 - `platform/daisy/`: alleen voor Daisy-firmware (gewone libDaisy): `DaisyMidiUart.h`, UART-MIDI per audioblok voor `ng::Host`
 - `examples/seed_basic/`: volledig libDaisy-voorbeeld (USB-CDC, UART-MIDI, QSPI-opslag)
 - `shared/nodes.json`: de enige definitie van nodetypes, protocol-ID's, limieten, aantal I/O en foutcodes
@@ -23,7 +24,7 @@ delay/looper/granular) zijn ook nodes als je firmware met `-DNG_DAISYSP` gebouwd
 - `editor/compiler.py`: graph, volgorde en feedback-analyse, celindeling (`Device`) en de berichten naar de MCU; verzamelt alleen,
   de code staat in `nodespec.py`, `graph.py`, `device.py`, `devcompile.py`, `adopt.py`, `devcommon.py` en `patchpack.py`
 - `editor/textmode.py`: de code editor zonder GUI; verzamelt alleen, de code staat in `textparse.py`, `text2graph.py` en `graph2text.py`
-- `editor/protocol.py` (framing en berichten), `editor/link.py` (serieel)
+- `editor/protocol.py` (framing en berichten), `editor/link.py` (serieel, of TCP naar de PC-host)
 - `core/NodeGraphDaisySP.cpp/.h`: de DaisySP-objecten als nodes (alleen met `-DNG_DAISYSP`)
 - `test/`: de kern op de PC getest tegen een Python-referentie (`test_daisysp.py`: de DaisySP-nodes), canvas-logica en een smoketest van de editor
 
@@ -34,6 +35,9 @@ DaisyVizz heeft zelf geen submodules: je project levert libDaisy (en eventueel D
 2. Bouw en flash een firmware die `core/` gebruikt (bijv. `examples/seed_basic/`, of je eigen project)
 3. `cd editor && python editor.py`: staat er precies een COM-poort, dan kiest de editor die en verbindt hij na 100 ms; bij meerdere poorten kies je er een in het uitklapmenu (dat verbindt meteen)
 4. Bouwen zoals in Pure Data (zie Bediening); elke wijziging gaat na 50 ms live naar de MCU.
+
+Zonder Daisy: start de PC-host (`platform/pc/`, zie [platform/pc/README.md](platform/pc/README.md)); hij staat dan als
+`tcp:127.0.0.1:5876 - PC-host` in de poortlijst en klinkt via de geluidskaart van de PC.
 
 ### Als losse app (zonder Python)
 De editor is ook als app te bouwen met PyInstaller (`packaging/daisyvizz.spec`); de app neemt `shared/nodes.json` mee
@@ -382,6 +386,7 @@ Zie ook [SPEC.md](SPEC.md) (wat DaisyVizz moet kunnen) en [DESIGN.md](DESIGN.md)
 - `python3 test/test_subfiles.py` (zonder C++): projectmappen, subpatches als bestand, `[naam]` uit een bestand, synchroon of niet, opnieuw laden en overschrijven.
 - `python3 test/test_patchstore.py` (zonder C++): `midi.in` met vier uitgangen (cellen, draden, adopt) en de complete patch in de meta: inpakken, terughalen met subpatches/namen/formaten/learn/buffernamen, zelfde programma en toestandscellen, weigeren bij een oudere patch.
 - `python3 test/test_canvas.py`: canvas-logica, inclusief insert in draden, raakzones, de keuzelijst, de router, overlap, het rechtsklikmenu, uitklappen, herverbinden van meerdere draden en snappen op in-/uitgangen
+- `python3 test/test_pchost.py`: de PC-host als echt programma (`g++`, zonder geluidskaart): via TCP met de editorcode verbinden, PONG met de poolgroottes van de Seed, een programma sturen en de uitgang in een WAV controleren, de profiler, SAVE naar het bestand en terugladen na een herstart, een tweede editor weigeren, de poortlijst
 - `python3 test/test_editor_smoke.py`: editor-glue met een nep-dearpygui. Dit controleert niet of de echte Dear
   PyGui-aanroepen zich zo gedragen; dat blijft alleen door de editor echt te starten te zien.
 
