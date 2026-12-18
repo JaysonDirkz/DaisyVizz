@@ -180,6 +180,18 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   de zuivere met hooguit 2 ingangen 18 KB; nu 94,96 -> 95,90 % SRAM. Daarbij `smallOp` (`! ? s2ms ms2s delta sah`): vier samples per
   ronde in de lus voor ingang 0, 1,2 KB, 5..13 % sneller (`delta` 14,2 -> 12,3, `ms2s` 16,1 -> 14,8). Geprobeerd en weggelaten: `&&` en
   `latch` werden er trager van (25,9 -> 29,7 en 19,5 -> 26,0), `||` lijkt op `&&`.
+- **Control-rate-nodes (onderzocht, niet gebouwd).** Vraag: wat levert het op als boxen met toestand (`lfo`, `slide`, `counter`...)
+  een keer per blok rekenen in plaats van per sample? Eerlijk vergeleken: c-rate naar audio heeft smoothing nodig. Bench
+  `run.py --krate` (`seed_mch_node/bench`), 8 stemmen, bs48, cycli per blok (budget 480000): *audio* = `lfo -> map -> doel`;
+  *c-smooth* = `knob -> map` (blokdeel; de bench zet de knob elk blok op een nieuwe waarde, zoals een c-rate-lfo) `-> slide 48 -> doel`,
+  plus wat 8 x lfo+map een keer per blok kosten (3300, gemeten met een `process()` van 1 sample min een lege); *c-step* = zonder slide
+  (trapjes per blok, ter vergelijking). Ladder-cutoff: audio 364264, c-smooth 359598 (0,12 % cpu per stem minder), c-step 322251
+  (1,1 % per stem). VCA (`*`): audio 50731, c-smooth 46452 (0,11 % per stem), c-step 27321 (0,6 % per stem). Lfo+map per sample kost
+  ~60 cycli per stem per sample, de `slide` die ervoor in de plaats komt ~50 (een deling per sample): de ruil is bijna een op een, omdat
+  de blokuitvoering per-sample-rekenen al goedkoop maakt. Bij de ladder kost `SetFreq` met een cutoff die per sample verandert ~120
+  cycli per sample, in beide varianten. Conclusie: een algemeen k-rate-domein loont niet voor gewone modulatie. Waar nog winst zit, als het ooit nodig is: een goedkopere
+  smoother (lineaire ramp per blok, geschat ~0,5 % per pad, niet gemeten), een c-rate-ingang op de DSP-node zelf (`SetFreq` een keer per
+  blok, zoals c-step: ~1,1 % per ladder, met trapjes in de coefficienten op 1 kHz), of lange control-ketens voor een smoother.
 
 ## 5. Bytecode en protocol
 
