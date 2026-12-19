@@ -23,6 +23,10 @@ class EditorDraw:
         v = self.view_value(uid)
         return "-" if v is None else f"{v:.3f}"
 
+    def block_rate(self, uid):
+        """True als de box in de laatste compilatie block-rate is (het blokdeel: een keer per tick)."""
+        return bool(self.compiled) and self.cv.fid(uid) in self.compiled.ctrl
+
     # ---- tekenen -----------------------------------------------------------------------
     def draw(self):
         cv, now, z = self.cv, time.time(), self.zoom
@@ -44,14 +48,15 @@ class EditorDraw:
         for link, route in cv.wire_shapes().items():          # draden om de boxes heen: ronde bochten, boogjes bij kruisingen
             sel = link in cv.sel_links
             blk = link in cv.graph.block_delays
-            col = SEL if sel else (BLOCK_WIRE if blk else (ORANGE if link in delayed else WIRE))
+            rate = self.block_rate(link[0])                   # block-rate bron: een dunnere draad in een eigen kleur
+            col = SEL if sel else (BLOCK_WIRE if blk else (ORANGE if link in delayed else (RATE_WIRE if rate else WIRE)))
             pts = [P(q) for q in route]
             if blk:                                           # blokvertraging: lange streepjes, dikker
                 self._dashed_poly(pts, col, on=10.0, off=4.0, z=z, thick=(3.0 if sel else 2.5) * z)
             elif link in delayed:
                 self._dashed_poly(pts, col, z=z, thick=1.5 * z)
             else:
-                dpg.draw_polyline(pts, color=col, thickness=(2.5 if sel else 1.5) * z, parent="canvas")
+                dpg.draw_polyline(pts, color=col, thickness=(2.5 if sel else (1.0 if rate else 1.5)) * z, parent="canvas")
 
         pulse = 0.5 + 0.5 * math.sin(now * 2 * math.pi * 1.5)  # MIDI-learn: de box knippert
         for uid in sorted(cv.graph.nodes):
@@ -61,9 +66,10 @@ class EditorDraw:
             io = cv.io_kind(uid)                              # audio/MIDI/geleerd: eigen kleur, ook als hij geselecteerd is
             learning = self.learning_here(uid)
             out_of_sync = self.sub_status.get(cv.sub_label(uid)) in subfiles.OUT_OF_SYNC
-            line = RED if bad else (SEL if selected else (SYNC if out_of_sync else IO_LINE.get(io, BOX_LINE)))
+            rate = self.block_rate(uid)                       # block-rate: eigen kleur (in-/uitgangen houden hun eigen kleur)
+            line = RED if bad else (SEL if selected else (SYNC if out_of_sync else IO_LINE.get(io, RATE_LINE if rate else BOX_LINE)))
             col = RED if bad else (SEL if selected else TEXT)
-            fill = IO_FILL.get(io, BOX_SEL_FILL if selected else BOX_FILL)
+            fill = IO_FILL.get(io, BOX_SEL_FILL if selected else (RATE_FILL if rate else BOX_FILL))
             if learning:
                 fill = tuple(round(a + (b - a) * pulse) for a, b in zip(LEARN_A, LEARN_B))
                 line = IO_LINE["learned"]

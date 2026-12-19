@@ -872,7 +872,9 @@ class Compiled:
     views: dict = field(default_factory=dict)     # uid van een getalbox -> cel die hij toont
     chan: dict = field(default_factory=dict)      # uid -> cellen van alle kanalen van de box (een cel voor gewone boxes)
     ctrl_len: int = 0                             # bytes aan het begin van het programma die een keer per blok draaien
-    ctrl: set = field(default_factory=set)        # de boxen in dat blokdeel
+    ctrl: set = field(default_factory=set)        # de boxen in dat blokdeel (block-rate)
+    ctrl_legacy: set = field(default_factory=set) # het blokdeel met de regels van voor block-rate (alleen pure bewerkingen)
+    rate_changed: list = field(default_factory=list)   # typen van boxen die nu per tick rekenen en met de oude regels per sample
 
     owner: dict = field(default_factory=dict)     # box in een subpatch -> patcher-box op het hoogste niveau
     delay_wires: dict = field(default_factory=dict)   # id(graph) -> draden in die (sub)graph die bij een vertraagde draad horen

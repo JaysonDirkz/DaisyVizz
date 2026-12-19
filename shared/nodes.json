@@ -766,7 +766,7 @@
      "doc": "signaal dat een sample vertraagd wordt"
     }
    ],
-   "doc": "een sample vertraging; maakt feedback expliciet",
+   "doc": "een sample vertraging (op block-rate: een tick); maakt feedback expliciet",
    "out": "de waarde van in van een sample eerder"
   },
   {
@@ -828,7 +828,7 @@
     }
    ],
    "state": 1,
-   "doc": "telt per sample inc op en geeft meteen de nieuwe stand; begint op min, blijft binnen min..max (max exclusief) en begint dan opnieuw bij min; reset > 0 zet hem op min",
+   "doc": "telt per sample inc op (op block-rate: per tick) en geeft meteen de nieuwe stand; begint op min, blijft binnen min..max (max exclusief) en begint dan opnieuw bij min; reset > 0 zet hem op min",
    "out": "de stand van de teller, binnen min..max (max exclusief)"
   },
   {
@@ -855,7 +855,7 @@
     }
    ],
    "state": 1,
-   "doc": "telt in op bij de som, begrensd op lo..hi",
+   "doc": "telt in op bij de som (per sample, op block-rate per tick), begrensd op lo..hi",
    "out": "de som van alle in, begrensd tot lo..hi"
   },
   {
@@ -1706,8 +1706,8 @@
    "widget": "trigger",
    "inputs": [],
    "state": 2,
-   "doc": "knop: een klik geeft een puls van een sample (0, 1, 0); slepen verplaatst de box",
-   "out": "1 gedurende een sample na een klik, anders 0"
+   "doc": "knop: een klik geeft een puls van een tick (block-rate, ~1 ms); slepen verplaatst de box",
+   "out": "1 gedurende een tick na een klik, anders 0"
   },
   {
    "id": 83,

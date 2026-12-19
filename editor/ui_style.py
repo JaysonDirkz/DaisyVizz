@@ -151,6 +151,9 @@ PALETTES = {
         "GRAY": (120, 120, 120, 255),            # bijschriften op het canvas
         "ORANGE": (222, 125, 0, 255),            # draad met een sample vertraging (feedback)
         "BLOCK_WIRE": (0, 150, 190, 255),        # draad met blokvertraging
+        "RATE_FILL": (240, 236, 222, 255),          # block-rate box (een keer per tick, ~1 ms)
+        "RATE_LINE": (140, 116, 64, 255),           # rand van een block-rate box
+        "RATE_WIRE": (150, 126, 72, 255),          # block-rate draad (dunner)
         "GUIDE": (255, 64, 160, 130),            # doorzichtige uitlijnlijn bij het slepen
         "RUBBER": (46, 108, 232, 40),
         "GREEN": (36, 168, 82, 255),
@@ -175,6 +178,9 @@ PALETTES = {
         "GRAY": (150, 152, 158, 255),
         "ORANGE": (245, 155, 45, 255),
         "BLOCK_WIRE": (40, 190, 230, 255),
+        "RATE_FILL": (66, 62, 50, 255),
+        "RATE_LINE": (196, 170, 110, 255),
+        "RATE_WIRE": (180, 156, 100, 255),
         "GUIDE": (255, 90, 180, 150),
         "RUBBER": (96, 156, 255, 50),
         "GREEN": (70, 205, 115, 255),
@@ -198,6 +204,9 @@ PALETTES = {
         "GRAY": (132, 116, 84, 255),
         "ORANGE": (215, 110, 0, 255),
         "BLOCK_WIRE": (0, 140, 180, 255),
+        "RATE_FILL": (228, 234, 246, 255),
+        "RATE_LINE": (84, 104, 160, 255),
+        "RATE_WIRE": (90, 110, 170, 255),
         "GUIDE": (255, 64, 160, 130),
         "RUBBER": (46, 108, 232, 40),
         "GREEN": (36, 150, 70, 255),
@@ -221,6 +230,9 @@ PALETTES = {
         "GRAY": (80, 140, 95, 255),
         "ORANGE": (245, 155, 45, 255),
         "BLOCK_WIRE": (40, 190, 230, 255),
+        "RATE_FILL": (40, 36, 14, 255),
+        "RATE_LINE": (210, 180, 70, 255),
+        "RATE_WIRE": (200, 170, 60, 255),
         "GUIDE": (255, 90, 180, 150),
         "RUBBER": (90, 200, 255, 50),
         "GREEN": (150, 255, 120, 255),

@@ -338,6 +338,8 @@ def test_buffers(h):
     g = Graph()
     g.add_node("buffer", ["smp", 4800])
     cnt = g.add_node("counter", [0, 4800])
+    # per sample tellen: inc uit een audio-rate box (phasor 0 + 1); met alleen constanten is een counter block-rate
+    one = g.add_node("+", [1]); g.connect(g.add_node("phasor", [0]), one, 0); g.connect(one, cnt, 0)
     o = g.add_node("osc", [300])
     w = g.add_node("write", ["smp"])
     g.connect(cnt, w, 0); g.connect(o, w, 1)

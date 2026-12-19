@@ -52,11 +52,34 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   van wat blijft (fase, filters, delay-inhoud, buffers) blijft behouden.
 - Aanname: `process()` en de hoofdlus draaien op dezelfde kern (Daisy). Verandert dat, dan moet het vrijgeven van geheugen anders.
 - Een feedbacklus moet een `z` bevatten (precies een sample vertraging); de uitvoering is per sample.
-- **Blokdeel:** wat binnen een blok niet kan veranderen, draait maar een keer per blok, voor de samples (`control_rate()` in de compiler,
-  `clen_`/`dctl_` in de kern). Bronnen: bedieningsboxen, `const`, MIDI-waarden (die komen tussen de blokken binnen), `samplerate`, `blocksize`;
-  daarop pure bewerkingen zonder toestand (rekenen, vergelijken, `map`, omrekeningen, `num`) en `read`/`write` op een buffer die
-  alleen vanuit het blokdeel beschreven wordt. Een draad in een lus of met vertraging maakt een box per sample, net als toestand
-  (`slide`, `phasor`, DaisySP), audio en `trigger`. Een wijziging van een bedieningswaarde komt zo pas bij het volgende blok aan (1 ms).
+- **Block-rate (blokdeel):** een tweede samplerate naast de audio: een tick van ~1 ms (nu: elk blok van 48), voor de samples
+  (`control_rate()` in de compiler, `clen_`/`dctl_` in de kern). Een box in het blokdeel rekent een keer per tick, met de regels van
+  die rate: een puls duurt een tick, `counter`/`acc` tellen een keer per tick op, `delta`/`change` vergelijken met de vorige tick,
+  `z` is een tick vertraging. Een wijziging van een bedieningswaarde komt zo pas bij de volgende tick aan.
+  - **Bronnen:** bedieningsboxen (ook `trigger`: de puls duurt een tick), `const`, MIDI-waarden (die komen tussen de blokken binnen),
+    `samplerate`, `blocksize`.
+  - **De rate volgt de ingangen** (zoals Max/Pd/Reaktor): een box waarvan alle ingangen block-rate zijn (via een gewone, niet
+    vertraagde draad: een lus blijft per sample) is zelf block-rate. Dat geldt voor pure bewerkingen (`CTRL_PURE`), voor boxen met
+    toestand die op hun ingangen reageren (`CTRL_EVENT`: `counter`, `acc`, `sah`, `latch`, `delta`, `change`, `posdelta`, `negdelta`,
+    `z`), voor de MIDI-uit-boxen, en voor `read`/`write` op een buffer die alleen vanuit het
+    blokdeel beschreven wordt. Eén audio-rate ingang en de box is sample-rate: er wordt nooit stilletjes gedownsampled. Een box
+    zonder aangesloten ingangen (alleen constanten) is ook block-rate: een `counter` die per sample moet tellen (bijv. als schrijfindex)
+    krijgt een audio-rate ingang of wordt geforceerd.
+  - **Altijd sample-rate** (tenzij geforceerd, zie hieronder): wat op samples loopt of audio maakt: `adc`, `dac`, `phasor`, `lfo`, `noise`,
+    `ticks`, `slide` (de smoother van block naar audio), `meter`, delays, en alle DaisySP-nodes (gestart op de audio-samplerate; niet
+    forceerbaar).
+  - **Block → audio:** de waarde blijft de hele tick staan (trapjes); smoothing is een box (`slide`).
+  - **Gepland, nog niet gebouwd:** (2) per box block- of sample-rate forceren (bewaard in de patch); een geforceerde block-rate box met
+    een audio-ingang neemt de laatste sample van de tick. MIDI in en uit zijn per definitie block-rate en niet naar sample-rate te
+    schakelen: `midi.in` geeft dan een bericht per tick (meer berichten in een tick wachten in de ring van 64), MIDI-uit-boxen met een
+    audio-ingang nemen de laatste sample. (3) Tijd in het blokdeel: `phasor`/`lfo`/`slide` rekenen geforceerd met de tickduur en
+    `samplerate` geeft daar de tickrate. Een tick van ~1 ms los van de blokgrootte (elk blok als het blok >= 1 ms is, anders elke k blokken),
+    zie `projects/seed_mch_node` en de control routine. Een nieuwe protocolversie zodra de kern verandert.
+  - **Editor:** block-rate boxen en draden hebben een eigen kleur. Een patch die met de oude regels bewaard is (zonder `"rates": 1`),
+    meldt bij het laden welke boxen nu van rate veranderen (bijv. een `counter` op `midi.gate` telt nu per tick in plaats van per sample).
+  - Waarom: gemeten (bench `--krate`/`--seq`, zie hieronder): modulatie met smoothing wint weinig, sequencer-logica zonder smoother veel.
+    Een automatische "exacte" versie (alleen wat per tick hetzelfde geeft als per sample) bleek niet te kunnen: `counter`/`acc` tellen
+    per sample op en `delta`/`change` geven pulsen van een sample, dus dan kwam bijna niets in het blokdeel.
 - **Profiler (cpu per box), steekproeven:** `runSample<true>` zet voor elke instructie haar nummer in `cur_` (in `process()` maar tussen
   de instructies: `kCurRest`, erbuiten `kCurIdle`); `runSample<false>` is de gewone lus, dus uit kost hij niets. Een timer van de firmware
   (`setProfiler`, hogere prioriteit dan de audio, een frequentie die geen veelvoud van de bloksnelheid is) roept `profileSample()` aan,
@@ -197,7 +220,12 @@ Een complete firmware linkt met libDaisy (`examples/seed_basic`, met en zonder D
   Een ramp-node zou dus ~0,5 % per pad schelen (geschat, dicht bij c-step bij de VCA). Bij de ladder blijft `SetFreq` per sample de
   grootste post; alleen een c-rate-ingang op de DSP-node zelf (`SetFreq` een keer per blok, zoals c-step: ~1,1 % per ladder, met
   trapjes in de coefficienten op 1 kHz) haalt die weg. Samengevat: met `slide` levert c-rate bijna niets op (~0,1 % per pad), met een
-  ramp ~0,4..0,5 % per pad, met een c-rate-ingang op de DSP-node ~1 %. Nog niet besloten of het gebouwd wordt.
+  ramp ~0,4..0,5 % per pad, met een c-rate-ingang op de DSP-node ~1 %.
+  Sequencer (bench `--seq`, `seed_mch_node/sequencer/sequencer.json`): de metro (phasor) maakt alles erachter per sample (61 van de
+  176 instructies). Nagebootst met een block-rate metro (een knob die de bench in tempo aan/uit zet) en de boxen met toestand erachter
+  in het blokdeel (16 per sample over): 78044 -> 45307 + 1448 (de metro zelf een keer per blok) cycli per blok, 16,3 -> 9,7 % cpu.
+  Geen smoother nodig (stappen zijn de bedoeling), dus de volle winst. Daarom gekozen voor block-rate als tweede samplerate (zie
+  Block-rate in sectie 4).
 
 ## 5. Bytecode en protocol
 

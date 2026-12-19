@@ -42,11 +42,11 @@ Nodes met *(editor)* bestaan alleen in de editor; de MCU ziet hun inhoud als gew
 | `fold` |  | in, lo = 0, hi = 1 | spiegelt in heen en weer tussen lo en hi |
 | `map` |  | in, inlo = 0, inhi = 1, outlo = 0, outhi = 1 | schaalt in van inlo..inhi naar outlo..outhi (zonder begrenzing) |
 | `slide` |  | in, up = 1, down = 1 | loopt naar in toe: omhoog met vertraging up, omlaag met vertraging down (1 = direct) |
-| `z` |  | in | een sample vertraging; maakt feedback expliciet |
+| `z` |  | in | een sample vertraging (op block-rate: een tick); maakt feedback expliciet |
 | `delta` |  | in | in minus de vorige waarde van in |
 | `change` |  | in | +1 als in steeg, -1 als in daalde, anders 0 |
-| `counter` |  | inc, min = 0, max = 16, reset | telt per sample inc op en geeft meteen de nieuwe stand; begint op min, blijft binnen min..max (max exclusief) en begint dan opnieuw bij min; reset > 0 zet hem op min |
-| `acc` |  | in, lo = 0, hi = 1 | telt in op bij de som, begrensd op lo..hi |
+| `counter` |  | inc, min = 0, max = 16, reset | telt per sample inc op (op block-rate: per tick) en geeft meteen de nieuwe stand; begint op min, blijft binnen min..max (max exclusief) en begint dan opnieuw bij min; reset > 0 zet hem op min |
+| `acc` |  | in, lo = 0, hi = 1 | telt in op bij de som (per sample, op block-rate per tick), begrensd op lo..hi |
 | `latch` |  | in, trig | neemt in over bij een stijgende flank van trig, en houdt die vast |
 | `phasor` |  | freq = 1 | ramp 0..1 met freq Hz |
 | `lfo` |  | freq = 1 | driehoek 0..1 met freq Hz |
@@ -91,7 +91,7 @@ Nodes met *(editor)* bestaan alleen in de editor; de MCU ziet hun inhoud als gew
 | `midi.nrpnout` |  | v, ch = 0, num = 0, bits = 14 | stuurt NRPN num op kanaal ch als de waarde verandert (CC 99/98 parameter, CC 6/38 waarde); geeft v door. Bij een volle MIDI-uitgang wacht hij tot er ruimte is (de groep wordt nooit half verstuurd). |
 | `knob` | `potmeter`, `dial` | min = 0, max = 1 | draaiknop (potmeter) met eigen grenzen: een constante die je instelt door verticaal over de knop te slepen (Shift = fijn); de kop verplaatst de box |
 | `toggle` |  |  | schakelaar: een klik zet hem aan (1) of uit (0); slepen verplaatst de box |
-| `trigger` | `bang`, `button` |  | knop: een klik geeft een puls van een sample (0, 1, 0); slepen verplaatst de box |
+| `trigger` | `bang`, `button` |  | knop: een klik geeft een puls van een tick (block-rate, ~1 ms); slepen verplaatst de box |
 | `numbox` |  |  | getalbox als invoer: sleep verticaal over het getal om de waarde te veranderen (Shift = fijn), of kies hem en typ een getal + Enter; het driehoekje links verplaatst de box |
 | `meter` | `vu` | in | VU-meter: verticale balk met de piek van het signaal (valt in ongeveer 0,3 s terug); geen uitgang |
 | `midi.sysexoutbuf` |  | gate | stuurt de buffer naam als sysex (F0 ... F7): elk element is een byte (afgerond, begrensd op 0..127), tot de eerste negatieve waarde of het eind van de buffer (hooguit 254 bytes). modus flank (standaard): als gate boven 0 komt; steeds: zolang gate boven 0 is; verandering: de eerste helft van de buffer is het bericht (negatief = 0), de tweede helft houdt hij als kopie van het laatst verstuurde bij, en hij verstuurt (zolang gate boven 0 is) als een byte verandert. Bij een volle MIDI-uitgang wacht hij tot het hele bericht past; geeft gate door. |

@@ -28,7 +28,7 @@ class EditorFiles:
             if subfiles.is_project(path):
                 left = subfiles.save_all(self.cv.root, subfiles.sub_dir(path))   # eerst: zet "synced" in de patch
             with open(path, "w", encoding="utf-8") as f:
-                json.dump(dict(self.cv.root.to_dict(), update_hz=self.update_hz), f, indent=1)
+                json.dump(dict(self.cv.root.to_dict(), update_hz=self.update_hz, rates=1), f, indent=1)   # rates: block-rate-regels
         except OSError as e:
             self.set_msg(f"opslaan mislukt: {e}")
             return False
@@ -142,6 +142,7 @@ class EditorFiles:
             pass
         dpg.set_value(self.update_input, self.update_hz)
         self.cv.set_graph(g)
+        self.rate_check = data.get("rates") is None     # bewaard met de regels van voor block-rate: na het compileren melden wat verandert
         self.cur_path, self._saved_snapshot = path, self._snapshot()
         self.set_project(path)
         self.cv.fix_overlaps()                  # na de momentopname: verschoven boxes tellen als niet opgeslagen (Ctrl+Z zet terug)

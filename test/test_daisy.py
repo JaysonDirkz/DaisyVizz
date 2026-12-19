@@ -1168,14 +1168,16 @@ def test_gui_widgets():
     g.nodes[tr]["hits"] = 12345                                   # een klik
     h.send_all(dev.frames(dev.compile(g)))
     out = h.run(5)
-    ok("trigger: een sample 1, daarna 0", out[4] == [1.0, 0.0, 0.0, 0.0, 0.0], str(out[4]))
+    ok("trigger: block-rate, een tick (het hele blok) 1", out[4] == [1.0] * 5, str(out[4]))
+    out = h.run(3)
+    ok("trigger: de tick erna 0", out[4] == [0.0] * 3, str(out[4]))
     h.send_all(dev.frames(dev.compile(g)))
     out = h.run(3)
     ok("trigger: zelfde stand geeft geen nieuwe puls", out[4] == [0.0] * 3, str(out[4]))
     g.nodes[tr]["hits"] = 12346
     h.send_all(dev.frames(dev.compile(g)))
     out = h.run(2)
-    ok("trigger: volgende klik weer een puls", out[4] == [1.0, 0.0], str(out[4]))
+    ok("trigger: volgende klik weer een puls", out[4] == [1.0, 1.0] and h.run(2)[4] == [0.0, 0.0], str(out[4]))
     t2 = g.add_node("trigger", [], (400, 0)); g.nodes[t2]["hits"] = 777       # nieuwe box met een teller: geen puls bij het maken
     g.connect(t2, g.add_node("dac", [5], (400, 200)), 0)
     g.nodes[tg]["val"] = 0.0
@@ -1224,7 +1226,7 @@ def test_widget_learn():
     last = [o[-1] for o in out[:9]]
     ok("learn CC 74 -> knob 0..10: 10", last[0] == 10.0, str(last))
     ok("learn noot 60 -> toggle aan", last[1] == 1.0, str(last))
-    ok("learn noot 61 -> trigger: een sample 1", out[2] == [1.0, 0.0, 0.0], str(out[2]))
+    ok("learn noot 61 -> trigger: een tick 1", out[2] == [1.0, 1.0, 1.0], str(out[2]))
     ok("learn program change -> numbox 5", last[3] == 5.0, str(last))
     ok("learn bend -> slider 0..1", close(last[4], 12288 / 16383, 1e-6), str(last))
     ok("learn velocity noot 50 -> knob 0..127: 64", close(last[5], 64.0, 1e-4), str(last))
@@ -1236,14 +1238,14 @@ def test_widget_learn():
     h.cmd("MIDI 144 60 80"); out = h.run(2)
     ok("toggle: opnieuw indrukken zet hem uit", out[1] == [0.0, 0.0], str(out[1]))
     h.cmd("MIDI 144 61 0"); h.run(1); h.cmd("MIDI 144 61 70"); out = h.run(2)
-    ok("trigger: volgende aanslag weer een puls", out[2] == [1.0, 0.0], str(out[2]))
+    ok("trigger: volgende aanslag weer een puls", out[2] == [1.0, 1.0], str(out[2]))
     h.cmd("MIDI 146 51 127"); h.cmd("MIDI 128 51 0"); out = h.run(1)
     ok("velocity: een andere noot verandert niets", close(out[5][-1], 64.0, 1e-4), str(out[5]))
     # de editor klikt de trigger zelf: dat werkt nog naast de MIDI-teller
     g.nodes[us[2]]["hits"] = 99
     h.send_all(dev.frames(dev.compile(g)))
     out = h.run(2)
-    ok("trigger: klik in de editor naast MIDI", out[2] == [1.0, 0.0], str(out[2]))
+    ok("trigger: klik in de editor naast MIDI", out[2] == [1.0, 1.0], str(out[2]))
     # andere grenzen: nieuwe koppeling, geen sprong
     g.nodes[us[0]]["args"] = [0, 20]
     g.nodes[us[0]]["val"] = 3.0
@@ -1667,6 +1669,57 @@ def test_block_core():
     bad(bytes([op["tmp.get"]]) + u16(11) + bytes([0xFF]) + u16(ONE), 0, "tmp.get leest een cel: BAD_ADDR")
 
 
+def test_block_rate():
+    """Block-rate: de rate volgt de ingangen, ook voor boxen met toestand; die rekenen dan een keer per tick (een blok)."""
+    from nodespec import control_rate
+    g = Graph()
+    tg = g.add_node("toggle", [], (0, 0)); g.nodes[tg]["val"] = 1.0
+    cn = g.add_node("counter", [0, 100], (0, 40)); g.connect(tg, cn, 0)               # telt 1 per tick zolang de toggle aan is
+    g.connect(cn, g.add_node("dac", [0], (0, 80)), 0)
+    kn = g.add_node("knob", [0, 10], (100, 0)); g.nodes[kn]["val"] = 2.0
+    dl = g.add_node("delta", [], (100, 40)); g.connect(kn, dl, 0)                      # verschil met de vorige tick
+    g.connect(dl, g.add_node("dac", [1], (100, 80)), 0)
+    zz = g.add_node("z", [], (200, 40)); g.connect(kn, zz, 0)                          # een tick vertraging
+    g.connect(zz, g.add_node("dac", [2], (200, 80)), 0)
+    sl = g.add_node("slide", [4, 4], (300, 40)); g.connect(kn, sl, 0)                  # loopt op samples: sample-rate
+    g.connect(sl, g.add_node("dac", [3], (300, 80)), 0)
+    ad = g.add_node("adc", [0], (400, 0))
+    ca = g.add_node("counter", [0, 100], (400, 40)); g.connect(ad, ca, 0)              # audio-ingang: sample-rate
+    g.connect(ca, g.add_node("dac", [4], (400, 80)), 0)
+    tr = g.add_node("trigger", [], (500, 0))
+    ct = g.add_node("counter", [0, 100], (500, 40)); g.connect(tr, ct, 0)               # telt 1 per klik
+    g.connect(ct, g.add_node("dac", [5], (500, 80)), 0)
+    k2 = g.add_node("knob", [0, 1], (600, 0)); g.nodes[k2]["val"] = 0.25
+    co = g.add_node("midi.ccout", [0, 7], (600, 40)); g.connect(k2, co, 0)            # MIDI uit: block-rate
+    h, dev, c = setup(g)
+    ok("block-rate: counter, delta, z, trigger, ccout op block-rate ingangen", {cn, dl, zz, tr, ct, co} <= c.ctrl, str(c.ctrl))
+    ok("sample-rate: slide en een counter op audio", not ({sl, ca} & c.ctrl), str(c.ctrl))
+    h.adc(0, [1.0])
+    out = h.run(4)
+    ok("counter telt een keer per tick", out[0] == [1.0] * 4, str(out[0]))
+    ok("counter op audio telt per sample", out[4] == [1.0, 2.0, 3.0, 4.0], str(out[4]))
+    ok("delta: eerste tick 2", out[1] == [2.0] * 4, str(out[1]))
+    ok("z: eerste tick nog 0", out[2] == [0.0] * 4, str(out[2]))
+    out = h.run(4)
+    ok("counter: tweede tick 2", out[0] == [2.0] * 4, str(out[0]))
+    ok("delta: knob gelijk, 0", out[1] == [0.0] * 4, str(out[1]))
+    ok("z: een tick later 2", out[2] == [2.0] * 4, str(out[2]))
+    ok("slide loopt per sample", out[3][0] < out[3][3] < 2.0, str(out[3]))
+    g.nodes[tr]["hits"] = 5
+    h.send_all(dev.frames(dev.compile(g)))
+    h.run(3); out = h.run(3)
+    ok("trigger + counter: een klik telt 1", out[5] == [1.0] * 3, str(out[5]))
+    h.midi_out.clear(); h.cmd("MOUT")
+    g.nodes[k2]["val"] = 0.5
+    h.send_all(dev.frames(dev.compile(g)))
+    h.midi_out.clear(); h.run(3); h.run(3); h.cmd("MOUT")
+    ok("ccout block-rate: een bericht bij een nieuwe stand", h.midi_out == [(0xB0, 7, 64)], str(h.midi_out))
+    h.close()
+    # oude regels: alleen pure bewerkingen (zo meldt de editor wat er in een oude patch verandert)
+    old = c.ctrl_legacy
+    ok("oude regels: counter, delta, z, trigger, ccout niet block-rate", not ({cn, dl, zz, tr, ct, co} & old) and kn in old, str(old))
+
+
 def test_block_diff(n_graphs=40):
     """Blokuitvoering moet sample voor sample hetzelfde geven als alles per sample (de compiler zonder tmp-ops = een groot
     eiland, zoals voor stap 2). Willekeurige patches met lussen, z, toestand en een buffer die beschreven en gelezen wordt;
@@ -1732,7 +1785,7 @@ def test_block_diff(n_graphs=40):
 
 
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_recall_consts, test_sysex, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_profiler, test_overload, test_host, test_flashstore, test_block_core, test_block_diff):
+    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_recall_consts, test_sysex, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_block_rate, test_profiler, test_overload, test_host, test_flashstore, test_block_core, test_block_diff):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

@@ -71,6 +71,7 @@ class Editor(EditorDraw, EditorFiles, EditorDevice, EditorCode):
         self.link = None
         self.device = Device()
         self.compiled = None
+        self.rate_check = False                         # na het laden van een oude patch: melden welke boxen van rate veranderen
         self.cell_uid = {}              # uitgangscel -> uid van het laatst gecompileerde programma
         self.pong = None
         self.ping_tries = 0

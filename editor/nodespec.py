@@ -365,11 +365,22 @@ def is_dsp(spec) -> bool:
     return bool(spec.get("dsp"))
 
 
-# ---- blokdeel: wat maar een keer per blok hoeft -------------------------------------------------------------------------
-# Bronnen die binnen een blok niet veranderen (bedieningsboxen, MIDI-waarden: die komen tussen de blokken binnen) en
-# bewerkingen zonder toestand of bijwerking. Een box met alleen zulke ingangen draait in het blokdeel (eerst, een keer per blok).
-CTRL_SOURCES = {"slider", "knob", "toggle", "numbox", "samplerate", "blocksize",
+# ---- block-rate (blokdeel): een tweede samplerate, een tick per blok ------------------------------------------------------
+# Bronnen die binnen een tick niet veranderen (bedieningsboxen, MIDI-waarden: die komen tussen de blokken binnen). De rate volgt
+# de ingangen: een box uit CTRL_PURE of CTRL_EVENT met alleen block-rate ingangen draait in het blokdeel (eerst, een keer per tick),
+# met de regels van die rate (zie DESIGN.md, Block-rate). De rest is sample-rate.
+CTRL_SOURCES = {"slider", "knob", "toggle", "trigger", "numbox", "samplerate", "blocksize",
                 "midi.cc", "midi.pitch", "midi.vel", "midi.gate", "midi.bend", "midi.nrpn"}
+
+# Boxen met toestand die op hun ingangen reageren: per tick tellen, vergelijken met de vorige tick, een tick vertragen (z).
+# De MIDI-uit-boxen sturen per tick (midi.sysexoutbuf alleen met een buffer die zelf block-rate beschreven wordt, zie
+# control_rate). slide, phasor, lfo, noise en DaisySP lopen op samples: die blijven sample-rate.
+CTRL_EVENT = {"counter", "acc", "sah", "latch", "delta", "change", "posdelta", "negdelta", "z",
+              "midi.ccout", "midi.noteout", "midi.nrpnout", "midi.sysexoutbuf"}
+
+# De regels van voor block-rate (alleen pure bewerkingen, trigger per sample): om te melden welke boxen van een oude patch
+# nu van rate veranderen.
+LEGACY_SOURCES = CTRL_SOURCES - {"trigger"}
 
 
 CTRL_PURE = {"+", "-", "*", "/", "%", "neg", "abs", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "!", "&", "|", "^", "~",
@@ -382,11 +393,13 @@ def base_name(spec):
     return spec["mc"]["base"] if mc_role(spec) == "chan" else spec["name"]
 
 
-def control_rate(g, an, nodes, spec_of) -> set:
-    """De boxen die in het blokdeel kunnen: een bron of een pure bewerking waarvan alle ingangen uit het blokdeel komen (via
-    een gewone, niet vertraagde draad: een lus blijft per sample). `read`/`write` alleen op een buffer die uitsluitend vanuit
-    het blokdeel beschreven wordt (geen `write` per sample, geen looper/granular): schrijven met steeds dezelfde waarde op
-    dezelfde plek is per blok hetzelfde als per sample."""
+def control_rate(g, an, nodes, spec_of, legacy=False) -> set:
+    """De boxen die block-rate zijn (het blokdeel): een bron, of een box uit CTRL_PURE/CTRL_EVENT waarvan alle ingangen uit
+    het blokdeel komen (via een gewone, niet vertraagde draad: een lus blijft per sample). `read`/`write`/`midi.sysexoutbuf`
+    alleen op een buffer die uitsluitend vanuit het blokdeel beschreven wordt (geen `write` per sample, geen looper/granular).
+    legacy: de regels van voor block-rate (alleen pure bewerkingen), om te melden wat er in een oude patch verandert."""
+    sources = LEGACY_SOURCES if legacy else CTRL_SOURCES
+    event = set() if legacy else CTRL_EVENT - {"midi.sysexoutbuf"}
     pos = {u: k for k, u in enumerate(an.order)}
     ins = {}
     for l in g.links:
@@ -399,7 +412,7 @@ def control_rate(g, an, nodes, spec_of) -> set:
     for u in an.order:
         if names[u] == "write":
             writes.setdefault(buf(u), []).append(u)
-    safe = set(writes) | {buf(u) for u in an.order if names[u] == "read"}
+    safe = set(writes) | {buf(u) for u in an.order if names[u] in ("read", "midi.sysexoutbuf")}
     dspbufs = {buf(u) for u in an.order if is_dsp(spec_of[u]) and spec_of[u]["strs"]}
     safe -= dspbufs
 
@@ -432,7 +445,8 @@ def control_rate(g, an, nodes, spec_of) -> set:
             if not all((spec_of[l[0]]["kind"] == "const" or (l[0] in ctrl and pos[l[0]] < pos[u] and l not in an.broken))
                        and l not in g.block_delays for l in ins.get(u, ())):
                 continue
-            if name in CTRL_SOURCES or name in CTRL_PURE or (name in ("read", "write") and buf(u) in safe) or u in fixed:
+            bufop = ("read", "write") if legacy else ("read", "write", "midi.sysexoutbuf")
+            if name in sources or name in CTRL_PURE or name in event or (name in bufop and buf(u) in safe) or u in fixed:
                 ctrl.add(u)
         still = {b for b in safe if all(w in ctrl for w in writes.get(b, ()))}
         if still == safe:
