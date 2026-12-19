@@ -234,6 +234,7 @@ def assign_keys(stmts, prefix=()):
 # ---- lezen: tekst -> syntaxboom ----------------------------------------------------------------------------------------------
 TOKEN = re.compile(r"""
     (?P<ws>[ \t\r]+) | (?P<comment>//[^\n]*) | (?P<nl>\n)
+  | (?P<rate>@[ \t]*(?:block|sample)\b)
   | (?P<pos>@[ \t]*\([ \t]*-?\d+(?:\.\d+)?[ \t]*,[ \t]*-?\d+(?:\.\d+)?[ \t]*\))
   | (?P<num>\d+(?:\.\d+)?(?:[eE][-+]?\d+)? | \.\d+(?:[eE][-+]?\d+)?)
   | (?P<str>"[^"\n]*")
@@ -254,12 +255,14 @@ def _pos_of(val):
 
 
 def tokenize_pos(text):
-    """(tokens, {regel van een opdracht: (x, y)}, {regel van commentaar: (x, y)}): @(x, y) vooraan een regel (zo schrijft
-    graph_to_text hem, in een kolom) of aan het einde is de plek van de box van die regel; hij komt niet in de tokens.
-    @(x, y) vooraan een regel zonder opdracht of commentaar telt niet."""
+    """(tokens, {regel van een opdracht: (x, y)}, {regel van commentaar: (x, y)}, {regel van een opdracht: rate}): @(x, y)
+    vooraan een regel (zo schrijft graph_to_text hem, in een kolom) of aan het einde is de plek van de box van die regel; hij
+    komt niet in de tokens. @(x, y) vooraan een regel zonder opdracht of commentaar telt niet. @block / @sample aan het einde
+    van een regel forceert de rate van de box(en) die de regel maakt."""
     out, line, depth, pos = [], 1, 0, 0
     start = 0                                          # waar de lopende opdracht begint in out
-    places, cplaces = {}, {}
+    places, cplaces, rates = {}, {}, {}
+    after_rate = None                                  # na @block/@sample mag alleen nog @(x, y), commentaar of het einde
     cur = None                                         # de regel waar de lopende opdracht begint
     after_pos = None                                   # na @(x, y) mag alleen nog commentaar of het einde van de regel
     lead = None                                        # @(x, y) vooraan de regel: voor wat er op de regel begint
@@ -274,6 +277,17 @@ def tokenize_pos(text):
             continue
         if after_pos is not None and kind not in ("comment", "nl"):
             raise TextError("@(x, y) hoort vooraan of aan het einde van de regel", line)
+        if after_rate is not None and kind not in ("comment", "nl", "pos"):
+            raise TextError("een regel heeft hooguit een rate (@block of @sample)" if kind == "rate"
+                            else "@block en @sample horen aan het einde van de regel", line)
+        if kind == "rate":
+            if cur is None or depth or not line_tok:
+                raise TextError(f"{val.replace(' ', '')} hoort aan het einde van een regel met een opdracht", line)
+            if cur in rates:
+                raise TextError("een regel heeft hooguit een rate (@block of @sample)", line)
+            rates[cur] = "block" if val.endswith("block") else "sample"
+            after_rate = line
+            continue
         if kind == "pos" and not line_tok and lead is None and depth == 0:
             lead = _pos_of(val)
             continue
@@ -302,7 +316,7 @@ def tokenize_pos(text):
                 out.append(("nl", "\n", line))
             if depth == 0:
                 start, cur = len(out), None
-            line, after_pos, lead, line_tok = line + 1, None, None, False
+            line, after_pos, lead, line_tok, after_rate = line + 1, None, None, False, None
             continue
         if len(out) == start and cur is None:
             cur = line
@@ -321,12 +335,12 @@ def tokenize_pos(text):
     if out and out[-1][0] != "nl":
         out.append(("nl", "\n", line))
     out.append(("end", "", line))
-    return out, places, cplaces
+    return out, places, cplaces, rates
 
 
 class Parser:
     def __init__(self, text):
-        self.toks, self.places, self.cplaces = tokenize_pos(text)
+        self.toks, self.places, self.cplaces, self.rates = tokenize_pos(text)
         self.i = 0
 
     def peek(self, k=0):
@@ -627,6 +641,7 @@ def parse(text):
     def place(sts):
         for st in sts:
             st.pos = None if isinstance(st, SubDef) else (p.cplaces if isinstance(st, Comment) else p.places).get(st.line)
+            st.rate = None if isinstance(st, (SubDef, Comment)) else p.rates.get(st.line)
             if isinstance(st, (SubDef, For)):
                 place(st.body)
     place(stmts)
@@ -695,12 +710,13 @@ def print_stmt(st, indent=""):
         return f"{indent}sub {st.name}({', '.join(st.params)}) {{\n{body}}}"
     if isinstance(st, Comment):
         return indent + ("// " + st.text if st.text else "//")
+    rate = f" @{st.rate}" if getattr(st, "rate", None) in ("block", "sample") else ""
     if isinstance(st, For):
         body = "".join(print_stmt(b, indent + "    ") + "\n" for b in st.body)
-        return f"{indent}for {st.var} in {print_expr(st.lo)}..{print_expr(st.hi)} {{\n{body}{indent}}}"
+        return f"{indent}for {st.var} in {print_expr(st.lo)}..{print_expr(st.hi)} {{{rate}\n{body}{indent}}}"
     if isinstance(st, Return):
         return indent + ("return " + ", ".join("" if e is None else print_expr(e) for e in st.exprs).strip()).rstrip()
-    return indent + _print_stmt(st)
+    return indent + _print_stmt(st) + rate
 
 
 def _print_stmt(st):

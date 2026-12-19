@@ -12,6 +12,9 @@ from nodespec import (BUF_MAX, GraphError, IO, LOOKUP, LOOKUP_NODE, LOOP_MUL, MA
     port_problem, ports_of, split_args, strs_error, to_raw, visible_inputs)
 
 
+RATES = ("block", "sample")                         # waarden van het node-veld "rate" (met de hand geforceerd)
+
+
 def macro_sub(node, fid=0, used=None):
     """De nodes waar een lookup- of bank-box uit bestaat, als subpatch (inlets/outlets op nummer). De waarden van lookup moeten al
     uitgerekend zijn (flatten); in walk_fids telt alleen het aantal nodes. used: de uitgangen met een draad (flatten); bij
@@ -461,6 +464,7 @@ class Graph:
                            **({"name": n["name"]} if n.get("name") else {}),        # naam in de code editor
                            **({"params": dict(n["params"])} if n.get("params") else {}),   # [echo time_ms=6]
                            **({"synced": n["synced"]} if n.get("synced") else {}),  # versie die hij met zijn bestand deelt
+                           **({"rate": n["rate"]} if n.get("rate") in RATES else {}),   # met de hand geforceerd: block of sample
                            **({"sub": n["sub"].to_dict()} if n.get("sub") is not None else {}))
                       for u, n in sorted(self.nodes.items())],
             "links": [list(l) for l in self.links],
@@ -490,6 +494,8 @@ class Graph:
                 g.nodes[uid]["params"] = dict(n["params"])
             if isinstance(n.get("synced"), str) and n["synced"]:     # subpatch-bestand: de laatst gedeelde versie
                 g.nodes[uid]["synced"] = n["synced"]
+            if n.get("rate") in RATES:                                # met de hand geforceerde rate
+                g.nodes[uid]["rate"] = n["rate"]
             if n.get("sub") is not None:
                 g.nodes[uid]["sub"] = Graph.from_dict(n["sub"])
         outs = {tuple(o[:3]): o[3] for o in data.get("outlets", [])}
@@ -520,8 +526,9 @@ def flatten(root: "Graph", prov=None):
         return root, {}
 
     class Ctx:
-        def __init__(self, g, base, parent, puid, top, env=None, copies=None):
+        def __init__(self, g, base, parent, puid, top, env=None, copies=None, rate=None):
             self.g, self.base, self.parent, self.puid, self.top, self.children = g, base, parent, puid, top, {}
+            self.rate = rate                               # geforceerde rate van de box eromheen: geldt voor alles erin zonder eigen rate
             self.env = env or {}                           # loopvariabelen
             self.copies = copies                           # in een loop: alle kopieen (deze is copies[k])
             self.k = len(copies) if copies is not None else 0
@@ -583,7 +590,7 @@ def flatten(root: "Graph", prov=None):
                         env[k] = float(arg_value(v, ctx.env))
                     except GraphError as e:
                         raise GraphError(f"{sub_name(n)}: {k}: {e}", fid(ctx, u))
-                ctx.children[u] = Ctx(n["sub"], fid(ctx, u), ctx, u, top, env)
+                ctx.children[u] = Ctx(n["sub"], fid(ctx, u), ctx, u, top, env, rate=n.get("rate") or ctx.rate)
                 try:
                     build(ctx.children[u])
                 except GraphError as e:                        # een ontbrekende waarde: zeg in welke subpatch
@@ -602,7 +609,8 @@ def flatten(root: "Graph", prov=None):
                     raise GraphError(f"loop: hoogstens {MAX_LOOP} keer", fid(ctx, u))
                 copies = []
                 for k in range(lo, max(lo, hi)):
-                    c = Ctx(n["sub"], fid(ctx, u) * LOOP_MUL + (k - lo), ctx, u, top, dict(ctx.env, **{var: k}), copies)
+                    c = Ctx(n["sub"], fid(ctx, u) * LOOP_MUL + (k - lo), ctx, u, top, dict(ctx.env, **{var: k}), copies,
+                            rate=n.get("rate") or ctx.rate)
                     copies.append(c)
                     build(c)
                 ctx.children[u] = copies
@@ -623,7 +631,7 @@ def flatten(root: "Graph", prov=None):
                     if ctx.top is not None:
                         owner[f] = ctx.top
                     continue
-                ctx.children[u] = Ctx(macro_sub(dict(n, args=args), f, used), f, ctx, u, top, ctx.env)
+                ctx.children[u] = Ctx(macro_sub(dict(n, args=args), f, used), f, ctx, u, top, ctx.env, rate=n.get("rate") or ctx.rate)
                 build(ctx.children[u])
             elif kind == "param":                              # een parameter: een constante met zijn waarde (met een draad)
                 if not any(l[0] == u for l in ctx.g.links):
@@ -635,6 +643,8 @@ def flatten(root: "Graph", prov=None):
             elif kind not in ("port", "comment"):              # commentaar gaat niet naar de MCU
                 f = fid(ctx, u)
                 flat.nodes[f] = {k: (list(v) if k == "args" else v) for k, v in n.items()}
+                if ctx.rate and not n.get("rate"):
+                    flat.nodes[f]["rate"] = ctx.rate
                 if any(is_expr(a) for a in n["args"]):
                     try:
                         flat.nodes[f]["args"] = [arg_value(a, ctx.env) for a in n["args"]]

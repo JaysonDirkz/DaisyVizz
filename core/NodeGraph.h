@@ -234,21 +234,22 @@ class NodeGraph {
   uint32_t midiInSent_ = 0, midiOutSent_ = 0;
   uint32_t lastAct_ = 0;
   float invSr_ = 1.0f / NG_DEFAULT_SAMPLE_RATE;
+  float oscInv_ = 1.0f / NG_DEFAULT_SAMPLE_RATE;   // phasor/lfo: tijd per stap (blokdeel: een tick = het hele blok, anders een sample)
   float sr_ = NG_DEFAULT_SAMPLE_RATE;
   float meterK_ = 0.99993f;          // meter: verval per sample (ca. 0,3 s tot 1/e bij 48 kHz); init() rekent het uit
-  uint32_t blk_ = 0, ticks_ = 0;     // blokgrootte van de laatste process(); samples sinds de start (24 bit)
+  uint32_t blk_ = 0, uptime_ = 0;    // blokgrootte van de laatste process() (= samples per tick); samples sinds de start (24 bit)
 
   Chan chan_[16];
   uint8_t mo_[64][3];
   volatile uint8_t mo_w_ = 0, mo_r_ = 0;
   uint8_t so_[1024];                       // sysex-uitgang: hele berichten achter elkaar (F0 ... F7), de audio-kant schrijft
   volatile uint16_t so_w_ = 0, so_r_ = 0;
-  // ruwe MIDI-ingang (midi.in): de hoofdlus zet elk bericht in deze ring, process() haalt er een per sample uit
+  // ruwe MIDI-ingang (midi.in, block-rate): de hoofdlus zet elk bericht in deze ring, process() haalt er een per tick uit
   volatile uint8_t mi_[64][3];
   volatile uint8_t mi_w_ = 0, mi_r_ = 0;
-  float rawSt_[NG_BLOCK_MAX] = {}, rawD1_[NG_BLOCK_MAX] = {}, rawD2_[NG_BLOCK_MAX] = {}, rawNew_[NG_BLOCK_MAX] = {}; // per sample van het stuk (audio-kant)
+  float rawSt_[NG_BLOCK_MAX] = {}, rawD1_[NG_BLOCK_MAX] = {}, rawD2_[NG_BLOCK_MAX] = {}, rawNew_[NG_BLOCK_MAX] = {}; // [0]: het bericht van deze tick
   float rawLast_[3] = {};                  // het laatst gehaalde bericht (blijft staan tot er een nieuw is)
-  uint32_t tick0_ = 0;                     // ticks_ bij de eerste sample van het stuk
+  uint32_t up0_ = 0;                       // uptime_ bij de eerste sample van het stuk
   float tmp_[NG_TMP_BUFS][NG_BLOCK_MAX];    // tijdelijke buffers: een draad tussen boxes die per blok rekenen
   float junk_[NG_BLOCK_MAX];               // kernels met toestand zonder lezer in het blok schrijven hierheen (een lus, geen test)
   volatile uint8_t lastIn_[3] = {}, lastSeq_ = 0; // laatst ontvangen bericht en volgnummer, voor de editor (ACTIVITY)

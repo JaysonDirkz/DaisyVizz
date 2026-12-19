@@ -442,6 +442,7 @@ class _Gen:
             if not (isinstance(e, Name) and e.name == nm):
                 stmts.append(Assign([nm], e))
         st = For(var, lo, hi, inner.add_comments(stmts))
+        st.rate = self.g.nodes[u].get("rate")
         st.uid, st.ports = u, ports
         return pre + [st]
 
@@ -469,6 +470,7 @@ class _Gen:
             nm = self.name_of(u)
             st = Assign(nm if isinstance(nm, list) else [nm], e)
         st.uid = u
+        st.rate = n.get("rate")                          # met de hand geforceerd: @block / @sample achter de regel
         return st
 
 
@@ -507,7 +509,8 @@ def _inline_exprs(g):
             else:
                 new[v] = g._next_uid
                 g._next_uid += 1
-            g.nodes[new[v]] = {"type": sn["type"], "args": list(sn["args"]), "pos": tuple(n["pos"]), "_expr": u}
+            g.nodes[new[v]] = {"type": sn["type"], "args": list(sn["args"]), "pos": tuple(n["pos"]), "_expr": u,
+                               **({"rate": n["rate"]} if n.get("rate") else {})}   # de rate van de box: van de hele regel
         if outer is not None and n.get("name"):
             g.nodes[u]["name"] = n["name"]                   # de naam uit de code editor (x = ...)
 

@@ -91,7 +91,7 @@ def rand_val(r):
 def test_nodes():
     h = Harness7()
     for spec in proto.SPEC["nodes"]:
-        if spec.get("dsp") or spec.get("internal") or spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "pc" in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "ticks") or spec["strs"]:
+        if spec.get("dsp") or spec.get("internal") or spec["kind"] in ("const", "mc", "virtual") or spec["imm"] or spec.get("widget") or spec.get("viewer") or "pc" in spec["targets"] or spec["name"].startswith("midi.") or spec["name"] in ("noise", "samplerate", "blocksize", "uptime", "ticks2samps", "samps2ticks") or spec["strs"]:
             continue
         cname, nin = spec["cname"], len(spec["inputs"])
         for seed in range(3):
@@ -159,7 +159,7 @@ def test_nodes():
 def test_sysnodes():
     g = Graph()
     n1, n2 = g.add_node("noise"), g.add_node("noise")
-    sr, bs, tk = g.add_node("samplerate"), g.add_node("blocksize"), g.add_node("ticks")
+    sr, bs, tk = g.add_node("samplerate"), g.add_node("blocksize"), g.add_node("uptime")
     for k, src in enumerate((n1, n2, sr, bs, tk)):
         g.connect(src, g.add_node("dac", [k]), 0)
     h, dev, c = setup(g)
@@ -371,7 +371,8 @@ def test_activity():
 
 
 def test_midi_in():
-    """midi.in: vier uitgangen (status, d1, d2, nieuw); elk bericht krijgt een eigen sample, ook als er meer in een blok zitten."""
+    """midi.in (block-rate): vier uitgangen (status, d1, d2, nieuw); elk bericht krijgt een eigen tick, ook als er meer in een
+    blok binnenkomen (de rest wacht in de ring van 64)."""
     g = Graph()
     mi = g.add_node("midi.in")
     for k in range(4):
@@ -379,16 +380,20 @@ def test_midi_in():
     h, dev, c = setup(g)
     out = h.run(4)
     ok("midi.in zonder bericht: alles 0", all(out[k] == [0.0] * 4 for k in range(4)), str(out[:4]))
+    def ticks(n):                                                    # n ticks van 2 samples: per uitgang de waarde per tick
+        o = [[list(c) for c in h.run(2)] for _ in range(n)]
+        ok_same = all(x[k][0] == x[k][1] for x in o for k in range(4))  # block-rate: de hele tick dezelfde waarde
+        return [[x[k][0] for x in o] for k in range(4)], ok_same
     h.cmd("MIDI 176 74 127"); h.cmd("MIDI 145 60 100"); h.cmd("MIDI 224 0 64")
-    out = h.run(6)
-    ok("drie berichten in een blok: elk in een eigen sample", out[0][:4] == [176, 145, 224, 224] and out[1][:3] == [74, 60, 0] and out[2][:3] == [127, 100, 64], str(out[:3]))
-    ok("'nieuw' is 1 in alleen het sample van het bericht", out[3] == [1, 1, 1, 0, 0, 0], str(out[3]))
+    out, same = ticks(6)
+    ok("drie berichten in een blok: elk in een eigen tick", same and out[0][:4] == [176, 145, 224, 224] and out[1][:3] == [74, 60, 0] and out[2][:3] == [127, 100, 64], str(out[:3]))
+    ok("'nieuw' is 1 in alleen de tick van het bericht", out[3] == [1, 1, 1, 0, 0, 0], str(out[3]))
     h.cmd("MIDIRAW 903c00")                                          # noot aan met aanslag 0: ruw blijft het 0x90
-    out = h.run(2)
+    out, _ = ticks(2)
     ok("ruw: noot aan met aanslag 0 blijft status 0x90", out[0][0] == 144 and out[1][0] == 60 and out[2][0] == 0 and out[3] == [1, 0], str(out[:4]))
     for i in range(70):
         h.cmd(f"MIDI 176 1 {i}")
-    out = h.run(80)
+    out, _ = ticks(80)
     ok("volle ring: 63 berichten komen aan, de rest valt weg", sum(out[3]) == 63 and out[2][62] == 62 and out[2][79] == 62, str((sum(out[3]), out[2][60:66])))
     h.events.clear(); h.cmd("MIDI 178 7 99"); h.cmd("POLL 100000")
     a = proto.decode_activity(h.of("ACTIVITY")[-1])
@@ -468,16 +473,23 @@ def test_sysex():
     fl = g.add_node("midi.sysexoutbuf", ["sx"]); g.connect(g.add_node("adc", [0]), fl, 0); g.connect(fl, g.add_node("dac", [0]), 0)
     st = g.add_node("midi.sysexoutbuf", ["sx", "steeds"]); g.connect(g.add_node("adc", [1]), st, 0)
     h, dev, c = setup(g)
-    h.adc(0, [0, 1, 1, 0, 1]); h.adc(1, [0] * 5); o = h.run(5); h.cmd("SXOUT")
+    # MIDI uit is block-rate: een tick per h.run(1), en een audio-ingang komt een tick later aan (zijn laatste sample)
+    o = []
+    for v in (0, 1, 1, 0, 1, 0):
+        h.adc(0, [v]); h.adc(1, [0]); o.append(h.run(1)[0][0])
+    h.cmd("SXOUT")
     ok("sysexoutbuf flank: bij elke stijging, 200.4 -> 127, -1 sluit af", h.sysex_out == [bytes.fromhex("f041427ff7")] * 2, str(h.sysex_out))
-    ok("sysexoutbuf geeft gate door", o[0][:5] == [0.0, 1.0, 1.0, 0.0, 1.0], str(o[0][:5]))
+    ok("sysexoutbuf geeft gate door (een tick later)", o == [0.0, 0.0, 1.0, 1.0, 0.0, 1.0], str(o))
     h.sysex_out.clear()
-    h.adc(0, [0] * 30); h.adc(1, [1] * 30); h.run(30)               # steeds: elke sample een bericht (30 x 5 bytes past)
+    h.adc(0, [0]); h.adc(1, [1])
+    for _ in range(31):                                               # steeds: elke tick een bericht (30 x 5 bytes past)
+        h.run(1)
     h.cmd("SXOUT")
     n = len(h.sysex_out)
-    ok("sysexoutbuf steeds: elke sample een bericht zolang gate hoog is", n == 30 and all(m == bytes.fromhex("f041427ff7") for m in h.sysex_out), str(n))
+    ok("sysexoutbuf steeds: elke tick een bericht zolang gate hoog is", n == 30 and all(m == bytes.fromhex("f041427ff7") for m in h.sysex_out), str(n))
+    h.adc(1, [0]); h.run(1); h.cmd("SXOUT")                         # deze tick ziet nog de 1 van de vorige
     h.sysex_out.clear()
-    h.adc(1, [0] * 3); h.run(3); h.cmd("SXOUT")
+    h.run(1); h.run(1); h.cmd("SXOUT")
     ok("steeds stopt als gate 0 is", h.sysex_out == [], str(h.sysex_out))
     h.close()
     # een volle uitgang: het bericht wacht in de box (flank) tot er ruimte is, en gaat nooit half
@@ -486,7 +498,8 @@ def test_sysex():
     fl = g.add_node("midi.sysexoutbuf", ["big"]); g.connect(g.add_node("adc", [0]), fl, 0)
     h, dev, c = setup(g)
     for k in range(6):                                               # 6 x 202 bytes: de vijfde past niet meer (1023 vrij)
-        h.adc(0, [0, 1]); h.run(2)
+        h.adc(0, [0]); h.run(1); h.adc(0, [1]); h.run(1)
+    h.run(1)                                                         # de laatste stijging komt een tick later aan
     h.cmd("SXOUT")
     ok("volle uitgang: 5 berichten van 202 bytes, de rest wacht", len(h.sysex_out) == 5 and all(len(m) == 202 for m in h.sysex_out), str([len(m) for m in h.sysex_out]))
     h.sysex_out.clear()
@@ -498,16 +511,17 @@ def test_sysex():
     sx = g.add_node("midi.sysexout", ["ab", None, 65.0, None])
     g.connect(g.add_node("adc", [0]), sx, 0); g.connect(g.add_node("adc", [1]), sx, 1)
     h, dev, c = setup(g)
-    for x in (3, 3, 3, 4.6, 4.6, 200, -5):                          # elke waarde een eigen blok: hij vergelijkt per blok
+    for x in (3, 3, 3, 4.6, 4.6, 200, -5, -5):                      # elke waarde een eigen tick: hij vergelijkt per tick
         h.adc(0, [x]); h.adc(1, [0]); h.run(1)
     h.cmd("SXOUT")
+    got = [m.hex() for m in h.sysex_out]
     ok("sysexout: bij het laden en bij elke verandering, met de nieuwe waarde (4.6 -> 5, 200 -> 127, -5 -> 0)",
-       [m.hex() for m in h.sysex_out] == ["f0616203410" + "0f7", "f0616205410" + "0f7", "f061627f410" + "0f7", "f0616200410" + "0f7"], str([m.hex() for m in h.sysex_out]))
+       got[-4:] == ["f0616203410" + "0f7", "f0616205410" + "0f7", "f061627f410" + "0f7", "f0616200410" + "0f7"], str(got))
     h.sysex_out.clear()
-    h.adc(0, [0] * 3); h.adc(1, [7, 7, 7]); h.run(3); h.cmd("SXOUT")
+    h.adc(0, [0]); h.adc(1, [7]); h.run(1); h.run(1); h.cmd("SXOUT")
     ok("sysexout: tweede ingang", [m.hex() for m in h.sysex_out] == ["f0616200410" + "7f7"], str([m.hex() for m in h.sysex_out]))
     h.sysex_out.clear()
-    h.adc(0, [1, 2, 3, 9]); h.adc(1, [7] * 4); h.run(4); h.cmd("SXOUT")
+    h.adc(0, [1, 2, 3, 9]); h.adc(1, [7] * 4); h.run(4); h.run(1); h.cmd("SXOUT")
     ok("sysexout: veranderingen binnen een blok geven een bericht, met de waarde van de laatste sample",
        [m.hex() for m in h.sysex_out] == ["f0616209410" + "7f7"], str([m.hex() for m in h.sysex_out]))
     meta = bytearray(dev.meta_bytes)
@@ -835,24 +849,24 @@ def test_midi():
     h.midi_out.clear()
     h.run(5); h.cmd("MOUT")
     ok("onveranderd: niets", h.midi_out == [], str(h.midi_out))
-    h.adc(0, [0.5]); h.run(1); h.cmd("MOUT")
+    h.adc(0, [0.5]); h.run(1); h.run(1); h.cmd("MOUT")      # MIDI uit is block-rate: een audio-ingang komt een tick later aan
     ok("ccout 0.5 -> 64", h.midi_out == [(0xB3, 20, 64)], str(h.midi_out))
     h.events.clear(); h.cmd("POLL 200000")
     a = proto.decode_activity(h.of("ACTIVITY")[-1])
     ok("ACTIVITY: laatst verzonden MIDI-bericht en volgnummer", a.get("last_out") == (0xB3, 20, 64) and a.get("last_out_seq") == 2, str(a))
     h.midi_out.clear()
-    h.adc(1, [1.0]); h.run(1); h.cmd("MOUT")
+    h.adc(1, [1.0]); h.run(1); h.run(1); h.cmd("MOUT")
     ok("gate omhoog: note-on kanaal 2, nootnummer 60, vel 0.5 -> 64", h.midi_out == [(0x92, 60, 64)], str(h.midi_out))
     h.midi_out.clear()
-    h.adc(2, [62.0]); h.run(1); h.cmd("MOUT")
+    h.adc(2, [62.0]); h.run(1); h.run(1); h.cmd("MOUT")
     ok("andere noot bij hoge gate: note-off 60 dan note-on 62", h.midi_out == [(0x82, 60, 0), (0x92, 62, 64)], str(h.midi_out))
     h.midi_out.clear()
-    h.adc(1, [0.0]); h.run(1); h.cmd("MOUT")
+    h.adc(1, [0.0]); h.run(1); h.run(1); h.cmd("MOUT")
     ok("gate omlaag: note-off 62", h.midi_out == [(0x82, 62, 0)], str(h.midi_out))
     h.midi_out.clear()
     for _ in range(80): h.run(1)
-    h.adc(0, [0.0, 1.0, 0.0, 1.0] * 16)
-    h.run(64)
+    for k in range(64):                                    # een bericht per tick
+        h.adc(0, [float(k & 1)]); h.run(1)
     h.cmd("MOUT")
     ok("wisselend ccout: berichten komen aan (ring loopt niet vast)", len(h.midi_out) >= 40, str(len(h.midi_out)))
     h.close()
@@ -905,11 +919,13 @@ def test_midi_nrpn():
     h.midi_out.clear()
     h.run(5); h.cmd("MOUT")
     ok("nrpnout onveranderd: niets", h.midi_out == [], str(h.midi_out))
-    h.adc(0, [0.5]); h.run(1); h.cmd("MOUT")
+    h.adc(0, [0.5]); h.run(1); h.run(1); h.cmd("MOUT")
     ok("nrpnout 0.5 -> 8192 (64/0), 7 bit 64",
        h.midi_out == [(0xB2, 99, 2), (0xB2, 98, 44), (0xB2, 6, 64), (0xB2, 38, 0), (0xB3, 99, 1), (0xB3, 98, 1), (0xB3, 6, 64)], str(h.midi_out))
     h.midi_out.clear()
-    h.adc(0, [0.0, 1.0] * 32); h.run(64); h.cmd("MOUT")
+    for k in range(64):                                             # elke tick een andere waarde: meer dan de ring aankan
+        h.adc(0, [float(k & 1)]); h.run(1)
+    h.cmd("MOUT")
     mo, i, whole = h.midi_out, 0, True
     while i < len(mo):                                              # elke groep: 99, 98, 6 (en 38 op kanaal 2) op een kanaal
         want = [99, 98, 6, 38] if mo[i][0] == 0xB2 else [99, 98, 6]
@@ -1454,10 +1470,13 @@ def test_host():
     out, sent = hrun(8, 100)
     ok("Host: MIDI in telt al in hetzelfde blok", out[1] == [1.0] * 8, str(out[1]))
     ok("Host: audio gewoon door", out[0] == ramp, str(out[0]))
+    ok("Host: MIDI uit na het blok (ccout is block-rate: de adc komt een tick later, eerst 0)", sent == bytes([0xB2, 7, 0]), sent.hex())
+    out, sent = hrun(8, 100)
     ok("Host: MIDI uit na het blok", sent == bytes([0xB2, 7, 64]), sent.hex())
     out, sent = hrun(8, 100)
     ok("Host: niets nieuws, niets verstuurd", sent == b"", sent.hex())
-    h.cmd("HROOM 2"); h.adc(1, [1.0])
+    h.adc(1, [1.0]); hrun(8, 100)                                    # de nieuwe waarde staat nu in de cel van adc
+    h.cmd("HROOM 2")
     out, sent = hrun(8, 100)
     ok("Host: te weinig ruimte, het bericht wacht", sent == b"", sent.hex())
     h.cmd("HROOM 100000")
@@ -1650,8 +1669,9 @@ def test_block_core():
     d = bytes([op["dac"]]) + u16(34) + bytes([0x7F]) + u16(TMP + 7) + bytes([0])
     h = load(mi + d)
     h.cmd("MIDI 144 60 100"); h.cmd("MIDI 128 60 0")
-    o = h.run(8)
-    ok("midi.in per blok: 'nieuw' op sample 0 en 1", not h.errors() and o[0][:4] == [1.0, 1.0, 0.0, 0.0], str((h.errors(), o[0])))
+    o = h.run(8)[0]; o2 = h.run(4)[0]; o3 = h.run(4)[0]
+    ok("midi.in per blok: een bericht per tick, 'nieuw' de hele tick", not h.errors() and o == [1.0] * 8 and o2 == [1.0] * 4 and o3 == [0.0] * 4,
+       str((h.errors(), o, o2, o3)))
     h.close()
     # controles
     def bad(prog, ctl, name):
@@ -1720,6 +1740,88 @@ def test_block_rate():
     ok("oude regels: counter, delta, z, trigger, ccout niet block-rate", not ({cn, dl, zz, tr, ct, co} & old) and kn in old, str(old))
 
 
+def test_rate_force():
+    """Rate met de hand forceren (node-veld "rate"): block-rate ook met een audio-ingang (die levert zijn laatste sample, van de
+    vorige tick), sample-rate ook met block-rate ingangen; MIDI blijft block-rate. Een geforceerde phasor stapt met de tickduur.
+    ticks2samps/samps2ticks rekenen met de blokgrootte; uptime telt samples. De rate gaat mee door opslaan, subpatches,
+    expressieboxen en de code editor (@block / @sample achter een regel)."""
+    from textmode import text_to_graph, graph_to_text
+    g = Graph()
+    kn = g.add_node("knob", [0, 1000], (0, 0)); g.nodes[kn]["val"] = 100.0
+    pb = g.add_node("phasor", [], (0, 40)); g.connect(kn, pb, 0); g.nodes[pb]["rate"] = "block"
+    g.connect(pb, g.add_node("dac", [0], (0, 80)), 0)
+    ps = g.add_node("phasor", [], (100, 40)); g.connect(kn, ps, 0)                     # automatisch: phasor blijft sample-rate
+    g.connect(ps, g.add_node("dac", [1], (100, 80)), 0)
+    ad = g.add_node("adc", [0], (200, 0))
+    cb = g.add_node("counter", [0, 100], (200, 40)); g.connect(ad, cb, 0); g.nodes[cb]["rate"] = "block"
+    g.connect(cb, g.add_node("dac", [2], (200, 80)), 0)
+    k2 = g.add_node("knob", [0, 10], (300, 0)); g.nodes[k2]["val"] = 1.0
+    ad2 = g.add_node("+", [0], (300, 40)); g.connect(k2, ad2, 0); g.nodes[ad2]["rate"] = "sample"
+    cs = g.add_node("counter", [0, 100], (300, 80)); g.connect(ad2, cs, 0)            # volgt de geforceerde + : sample-rate
+    g.connect(cs, g.add_node("dac", [3], (300, 120)), 0)
+    t3 = g.add_node("knob", [0, 10], (400, 0)); g.nodes[t3]["val"] = 3.0
+    t2s = g.add_node("ticks2samps", [], (400, 40)); g.connect(t3, t2s, 0)
+    g.connect(t2s, g.add_node("dac", [4], (400, 80)), 0)
+    s2t = g.add_node("samps2ticks", [], (500, 40)); g.connect(g.add_node("const", [96.0], (500, 0)), s2t, 0)
+    g.connect(s2t, g.add_node("dac", [5], (500, 80)), 0)
+    mc = g.add_node("midi.cc", [0, 1], (600, 0)); g.nodes[mc]["rate"] = "sample"      # MIDI: niet te forceren, blijft block-rate
+    g.connect(mc, g.add_node("dac", [6], (600, 40)), 0)
+    up = g.add_node("uptime", [], (700, 0))
+    g.connect(up, g.add_node("dac", [7], (700, 40)), 0)
+    h, dev, c = setup(g)
+    ok("forceren: phasor en counter block-rate, + en de counter erna sample-rate, midi.cc blijft block-rate",
+       {pb, cb, mc} <= c.ctrl and not ({ps, ad2, cs} & c.ctrl), str(c.ctrl))
+    h.adc(0, [1.0])
+    o1 = [list(x) for x in h.run(48)]
+    o2 = [list(x) for x in h.run(48)]
+    ok("geforceerde phasor stapt per tick met de tickduur (100 Hz, 48 samples: 0.1 per tick)",
+       all(close(v, 0.1, 1e-5) for v in o1[0]) and all(close(v, 0.2, 1e-5) for v in o2[0]), str((o1[0][:2], o2[0][:2])))
+    ok("... en loopt gelijk met een phasor per sample aan het eind van de tick",
+       close(o1[1][-1], 0.1, 1e-5) and close(o2[1][-1], 0.2, 1e-5), str((o1[1][-1], o2[1][-1])))
+    ok("geforceerde counter op adc: een keer per tick, met de laatste sample van de vorige tick",
+       o1[2] == [0.0] * 48 and o2[2] == [1.0] * 48, str((o1[2][:2], o2[2][:2])))
+    ok("counter na een + die sample-rate geforceerd is: telt per sample", o1[3][:3] == [1.0, 2.0, 3.0], str(o1[3][:3]))
+    ok("ticks2samps: 3 ticks = 3 x 48 samples", o1[4] == [144.0] * 48, str(o1[4][:2]))
+    ok("samps2ticks: 96 samples = 2 ticks", o1[5] == [2.0] * 48, str(o1[5][:2]))
+    ok("uptime: samples sinds de start", o2[7][0] == 48.0 and o2[7][-1] == 95.0, str((o2[7][0], o2[7][-1])))
+    h.close()
+    g2 = Graph.from_dict(g.to_dict())
+    ok("opslaan en laden: rate blijft", g2.nodes[pb].get("rate") == "block" and g2.nodes[ad2].get("rate") == "sample"
+       and "rate" not in g2.nodes[ps], str([(u, n.get("rate")) for u, n in g2.nodes.items() if n.get("rate")]))
+    # een subpatch-box geeft zijn rate door aan alles erin zonder eigen rate
+    sub = Graph()
+    i1 = sub.add_node("inlet", [], (0, 0)); ph = sub.add_node("phasor", [], (0, 40)); sub.connect(i1, ph, 0)
+    sz = sub.add_node("slide", [4, 4], (0, 80)); sub.connect(ph, sz, 0); sub.nodes[sz]["rate"] = "sample"
+    o_ = sub.add_node("outlet", [], (0, 120)); sub.connect(sz, o_, 0)
+    g = Graph()
+    k = g.add_node("knob", [0, 10], (0, 0))
+    sb = g.add_node("patcher", ["p"], (0, 40)); g.nodes[sb]["sub"] = sub; g.nodes[sb]["rate"] = "block"; g.connect(k, sb, 0)
+    g.connect(sb, g.add_node("dac", [0], (0, 80)), 0)
+    c = Device().compile(g, dry=True)
+    names = {u: TYPES[n["type"]]["name"] for u, n in flatten(g)[0].nodes.items()}
+    inner = {names[u] for u in c.ctrl if u in names}
+    ok("subpatch @block: phasor erin block-rate, de slide met eigen sample-rate niet",
+       "phasor" in inner and "slide" not in inner, str(inner))
+    # code editor: @block / @sample per regel; een expressie is een box
+    src = "k = knob()\np = phasor(k * 4) @block\nq = slide(p, 4, 4) @sample\ndac(0) = q\n"
+    b = text_to_graph(src)
+    rates = sorted((TYPES[n["type"]]["name"], n.get("rate")) for n in b.graph.nodes.values() if n.get("rate"))
+    ok("code editor: @block op een expressie, @sample op een box", rates == [("expr", "block"), ("slide", "sample")], str(rates))
+    t, _ = graph_to_text(b.graph)
+    ok("code editor: terug naar tekst met @block / @sample", "p = phasor(k * 4) @block" in t and "q = slide(p, 4, 4) @sample" in t, t)
+    c = Device().compile(b.graph, dry=True)
+    fl = flatten(b.graph)[0]
+    ok("expressiebox @block: alles erin block-rate", {TYPES[fl.nodes[u]["type"]]["name"] for u in c.ctrl if u in fl.nodes} >= {"phasor", "*"},
+       str(c.ctrl))
+    for bad, why in (("k = knob()\ndac(0) = k @block", "naar block-rate"), ("x = midi.cc(0, 1) @sample", "naar sample-rate"),
+                     ("@block", "aan het einde"), ("p = phasor(1) @block @sample", "hooguit een rate")):
+        try:
+            text_to_graph(bad)
+            ok(f"code editor fout: {bad!r}", False)
+        except Exception as e:                                         # noqa: BLE001
+            ok(f"code editor fout: {bad!r}", why in str(e), str(e))
+
+
 def test_block_diff(n_graphs=40):
     """Blokuitvoering moet sample voor sample hetzelfde geven als alles per sample (de compiler zonder tmp-ops = een groot
     eiland, zoals voor stap 2). Willekeurige patches met lussen, z, toestand en een buffer die beschreven en gelezen wordt;
@@ -1785,7 +1887,7 @@ def test_block_diff(n_graphs=40):
 
 
 def main():
-    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_recall_consts, test_sysex, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_block_rate, test_profiler, test_overload, test_host, test_flashstore, test_block_core, test_block_diff):
+    for t in (test_protocol, test_audio, test_midi, test_midi_note, test_midi_nrpn, test_learn, test_patching, test_big_program, test_save_dump, test_cells_report, test_nodes, test_sysnodes, test_counter_sah, test_buffers, test_buffer_adopt, test_lookup_bank, test_recall_consts, test_sysex, test_activity, test_subpatch, test_midi_in, test_patch_in_meta, test_gui_widgets, test_widget_learn, test_control_rate, test_block_rate, test_rate_force, test_profiler, test_overload, test_host, test_flashstore, test_block_core, test_block_diff):
         try:
             t()
         except Exception as e:                                       # noqa: BLE001

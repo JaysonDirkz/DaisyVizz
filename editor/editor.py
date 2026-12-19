@@ -54,7 +54,7 @@ from ed_draw import EditorDraw
 from ed_files import EditorFiles
 from ui_style import (ALIGN_KEYS, CANVAS_MARGIN, COLOR_MODES, DEFAULT_UPDATE_HZ, DOUBLE_CLICK_S, EDIT_H, EDIT_LINE, ERROR_WORDS,
     ERR_RED, GUTTER_W, IOBAR_H, IOBAR_W, KEYS_ALT, KEYS_CTRL, KEYS_SHIFT, KEY_A, KEY_B, KEY_BACKSPACE, KEY_C, KEY_DELETE,
-    KEY_DOWN, KEY_E, KEY_ENTER, KEY_ESCAPE, KEY_F, KEY_F1, KEY_F2, KEY_L, KEY_LEFT, KEY_N, KEY_PAD_ENTER, KEY_RIGHT, KEY_T,
+    KEY_DOWN, KEY_E, KEY_ENTER, KEY_ESCAPE, KEY_F, KEY_F1, KEY_F2, KEY_L, KEY_LEFT, KEY_N, KEY_PAD_ENTER, KEY_R, KEY_RIGHT, KEY_T,
     KEY_TAB, KEY_UP, KEY_V, KEY_Y, KEY_Z, LOAD_WARN, LOG_MAX, MOUSE_LEFT, MOUSE_RIGHT, NUM_KEYS, OK_GREEN, OVL_LABELS, PALETTES,
     PANEL_W, ROOM_WARN, SPLIT_BAR_W, SUGG_ROW_H, TOOL_GRAY, VIEWPORT_TITLE, VIEWS, WARN_AMBER, WHEEL_STEP, WHITE, ZOOM_MAX,
     ZOOM_MIN, ZOOM_STEP, _any_down, _press_end, load_prefs, save_prefs, set_palette, use_palette)
@@ -395,6 +395,8 @@ class Editor(EditorDraw, EditorFiles, EditorDevice, EditorCode):
                 self.fit_view()
             elif KEY_B is not None and dpg.is_key_pressed(KEY_B):
                 cv.toggle_block_delay()
+            elif KEY_R is not None and dpg.is_key_pressed(KEY_R):
+                cv.cycle_rate()                              # rate forceren: automatisch -> block -> sample
             elif not was_editing and any(k is not None and dpg.is_key_pressed(k) for k in (KEY_ENTER, KEY_F2)):
                 cv.edit_selected()                           # Enter of F2: de geselecteerde box hernoemen / bewerken
             alt = _any_down(KEYS_ALT)

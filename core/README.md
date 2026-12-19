@@ -156,7 +156,7 @@ Hoe het werkt:
 ## Meer nodes, buffers en meters
 - **Signaal/besturing:** `noise` (ruis -1..1), `sah ctrl sig` (sample and hold: bij `ctrl` niet 0 volgt hij `sig`), `counter inc min max reset` (telt `inc` per sample en geeft meteen de nieuwe stand; begint op `min`, `max` exclusief, begint dan weer bij `min`; `reset` > 0 zet hem op `min`),
   `posdelta in min max` / `negdelta in min max` (verschil met de vorige waarde; een negatief (posdelta) of positief (negdelta) verschil telt om het bereik heen, handig voor fases).
-- **Systeemconstanten:** `samplerate`, `blocksize` (grootte van het laatste blok dat `process()` kreeg) en `ticks` (samples sinds het opstarten, telt door tot 16777215 en begint dan opnieuw vanwege de float-precisie).
+- **Systeemconstanten:** `samplerate`, `blocksize` (grootte van het laatste blok dat `process()` kreeg, = samples per tick) en `uptime` (samples sinds het opstarten, telt door tot 16777215 en begint dan opnieuw vanwege de float-precisie). `ticks2samps` en `samps2ticks` rekenen tussen ticks (block-rate samples, een tick = een blok) en samples.
 - **Omrekenen:** `s2ms`, `ms2s`, `ms2hz`, `hz2ms`, `s2hz`, `hz2s` (delen door 0 geeft 0).
 - **Buffers:** `buffer naam grootte` declareert een buffer (bijv. `buffer loop 48000`), `write naam [modus]` (inputs `index`, `waarde`; uitgang = grootte) en `read naam [modus]` (input `index`), `mc.read naam [modus] n` leest n indexen tegelijk.
   Modus voor een index buiten de buffer: `clip` (vastzetten, standaard), `wrap` (omlopen), `fold` (heen en weer) of `zero` (niet schrijven / 0 lezen). De index wordt naar beneden afgerond.

@@ -57,10 +57,13 @@ HELP_KEYS = [
     ("Esc", "selectie opheffen; zonder selectie: het subpatch sluiten (tijdens bewerken: de bewerking annuleren; tijdens MIDI-learn: stoppen)"),
     ("knob / numbox", "verticaal slepen verandert de waarde (Shift = fijn); de kop van de knob en het driehoekje van de numbox slepen de box"),
     ("numbox: getal typen", "kies de numbox (klik) en typ cijfers, '.' of '-'; Enter zet de waarde (binnen de grenzen), Esc of een klik elders annuleert"),
-    ("toggle / trigger", "klikken zet de toggle om of geeft een puls van een sample; slepen verplaatst de box"),
+    ("toggle / trigger", "klikken zet de toggle om of geeft een puls van een tick (een blok); slepen verplaatst de box"),
     ("rand van een box slepen", "box breder maken (schuif en getalbox ook hoger); de ingangen verdelen zich over de breedte"),
     ("draadeinde slepen", "geselecteerde draden hebben handvatten: sleep er een naar een andere ingang/uitgang; met meerdere draden geselecteerd gaat die kant van allemaal mee (Alt + sleep vanaf een aangesloten ingang kan ook)"),
-    ("rechtsklik op een box", "menu: subpatch maken, naam wijzigen, verwijderen; bij een subpatch ook uitklappen en openen"),
+    ("rechtsklik op een box", "menu: subpatch maken, naam wijzigen, verwijderen, rate forceren; bij een subpatch ook uitklappen en openen"),
+    ("R", "rate van de geselecteerde boxen forceren: automatisch -> block -> sample -> automatisch. Automatisch volgt de ingangen "
+          "(alles block-rate: de box ook); een geforceerde box heeft een b of s rechtsboven, en in de code editor @block of @sample "
+          "achter zijn regel. MIDI is altijd block-rate; DaisySP en adc/dac zijn altijd sample-rate"),
     ("Ctrl+Z / Ctrl+Y", "ongedaan maken / opnieuw (ook Ctrl+Shift+Z)"),
     ("Ctrl+A", "alles selecteren"),
     ("pijltjes", "selectie schuiven (Shift = 10 stappen)"),
@@ -371,6 +374,7 @@ KEY_ENTER, KEY_F2 = _key("mvKey_Return", "mvKey_Enter"), _key("mvKey_F2")
 
 
 KEY_T = _key("mvKey_T")
+KEY_R = _key("mvKey_R")
 
 
 KEY_HOME, KEY_END = _key("mvKey_Home"), _key("mvKey_End")

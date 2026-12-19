@@ -540,7 +540,8 @@ def snapshot_to_json(snap) -> str:
         "nodegui": 1,
         "nodes": [dict({"type": name, "args": args, "pos": [x, y]}, **({"val": snap["vals"][i]} if i in snap.get("vals", {}) else {}),
                        **snap.get("sizes", {}).get(i, {}), **({"sub": snap["subs"][i]} if i in snap.get("subs", {}) else {}),
-                       **({"learn": snap["learns"][i]} if i in snap.get("learns", {}) else {}))
+                       **({"learn": snap["learns"][i]} if i in snap.get("learns", {}) else {}),
+                       **({"rate": snap["rates"][i]} if i in snap.get("rates", {}) else {}))
                   for i, (name, args, (x, y)) in enumerate(snap["nodes"])],
         "links": [list(l) for l in snap["links"]],
     })
@@ -563,7 +564,8 @@ def patch_to_snapshot(data):
             "vals": {i: n["val"] for i, n in enumerate(ns) if n.get("val") is not None},
             "sizes": {i: {k: n[k] for k in ("w", "h") if n.get(k) is not None} for i, n in enumerate(ns) if n.get("w") or n.get("h")},
             "subs": {i: n["sub"].to_dict() for i, n in enumerate(ns) if n.get("sub") is not None},
-            "learns": {i: dict(n["learn"]) for i, n in enumerate(ns) if n.get("learn")}}
+            "learns": {i: dict(n["learn"]) for i, n in enumerate(ns) if n.get("learn")},
+            "rates": {i: n["rate"] for i, n in enumerate(ns) if n.get("rate")}}
 
 
 def is_patch_json(text):
@@ -584,7 +586,7 @@ def snapshot_from_json(text):
             return patch_to_snapshot(data)
         if not isinstance(data, dict) or data.get("nodegui") != 1 or not data["nodes"]:
             return None
-        nodes, vals, sizes, subs, learns = [], {}, {}, {}, {}
+        nodes, vals, sizes, subs, learns, rates = [], {}, {}, {}, {}, {}
         for i, n in enumerate(data["nodes"]):
             if n.get("sub") is not None:
                 Graph.from_dict(n["sub"])                 # moet een geldige graph zijn
@@ -600,8 +602,10 @@ def snapshot_from_json(text):
                 sizes[i] = sz
             if isinstance(n.get("learn"), dict):
                 learns[i] = dict(n["learn"])
+            if n.get("rate") in ("block", "sample"):
+                rates[i] = n["rate"]
         links = [(int(a), int(b), int(c), int(o)) for a, b, c, o in data["links"] if 0 <= a < len(nodes) and 0 <= b < len(nodes)]
-        return {"nodes": nodes, "links": links, "vals": vals, "sizes": sizes, "subs": subs, "learns": learns}
+        return {"nodes": nodes, "links": links, "vals": vals, "sizes": sizes, "subs": subs, "learns": learns, "rates": rates}
     except Exception:                                      # noqa: BLE001  alles wat geen geldige selectie is
         return None
 

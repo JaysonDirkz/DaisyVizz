@@ -134,6 +134,7 @@ NodeGraph::NodeGraph() {
 void NodeGraph::init(float sampleRate) {
   sr_ = sampleRate > 1.0f ? sampleRate : (float)NG_DEFAULT_SAMPLE_RATE;
   invSr_ = 1.0f / sr_;
+  oscInv_ = invSr_;
   meterK_ = expf(-1.0f / (0.3f * sr_));
 }
 
@@ -993,9 +994,23 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
   const bool prof = profState_ != kProfOff;
   if (prof) curW_ = &restW_;                             // profiler: in process(), (nog) niet in een instructie
   curBuf_ = bufs_[a];
-  if (!plen) { mi_r_ = mi_w_; trackPeaks(in, nullptr, n); ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu; curW_ = nullptr; return; }
-  tick0_ = ticks_;
-  runProg(dec + dfirst, dec + dctl, in, out, 1);     // blokdeel: bedieningswaarden, een keer per blok (de compiler kiest wat)
+  if (!plen) { mi_r_ = mi_w_; trackPeaks(in, nullptr, n); uptime_ = (uptime_ + (uint32_t)n) & 0xFFFFFFu; curW_ = nullptr; return; }
+  up0_ = uptime_;
+  {                                                      // ruwe MIDI (midi.in, block-rate): hooguit een bericht per tick
+    const uint8_t r = mi_r_;
+    if (r != mi_w_) {
+      rawLast_[0] = mi_[r][0]; rawLast_[1] = mi_[r][1]; rawLast_[2] = mi_[r][2]; rawNew_[0] = 1.0f;
+      mi_r_ = (uint8_t)((r + 1) & 63);
+    } else {
+      rawNew_[0] = 0.0f;
+    }
+    rawSt_[0] = rawLast_[0]; rawD1_[0] = rawLast_[1]; rawD2_[0] = rawLast_[2];
+  }
+  // blokdeel (block-rate): een keer per tick (nu: een tick = dit blok). phasor/lfo stappen er met de tickduur (oscInv_); de rest
+  // (samplerate, ms2s, ...) blijft in samples, want die waarden gaan naar audio-boxen.
+  oscInv_ = invSr_ * (float)n;
+  runProg(dec + dfirst, dec + dctl, in, out, 1);
+  oscInv_ = invSr_;
   // de rest in stukken van hooguit NG_BLOCK_MAX samples (zo groot zijn de tijdelijke buffers), en niet langer dan de kortste
   // vertraging van een delay in een lus die eerst een heel stuk leest en dan schrijft (dlim_; de time-cellen staan na het blokdeel vast)
   uint32_t lim = NG_BLOCK_MAX;
@@ -1013,21 +1028,11 @@ void NodeGraph::process(const float* const* in, float* const* out, size_t n) {
     cn = n - base < lim ? n - base : lim;
     for (int ch = 0; ch < kAudioIn; ch++) inC[ch] = (in && in[ch]) ? in[ch] + base : nullptr;
     for (int ch = 0; ch < kAudioOut; ch++) outC[ch] = (out && out[ch]) ? out[ch] + base : nullptr;
-    for (uint32_t s = 0; s < cn; s++) {                  // ruwe MIDI: hooguit een bericht per sample, zo ziet midi.in ze allemaal
-      uint8_t r = mi_r_;
-      if (r != mi_w_) {
-        rawLast_[0] = mi_[r][0]; rawLast_[1] = mi_[r][1]; rawLast_[2] = mi_[r][2]; rawNew_[s] = 1.0f;
-        mi_r_ = (uint8_t)((r + 1) & 63);
-      } else {
-        rawNew_[s] = 0.0f;
-      }
-      rawSt_[s] = rawLast_[0]; rawD1_[s] = rawLast_[1]; rawD2_[s] = rawLast_[2];
-    }
-    tick0_ = ticks_ + (uint32_t)base;
+    up0_ = uptime_ + (uint32_t)base;
     runProg(dec + dctl, dec + dlen, inC, outC, (uint32_t)cn);
   }
   trackPeaks(in, out, n);
-  ticks_ = (ticks_ + (uint32_t)n) & 0xFFFFFFu;
+  uptime_ = (uptime_ + (uint32_t)n) & 0xFFFFFFu;
   curW_ = nullptr;
 }
 
@@ -1248,7 +1253,9 @@ inline float NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float
       }
       case NG_SAMPLERATE: v = sr_; break;
       case NG_BLOCKSIZE: v = (float)blk_; break;
-      case NG_TICKS: v = (float)((tick0_ + s) & 0xFFFFFFu); break;
+      case NG_UPTIME: v = (float)((up0_ + s) & 0xFFFFFFu); break;
+      case NG_TICKS2SAMPS: v = IN(0) * (float)blk_; break;                              // een tick = een blok
+      case NG_SAMPS2TICKS: v = IN(0) / (float)(blk_ ? blk_ : 1u); break;
       case NG_S2MS: v = IN(0) * (1000.0f * invSr_); break;
       case NG_MS2S: v = IN(0) * (sr_ * 0.001f); break;
       case NG_MS2HZ: case NG_HZ2MS: { float x = IN(0); v = x == 0.0f ? 0.0f : 1000.0f / x; break; }
@@ -1270,7 +1277,7 @@ inline float NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float
       }
       case NG_PHASOR: case NG_LFO: {
         // fase in cel 0, Kahan-correctie in cel 1: zonder correctie loopt een trage oscillator uit de maat
-        float y = IN(0) * invSr_ - ST(1);
+        float y = IN(0) * oscInv_ - ST(1);
         float ph = ST(0), t = ph + y;
         ST(1) = (t - ph) - y;
         t -= floorf(t);                                    // in [0, 1) verandert dit niets (alleen -0 wordt +0): zonder sprong, zie runFast
@@ -1288,8 +1295,8 @@ inline float NodeGraph::step(uint8_t op, const DWord* w, uint32_t s, const float
       case NG_MIDI_GATE: v = b2f(chan_[chanOf(IN(0))].depth > 0); break;
       case NG_MIDI_BEND: v = chan_[chanOf(IN(0))].bend * (1.0f / 8192.0f); break;
       case NG_MIDI_IN:                                     // vier uitgangscellen: status, d1, d2, nieuw (validate controleert dst + 4)
-        dst[1] = rawD1_[s]; dst[2] = rawD2_[s]; dst[3] = rawNew_[s];
-        v = rawSt_[s];
+        dst[1] = rawD1_[0]; dst[2] = rawD2_[0]; dst[3] = rawNew_[0];   // block-rate: het bericht van deze tick
+        v = rawSt_[0];
         break;
       case NG_MIDI_CCOUT: {
         v = IN(0);
@@ -1513,7 +1520,7 @@ bool NodeGraph::runFast(uint8_t op, const DWord* w, uint32_t n, const float* con
       float* const st = w[-1].p;
       float ph = st[0], c = st[1];
       const uint32_t df = f.v;
-      const float isr = invSr_;
+      const float isr = oscInv_;                          // blokdeel: een tick
       // een lus per vorm en de omslag zonder sprong: de phasor-lus heeft dan geen sprong per sample meer, zodat hij niet meer
       // afhangt van waar de code in het geheugen valt (met de sprongen was hij 30 % trager na een kleine wijziging elders in runFast)
       auto run = [&](auto shape) {

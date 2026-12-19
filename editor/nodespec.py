@@ -383,6 +383,29 @@ CTRL_EVENT = {"counter", "acc", "sah", "latch", "delta", "change", "posdelta", "
 LEGACY_SOURCES = CTRL_SOURCES - {"trigger"}
 
 
+# MIDI in en uit zijn per definitie block-rate: altijd in het blokdeel, ook met een audio-ingang (die levert dan zijn laatste
+# sample) en niet te forceren naar sample-rate.
+MIDI_BLOCK = {"midi.in", "midi.cc", "midi.pitch", "midi.vel", "midi.gate", "midi.bend", "midi.nrpn",
+              "midi.ccout", "midi.noteout", "midi.nrpnout", "midi.sysexoutbuf"}
+
+# Typen die niet block-rate te forceren zijn: de audio zelf, delays in stukken, tijdelijke buffers en DaisySP (zie can_force).
+NO_BLOCK = {"adc", "dac", "delay.wr", "zb.rd", "zb.wr", "z.blk", "tmp.get", "tmp.put", "meter"}
+
+
+def can_force(spec, rate) -> bool:
+    """Mag deze box met de hand naar rate ("block" of "sample") geforceerd worden? MIDI is altijd block-rate; DaisySP, de
+    audio-ingangen/-uitgangen en interne typen blijven sample-rate; constanten, commentaar, subpatch-poorten e.d. hebben geen rate.
+    Een subpatch-, expressie-, loop- of macrobox (lookup, bank) geeft zijn rate door aan alles erin."""
+    name = spec["name"]
+    if spec["kind"] in ("sub", "expr", "loop") or (spec["kind"] == "macro" and not name.startswith("midi.")):
+        return True                                       # geeft zijn rate door aan alles erin (zonder eigen rate)
+    if spec.get("internal") or spec["kind"] in ("const", "comment", "port", "param", "virtual", "macro") or name in MIDI_BLOCK:
+        return False
+    if rate == "block":
+        return not is_dsp(spec) and name not in NO_BLOCK
+    return True
+
+
 CTRL_PURE = {"+", "-", "*", "/", "%", "neg", "abs", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "!", "&", "|", "^", "~",
              "<<", ">>", "?", "min", "max", "clip", "wrap", "fold", "map", "sin", "mtof",
              "s2ms", "ms2s", "ms2hz", "hz2ms", "s2hz", "hz2s", "num", "buffer"}
@@ -438,10 +461,15 @@ def control_rate(g, an, nodes, spec_of, legacy=False) -> set:
         if b in dspbufs or n is None or any(i is None or not 0 <= i < n for i in idx):
             continue
         fixed |= {w for w, i in zip(ws, idx) if idx.count(i) == 1}
+    forced = {} if legacy else {u: nodes[u].get("rate") for u in an.order
+                                if nodes[u].get("rate") in ("block", "sample") and can_force(spec_of[u], nodes[u]["rate"])}
+    always = {u for u in an.order if not legacy and names[u] in MIDI_BLOCK} | {u for u, r in forced.items() if r == "block"}
     while True:
-        ctrl = set()
+        ctrl = set(always)                               # geforceerd block-rate en MIDI: ingangen per sample leveren hun laatste sample
         for u in an.order:
             name = names[u]
+            if u in ctrl or forced.get(u) == "sample":
+                continue
             if not all((spec_of[l[0]]["kind"] == "const" or (l[0] in ctrl and pos[l[0]] < pos[u] and l not in an.broken))
                        and l not in g.block_delays for l in ins.get(u, ())):
                 continue

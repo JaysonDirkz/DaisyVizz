@@ -3,6 +3,7 @@ de plaatsing van nieuwe boxes, wat er veranderde (text_changes), en de tekst in 
 expr_graph, code_subpatch; die gebruiken dezelfde _Builder, en die gebruikt ze weer) en schrijven (box_to_text)."""
 import re
 
+from nodespec import can_force
 from compiler import (BANK, BANK_MAX, COMMENT, Device, EXPR, Graph, GraphError, LOOKUP, LOOKUP_NODE, LOOP, MAX_LOOP, OLD_NOTE,
     PARAM, SYSEX_TEXT, SYSTEM_CONSTS, TYPES, arg_slots, copy_def, delay_late, flatten, macro_error, mc_args_error, mc_role,
     n_outlets_of, port_nr, ports_of, sub_name, walk_patchers)
@@ -486,6 +487,8 @@ class _Builder:
     def statement(self, st):
         n0 = len(self.groups)
         self._statement(st)
+        if getattr(st, "rate", None) and not isinstance(st, Comment):
+            self.force_rate(st, list(self.groups[n0]) if len(self.groups) > n0 else [])
         if getattr(st, "pos", None) is None:
             return
         if isinstance(st, Comment):
@@ -498,6 +501,16 @@ class _Builder:
             anchor = uids[-1] if uids else None
         if anchor is not None:
             self.placed.append((st.pos, anchor, [u for u in uids if u is not None]))
+
+    def force_rate(self, st, uids):
+        """@block / @sample achter een regel: geldt voor de box(en) die de regel maakt (een expressie is een box; constanten
+        hebben geen rate). Fout als geen enkele box van de regel naar die rate kan."""
+        ok = [u for u in uids if u in self.g.nodes and can_force(TYPES[self.g.nodes[u]["type"]], st.rate)]
+        if not ok:
+            raise TextError(f"@{st.rate}: deze regel kan niet naar {st.rate}-rate (MIDI is altijd block-rate; DaisySP en "
+                            "adc/dac altijd sample-rate)", st.line)
+        for u in ok:
+            self.g.nodes[u]["rate"] = st.rate
 
     def _statement(self, st):
         if isinstance(st, Comment):

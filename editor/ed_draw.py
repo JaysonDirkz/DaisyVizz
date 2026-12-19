@@ -24,8 +24,25 @@ class EditorDraw:
         return "-" if v is None else f"{v:.3f}"
 
     def block_rate(self, uid):
-        """True als de box in de laatste compilatie block-rate is (het blokdeel: een keer per tick)."""
-        return bool(self.compiled) and self.cv.fid(uid) in self.compiled.ctrl
+        """True als de box in de laatste compilatie block-rate is (het blokdeel: een keer per tick). Een expressiebox is een box:
+        block-rate als alles erin block-rate is."""
+        c = self.compiled
+        if not c:
+            return False
+        f = self.cv.fid(uid)
+        if f in c.ctrl:
+            return True
+        if self.cv.kind_of(uid)["kind"] != "expr":
+            return False
+        if getattr(self, "_expr_rate_of", None) is not c:      # een keer per compilatie: expressiebox -> zijn nodes
+            from compiler import FLAT_BASE
+            inner = {}
+            for x in c.order:
+                if x >= FLAT_BASE:
+                    inner.setdefault(x // FLAT_BASE - 1, []).append(x)
+            self._expr_rate_of, self._expr_inner = c, inner
+        xs = self._expr_inner.get(f)
+        return bool(xs) and all(x in c.ctrl for x in xs)
 
     # ---- tekenen -----------------------------------------------------------------------
     def draw(self):
@@ -108,6 +125,10 @@ class EditorDraw:
                 if cv.kind_of(uid).get("viewer"):
                     txt = self.view_text(uid)
                 dpg.draw_text(P((x + TEXT_PAD, y + (h - 13) / 2)), txt, color=col, size=fs, parent="canvas")
+            forced = cv.graph.nodes[uid].get("rate")
+            if forced in ("block", "sample") and not comment:   # met de hand geforceerd: een letter rechtsboven in de box
+                dpg.draw_text(P((x + w - 8, y + 1)), forced[0], color=RATE_LINE if forced == "block" else GRAY,
+                              size=10 * z, parent="canvas")
             if selected:                                        # greepje rechtsonder: hier schaal je de box
                 dpg.draw_line(P((x + w - 7, y + h - 1)), P((x + w - 1, y + h - 7)), color=SEL, parent="canvas")
                 dpg.draw_line(P((x + w - 4, y + h - 1)), P((x + w - 1, y + h - 4)), color=SEL, parent="canvas")

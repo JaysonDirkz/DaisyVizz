@@ -268,7 +268,7 @@ Een draad kan ook een **blokvertraging** krijgen: selecteer hem en druk B, of re
 sample (een lus van 20 boxen: cpu 9,0 -> 5,5 %). Zo'n draad telt als een box voor het maximum aantal nodes; hij gaat tussen twee gewone boxen
 (geen subpatch-in/uitgang, mc-box of box met meer uitgangen) en wordt met de patch bewaard (`block_delays`).
 
-## Protocol (versie 22)
+## Protocol (versie 26)
 Frame: `COBS(cmd | payload | crc8) 0x00`, little-endian, CRC-8 poly 0x07. Celwaarden zijn `float32`; celadressen, offsets en lengtes `u16`.
 PC -> MCU: `PING`, `RESET`, `MEM_WRITE(adres, n, n x float32)` (bit 7 van n: toestand, niet bewaren), `PROG_WRITE(offset, bytes)`, `PROG_COMMIT(lengte, watch_n, blokdeel)`,
 `SAVE`, `META_WRITE(offset, bytes)` (ondoorzichtig voor de MCU: posities en de complete patch), `DUMP`, `SETTINGS(report_hz, cells_div)` (`report_hz` wordt genegeerd, `cells_div` telt in ms), `LEARN(aan)`, `PROFILE(aan)`, `OVERLOAD(modus)`.
@@ -281,6 +281,11 @@ program change (6, nummer = programma); de CC's van een NRPN tellen dan niet los
 De meta-ruimte is 16 kB; `DUMP` stuurt hem maar tot de laatste byte die niet 0 is. Een instructie mag meer dan een uitgangscel hebben (`midi.in`: `dst` t/m `dst+3`, tabel `NG_NOUT`).
 Een programma wordt in een tweede buffer opgebouwd en tussen twee audioblokken omgezet: geen stilte tijdens het patchen, en een ongeldig programma laat het draaiende ongemoeid.
 De editor stuurt bij een verbinding eerst `PING`, past zich aan de PONG aan en begint met `RESET`. Meldt de MCU een fout of een ander programma in `STATS` dan verwacht, dan stuurt de editor alles opnieuw.
+
+Versie 26: **block-rate forceren en ticks.** Twee nieuwe nodetypes, `ticks2samps` (93) en `samps2ticks` (94): een tick is een
+block-rate sample (nu een blok); de DaisySP-nodes schuiven twee nummers op. `ticks` heet nu `uptime` (samples sinds het opstarten,
+zelfde nummer). In het blokdeel stappen `phasor` en `lfo` met de tickduur (zo kan de editor ze block-rate forceren); `midi.in` is
+block-rate: een bericht per tick, de rest wacht in de ring. Een opgeslagen beeld van versie 25 wordt bij het opstarten geweigerd.
 
 Versie 25: **slanker opslagbeeld.** `MEM_WRITE` heeft een vlag (bit 7 van `n`): de editor zet zo uitgangen en toestand van nieuwe
 boxes alleen op een beginwaarde. De MCU onthoudt welke cellen de editor beheert (constanten, standen van knoppen/sliders/numboxen,

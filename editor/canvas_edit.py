@@ -7,6 +7,7 @@ import re
 import subfiles
 from compiler import (Graph, LOOKUP, PARAM, SYSTEM_CONSTS, TYPES, copy_def, is_expr, mc_role, number_ports, ports_of,
     rename_name, sub_name, subst_expr, walk_patchers)
+from nodespec import can_force
 from textmode import TextError, box_from_text, code_subpatch, expr_graph
 import canvas_base
 from canvas_base import (ALIGN_MENU, BOX_H, BoxTextError, EXPR_ID, Edit, GAP, _action, _midpoint, _overlap, _seg_in_rect,
@@ -111,6 +112,51 @@ class CanvasEdit:
         if len(bad) < len(msgs):
             self.events.append(("structure",))
 
+    RATE_LABEL = {None: "automatisch", "block": "block-rate", "sample": "sample-rate"}
+
+    def rate_ok(self, uid, rate):
+        """Mag box uid naar rate geforceerd worden (None: alleen als hij nu geforceerd is)? Zie nodespec.can_force."""
+        n = self.graph.nodes.get(uid)
+        if n is None:
+            return False
+        if rate is None:
+            return "rate" in n
+        return can_force(TYPES[n["type"]], rate)
+
+    @_action
+    def set_rate(self, rate, uids=None):
+        """Forceert de geselecteerde boxen (of uids) naar rate: "block", "sample" of None (automatisch, volgt de ingangen)."""
+        uids = [u for u in (self.sel if uids is None else uids) if u in self.graph.nodes]
+        ok = [u for u in uids if self.rate_ok(u, rate)]
+        if not ok:
+            self.msg = ("selecteer een box om zijn rate te forceren (R)" if not uids else
+                        f"deze box kan niet naar {self.RATE_LABEL[rate]} (MIDI is altijd block-rate; DaisySP en adc/dac altijd sample-rate)")
+            return
+        for u in ok:
+            if rate is None:
+                self.graph.nodes[u].pop("rate", None)
+            else:
+                self.graph.nodes[u]["rate"] = rate
+        skip = len(uids) - len(ok)
+        self.msg = (f"rate: {self.RATE_LABEL[rate]}" + (f" ({len(ok)} boxen)" if len(ok) > 1 else "")
+                    + (f", {skip} overgeslagen (kan niet)" if skip and rate is not None else ""))
+        self.events.append(("structure",))
+
+    def cycle_rate(self):
+        """Toets R: automatisch -> block -> sample -> automatisch, voor de geselecteerde boxen (volgens de eerste)."""
+        uids = sorted(u for u in self.sel if u in self.graph.nodes)
+        if not uids:
+            self.msg = "selecteer een box om zijn rate te forceren (R)"
+            return
+        order = [None, "block", "sample"]
+        cur = self.graph.nodes[uids[0]].get("rate")
+        k = order.index(cur) if cur in order else 0
+        for step in (1, 2, 3):                               # sla over wat voor geen enkele geselecteerde box kan
+            nxt = order[(k + step) % 3]
+            if nxt is None or any(self.rate_ok(u, nxt) for u in uids):
+                break
+        self.set_rate(nxt, uids)
+
     @_action
     def delete_selection(self):
         changed = False
@@ -141,8 +187,9 @@ class CanvasEdit:
         sizes = {idx[u]: {k: self.graph.nodes[u][k] for k in ("w", "h") if self.graph.nodes[u].get(k) is not None} for u in order}
         subs = {idx[u]: self.graph.nodes[u]["sub"].to_dict() for u in order if self.graph.nodes[u].get("sub") is not None}
         learns = {idx[u]: dict(self.graph.nodes[u]["learn"]) for u in order if self.graph.nodes[u].get("learn")}
+        rates = {idx[u]: self.graph.nodes[u]["rate"] for u in order if self.graph.nodes[u].get("rate")}
         return {"nodes": nodes, "links": links, "vals": vals, "sizes": {i: v for i, v in sizes.items() if v}, "subs": subs,
-                "learns": learns}
+                "learns": learns, "rates": rates}
 
     def _instantiate(self, snap, dx, dy):
         """Maakt nieuwe boxes uit een snapshot, verschoven met (dx, dy) maar nooit onder 0."""
@@ -159,6 +206,9 @@ class CanvasEdit:
             self.graph.nodes[new[i]]["sub"] = Graph.from_dict(sd)
         for i, lr in snap.get("learns", {}).items():
             self.graph.nodes[new[i]]["learn"] = dict(lr)
+        for i, r in snap.get("rates", {}).items():
+            if r in ("block", "sample"):
+                self.graph.nodes[new[i]]["rate"] = r
         return new
 
     def copy_selection(self):
@@ -367,19 +417,25 @@ class CanvasEdit:
         if uid not in self.sel:
             self.sel, self.sel_links = {uid}, set()
         enc, dele = ("encapsulate", "Encapsulate (Ctrl+E)"), ("delete", "Delete (Delete)")
+        cur = {self.graph.nodes[u].get("rate") for u in self.sel if u in self.graph.nodes}
+        rates = [("rate:" + (r or "auto"), f"Rate: {lab}" + (" (current)" if cur == {r} else ""))
+                 for r, lab in ((None, "Auto"), ("block", "Block"), ("sample", "Sample"))
+                 if (r is None and cur != {None}) or (r is not None and any(self.rate_ok(u, r) for u in self.sel))]
+        if rates:
+            rates[-1] = (rates[-1][0], rates[-1][1] + "   [R cycles]")
         if len(self.sel) > 1:                                       # een groep: ook uitlijnen en (vanaf drie) verdelen
             n = sum(1 for u in self.sel if u in self.graph.nodes)
             return [enc, dele] + [("align:" + mode, f"{label} ({key})") for mode, label, key in ALIGN_MENU
-                                  if n >= (3 if mode.startswith("verdeel") else 2)]
+                                  if n >= (3 if mode.startswith("verdeel") else 2)] + rates
         if TYPES[self.graph.nodes[uid]["type"]]["kind"] == "sub":
             st = self.sub_status(uid)
             files = [("sub_reload", "Reload from File"), ("sub_tofile", "Save to File (Overwrite)")] \
                 if st in subfiles.OUT_OF_SYNC or st == "lokaal" else []
             return [("explode", "Explode Subpatch"), ("enter", "Open Subpatch (Ctrl+Click)"),
-                    ("rename", "Rename (Enter, F2)")] + files + [dele]
+                    ("rename", "Rename (Enter, F2)")] + files + [dele] + rates
         if TYPES[self.graph.nodes[uid]["type"]]["kind"] == "loop":
-            return [("enter", "Open Loop (Ctrl+Click)"), ("rename", "Edit Header (Enter, F2)"), dele]
-        return [enc, ("rename", "Rename (Enter, F2)"), dele]
+            return [("enter", "Open Loop (Ctrl+Click)"), ("rename", "Edit Header (Enter, F2)"), dele] + rates
+        return [enc, ("rename", "Rename (Enter, F2)"), dele] + rates
 
     def menu_do(self, what):
         """Voert een keuze uit menu_items uit op de selectie."""
@@ -392,6 +448,9 @@ class CanvasEdit:
             return self.explode()
         if what.startswith("align:"):
             return self.align(what[len("align:"):])
+        if what.startswith("rate:"):
+            r = what[len("rate:"):]
+            return self.set_rate(None if r == "auto" else r)
         if what == "enter":
             return len(self.sel) == 1 and self.enter(next(iter(self.sel)))
         if what == "rename":

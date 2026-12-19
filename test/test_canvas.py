@@ -750,7 +750,7 @@ cv = Canvas()
 lp = make(cv, "for i 0 4", 10, 10)
 check("for i 0 4: een loop-box", TYPES_BY_NAME(cv.graph.nodes[lp]) == "for" and cv.graph.nodes[lp]["args"] == ["i", 0.0, 4.0]
       and cv.graph.nodes[lp].get("sub") is not None)
-check("loop-box: menu openen en kop wijzigen", [w for w, _ in cv.menu_items(*cv.rect(lp)[:2])] == ["enter", "rename", "delete"])
+check("loop-box: menu openen en kop wijzigen", [w for w, _ in cv.menu_items(*cv.rect(lp)[:2])] == ["enter", "rename", "delete"] + ["rate:block", "rate:sample"])
 check("buiten een loop: i is geen getal", perr("dac i+2") is not None)
 check("loop openen", cv.enter(lp) and cv.loop_vars() == ["i"])
 la = make(cv, "adc i+2", 10, 10)
@@ -1284,7 +1284,7 @@ check("menu: twee boxes -> subpatch maken, verwijderen, uitlijnen (niet verdelen
 check("menu: subpatch maken via het menu", cv.menu_do("encapsulate"))
 P = next(iter(cv.sel))
 check("menu: subpatch -> uitklappen, openen, naam, verwijderen",
-      [w for w, _ in cv.menu_items(cv.rect(P)[0] + 5, cv.rect(P)[1] + 10)] == ["explode", "enter", "rename", "delete"])
+      [w for w, _ in cv.menu_items(cv.rect(P)[0] + 5, cv.rect(P)[1] + 10)] == ["explode", "enter", "rename", "delete"] + ["rate:block", "rate:sample"])
 check("uitklappen: zelfde werking als ervoor", graph_sig(cv.graph) == before)
 check("menu: uitklappen", cv.menu_do("explode"))
 check("uitklappen: de draden lopen weer rechtstreeks (ook de blokvertraging binnenin)", graph_sig(cv.graph) == before, graph_sig(cv.graph))
@@ -1295,7 +1295,8 @@ cv.undo()
 check("uitklappen: Ctrl+Z zet het subpatch terug", P in cv.graph.nodes and graph_sig(cv.graph) == before)
 # rechtsklik op een box die niet geselecteerd is: die wordt de selectie; een gewone box: subpatch maken, naam, verwijderen
 x0, y0, _, _ = cv.rect(src)
-check("menu: gewone box", [w for w, _ in cv.menu_items(x0 + 5, y0 + 10)] == ["encapsulate", "rename", "delete"] and cv.sel == {src})
+mi_ = [w for w, _ in cv.menu_items(x0 + 5, y0 + 10)]
+check("menu: gewone box", mi_[:3] == ["encapsulate", "rename", "delete"] and cv.sel == {src}, mi_)
 check("menu: naam wijzigen opent het tekstveld", cv.menu_do("rename") and cv.edit is not None and cv.edit.uid == src)
 cv.cancel_edit() if hasattr(cv, "cancel_edit") else setattr(cv, "edit", None)
 check("menu: lege plek -> geen menu", cv.menu_items(2000, 2000) == [])
@@ -1669,6 +1670,37 @@ check("nudge: lang vast stuk naast een ander vast stuk gaat na het stompje opzij
       abs(_vx(nl_["a"], 130)[0] - _vx(nl_["b"], 130)[0]) >= router.MIN_SPACING
       and nl_["a"][0] == legs_["a"][0] and nl_["a"][1] == (10.0, router.STUB) and nl_["b"] == legs_["b"], nl_)
 check("nudge: met een knikje blijven het rechte hoeken", orthogonal(nl_["a"]), nl_["a"])
+
+# ---- rate forceren (block-rate / sample-rate) --------------------------------------------------------------------------------
+cv = Canvas()
+ph = make(cv, "phasor 2", 10, 10)
+dc = make(cv, "dac 0", 10, 80)
+ad = make(cv, "adc 0", 200, 10)
+mcc = make(cv, "midi.cc 0 1", 300, 10)
+cv.sel = {ph}
+items = [w for w, _ in cv.menu_items(*cv.rect(ph)[:2])]
+check("rate: menu van een phasor biedt block en sample", "rate:block" in items and "rate:sample" in items and "rate:auto" not in items, items)
+check("rate: via het menu naar block", cv.menu_do("rate:block") is None and cv.graph.nodes[ph].get("rate") == "block")
+items = [w for w, _ in cv.menu_items(*cv.rect(ph)[:2])]
+check("rate: daarna ook terug naar automatisch", "rate:auto" in items, items)
+cv.cycle_rate()
+check("rate: R gaat van block naar sample", cv.graph.nodes[ph].get("rate") == "sample")
+cv.cycle_rate()
+check("rate: en weer naar automatisch", "rate" not in cv.graph.nodes[ph])
+cv.undo()
+check("rate: Ctrl+Z zet sample terug", cv.graph.nodes[ph].get("rate") == "sample")
+cv.sel = {mcc}
+items = [w for w, _ in cv.menu_items(*cv.rect(mcc)[:2])]
+check("rate: MIDI is niet te forceren (geen keuze in het menu)", not any(w.startswith("rate:") for w in items), items)
+cv.cycle_rate()
+check("rate: R op MIDI doet niets", "rate" not in cv.graph.nodes[mcc])
+cv.sel = {ad}
+cv.cycle_rate()
+check("rate: R op adc slaat block over (kan niet) en forceert sample", cv.graph.nodes[ad].get("rate") == "sample", cv.graph.nodes[ad].get("rate"))
+cv.sel = {ph}
+cv.copy_selection(); cv.paste()
+new = [u for u in cv.sel if u != ph]
+check("rate: kopieren en plakken neemt de rate mee", new and cv.graph.nodes[new[0]].get("rate") == "sample")
 
 print("\n" + ("ALLES OK" if failed == 0 else f"{failed} TEST(S) GEFAALD"))
 sys.exit(1 if failed else 0)
